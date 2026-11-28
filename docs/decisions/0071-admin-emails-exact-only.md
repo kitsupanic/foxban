@@ -13,7 +13,7 @@ Admin is derived from an account's email (ADR 0012), and nobody verifies an emai
 - The operator SQL binds the list as one JSON array (`json_each`), not one bound parameter per entry, so a long list cannot reach the D1 limit.
 
 ## Consequences
-An address on the list that nobody has registered can be claimed by whoever signs up with it first. The README tells the deployer to sign up with their admin address right after deploying.
+An address on the list that nobody has registered can be claimed by whoever signs up with it first. The README tells the deployer to sign up with their admin address right after deploying. The same holds for an address added to the list later, and an existing account can get there first without any signup: `PATCH /me` lets a member change their email to any unused address, and nobody verifies it. So before listing an address, the deployer checks that no account holds it (README, Settings).
 
 An instance that relied on a wildcard stops having admins from it on the next deploy: its admins list their addresses. Existing accounts on that domain keep their data and lose only the Admin power.
 

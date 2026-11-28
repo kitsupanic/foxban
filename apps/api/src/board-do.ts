@@ -39,7 +39,7 @@ import {
   INTERNAL_CAN_MANAGE_COLUMNS_HEADER,
   INTERNAL_USER_ID_HEADER,
 } from "./internal-headers";
-import { readCardActivities } from "./activity";
+import { readCardActivities, readCardActivityPage } from "./activity";
 import {
   completionFor,
   isCompleted,
@@ -1035,7 +1035,12 @@ export class BoardDO extends DurableObject<Env> {
     writeBack: ({ params }) => this.readWriteBackCard(params.cardId),
     boardDevelopment: () => Response.json({ cards: readBoardPullRequests(this.ctx.storage.sql) } satisfies BoardDevelopment),
     cardDevelopment: ({ params }) => this.readCardDevelopment(params.cardId),
-    cardActivity: ({ params }) => Response.json({ activities: readCardActivities(this.ctx.storage.sql, params.cardId) }),
+    cardActivity: ({ request, params }) => {
+      const raw = new URL(request.url).searchParams.get("before");
+      const before = raw === null ? null : Number(raw);
+      if (before !== null && !Number.isSafeInteger(before)) return new Response("invalid activity cursor", { status: 400 });
+      return Response.json(readCardActivityPage(this.ctx.storage.sql, params.cardId, before));
+    },
     cardComments: ({ params }) => Response.json({ comments: readCardComments(this.ctx.storage.sql, params.cardId) }),
     pullRequestWrite: ({ boardId }, input) => this.acceptPullRequestWrite(boardId, input),
     branchWrite: ({ boardId }, input) => this.acceptBranchWrite(boardId, input),
@@ -2420,7 +2425,16 @@ export class BoardDO extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ userId, boardId, canManageColumns, isAdmin: access.operator, generation: after.generation, protocolVersion: REALTIME_PROTOCOL_VERSION, sessionHash: sessionHashOf(request.headers) });
-    this.send(server, this.snapshot());
+    try {
+      this.send(server, this.snapshot());
+    } catch {
+      // The socket is already accepted, so a snapshot that cannot be sent (e.g. past the message size cap) closes it rather than throwing out of fetch.
+      try {
+        server.close(1011, "Board snapshot could not be sent");
+      } catch {
+        // Already closing.
+      }
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -2446,12 +2460,7 @@ export class BoardDO extends DurableObject<Env> {
         CARD_ARCHIVE_RETENTION_MS,
       )
       .toArray()[0]?.expireAt;
-    const idObj: unknown = this.ctx.id;
-    const ctxName = idObj && typeof idObj === "object" && "name" in idObj && typeof idObj.name === "string" ? idObj.name : undefined;
-    const hasBoardId = this.ctx.storage.sql
-      .exec<{ count: number }>("SELECT COUNT(*) AS count FROM meta WHERE key = 'board_id'")
-      .toArray()[0]?.count ?? 0;
-    const canRecover = hasBoardId > 0 || (ctxName !== undefined && ATTACHMENT_BOARD_ID.test(ctxName));
+    const canRecover = this.transferBoardId() !== undefined;
 
     const nextLock = this.ctx.storage.sql
       .exec<{ expireAt: number | null }>(
@@ -2686,15 +2695,16 @@ export class BoardDO extends DurableObject<Env> {
     );
   }
 
-  /** When the attachment queue next needs the alarm: its earliest pending `delete_after`, or null when nothing is pending. */
-  private nextAttachmentWake(): number | null {
+  /** When the attachment queue next needs the alarm: its earliest pending `delete_after` later than `after`, or null when nothing is pending. */
+  private nextAttachmentWake(after = Number.MIN_SAFE_INTEGER): number | null {
     return (
       this.ctx.storage.sql
         .exec<{ deleteAfter: number | null }>(
           `SELECT MIN(delete_after) AS deleteAfter
              FROM attachment_cleanup
-            WHERE deleted_at IS NULL
-               OR (deleted_at IS NOT NULL AND delete_after > 0)`,
+            WHERE (deleted_at IS NULL OR delete_after > 0)
+              AND delete_after > ?`,
+          after,
         )
         .toArray()[0]?.deleteAfter ?? null
     );
@@ -2803,20 +2813,9 @@ export class BoardDO extends DurableObject<Env> {
               item.claimToken,
             );
           }
-          const next = this.ctx.storage.sql
-            .exec<{ deleteAfter: number | null }>(
-              `SELECT MIN(delete_after) AS deleteAfter
-                 FROM attachment_cleanup
-                WHERE delete_after > ?
-                  AND (deleted_at IS NULL OR (deleted_at IS NOT NULL AND delete_after > 0))`,
-              now,
-            )
-            .toArray()[0]?.deleteAfter;
-          const candidates = [retryAt];
-          if (next !== null && next !== undefined) {
-            candidates.push(next);
-          }
-          await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(...candidates)));
+          // Rows still due behind this batch are skipped (`after = now`): counting them would spin the alarm against a failing R2.
+          const next = this.nextAttachmentWake(now);
+          await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(retryAt, next ?? retryAt)));
           return false;
         }
         // After successful delete: leave durable terminal tombstone (do not delete the row)
@@ -3603,7 +3602,8 @@ export class BoardDO extends DurableObject<Env> {
       try {
         for (const frame of frames) this.sendFrame(socket, frame);
       } catch {
-        // A reconnect obtains the authoritative snapshot.
+        // A socket that missed a frame must not stay open silently behind: closing it makes the client reconnect for the authoritative snapshot.
+        closeForResync(socket);
       }
     }
   }
@@ -3694,7 +3694,7 @@ export class BoardDO extends DurableObject<Env> {
       return;
     }
 
-    if (typeof attachment !== "object" || attachment === null || !("protocolVersion" in attachment) || attachment.protocolVersion !== REALTIME_PROTOCOL_VERSION) {
+    if (!("protocolVersion" in attachment) || attachment.protocolVersion !== REALTIME_PROTOCOL_VERSION) {
       ws.close(1012, "Board protocol changed. Reload the app.");
       return;
     }
@@ -3837,7 +3837,7 @@ export class BoardDO extends DurableObject<Env> {
     const state=this.ctx.storage.sql.exec<{generation:number;frozen:number}>(`SELECT generation,frozen FROM board_access_state WHERE id=1`).toArray()[0];
     const attachment:unknown=ws.deserializeAttachment();
     if(typeof attachment!=="object"||attachment===null||!("protocolVersion" in attachment)||attachment.protocolVersion!==REALTIME_PROTOCOL_VERSION){ws.close(1012,"Board protocol changed. Reload the app.");return;}
-    if(!state||state.frozen===1||typeof attachment!=="object"||attachment===null||!("generation" in attachment)||attachment.generation!==state.generation)return;
+    if(!state||state.frozen===1||!("generation" in attachment)||attachment.generation!==state.generation)return;
     ws.send(raw);
   }
 
@@ -3864,9 +3864,21 @@ export class BoardDO extends DurableObject<Env> {
       try {
         this.sendFrame(socket, raw);
       } catch {
-        // Ignore closed sockets; they re-snapshot on reconnect.
+        closeForResync(socket);
       }
     }
+  }
+}
+
+/**
+ * Closes a socket whose send failed, so its client reconnects and re-snapshots instead of silently missing a frame.
+ * 1011 is a transport failure to the web client: it reconnects with backoff and stops after repeated unsynchronized failures.
+ */
+function closeForResync(ws: WebSocket): void {
+  try {
+    ws.close(1011, "Resync");
+  } catch {
+    // Already closing.
   }
 }
 

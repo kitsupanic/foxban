@@ -1949,17 +1949,17 @@ describe("log in with GitHub", () => {
     expect((await get("/me", passwordSession)).status).toBe(200);
   });
 
-  it("rate limits the start per client IP with a redirect to /login, and the callback with a redirect to /login?github=error", { timeout: 45_000 }, async () => {
+  it("leaves the start unlimited, so a sign-in spends the per-IP limit once, and rate limits the callback with a redirect to /login?github=error", { timeout: 45_000 }, async () => {
     await startInFreshRateWindow();
     await linkedUser("gh-rate@foxban.test", "octo", { id: 583231, login: "octocat" });
 
+    // The start only reads the App summary and redirects to GitHub: eleven from one IP all go there.
     const start = { headers: { "CF-Connecting-IP": "198.51.100.21" }, redirect: "manual" } as const;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      expect((await SELF.fetch(`${ORIGIN}/auth/github/login/start`, start)).status).toBe(302);
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const res = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, start);
+      expect(res.status).toBe(302);
+      expect(new URL(res.headers.get("location")!).searchParams.get("state")).not.toBeNull();
     }
-    const throttled = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, start);
-    expect(throttled.status).toBe(302);
-    expect(new URL(throttled.headers.get("location")!).pathname + new URL(throttled.headers.get("location")!).search).toBe("/login?github=error");
 
     // The callback is limited per IP too: a script sets its own state cookie, so each junk request would cost a D1 read and a POST to GitHub.
     const junk = { headers: { "CF-Connecting-IP": "198.51.100.22" }, redirect: "manual" } as const;

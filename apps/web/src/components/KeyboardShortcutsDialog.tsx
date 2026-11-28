@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
 import { Button } from "./ui/button";
+import { trapTab } from "../lib/focus";
 
 export interface KeyboardShortcutsDialogProps {
   /** The Add column row exists only for a reader who can create one. */
@@ -30,21 +31,7 @@ export function KeyboardShortcutsDialog({ canManageColumns, onClose }: KeyboardS
         return;
       }
       if (event.key !== "Tab" || !panelRef.current) return;
-      const nodes = Array.from(
-        panelRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((node) => node.offsetParent !== null);
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (!first || !last) return;
-      if (event.shiftKey && (document.activeElement === first || !panelRef.current.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || !panelRef.current.contains(document.activeElement))) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

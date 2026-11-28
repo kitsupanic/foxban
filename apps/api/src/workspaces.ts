@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BoardAccessModeSchema, type BoardAccessMode, type WorkspaceRole } from "@foxban/shared";
 
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, AccessChangeConflict, INVITER_IS_ADMIN, OperationIdSchema, type AccessChangeResult, resolveAccessChangeAttempt, runAccessChange, sendPresenceInvalidate } from "./access-changes";
-import { boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, sha256Hex, type AppEnv, type SessionUser } from "./auth";
+import { boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
 
 const WorkspaceNameSchema = z.string().trim().min(1).max(40);
 const CreateSchema = z.strictObject({ name: WorkspaceNameSchema });
@@ -182,6 +182,7 @@ export const workspacesRouter = new Hono<AppEnv>()
       if(await isSettledMember(c.env,id,parsed.data.userId))return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id,userId:parsed.data.userId}));
       // Every board of this workspace is fenced: the new member reaches the Workspace
       // boards (and, as an admin, the Private ones) the moment the membership commits.
+      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-member-add",payload:{workspaceId:id,userId:parsed.data.userId,role},workspaceIds:[id],inheritWorkspaceBoards:true});
       if(result.state!=="completed")return c.json(result,202);
       if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.memberNotFound?"user not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.memberNotFound?404:403);
@@ -217,10 +218,13 @@ export const workspacesRouter = new Hono<AppEnv>()
       const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.lastAdmin?c.json(LAST_ADMIN,409):reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json({error:"member not found"} as const,404);
       if(resumed)return resumed.state!=="completed"?c.json(resumed,202):(resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed));
       const workspace=await requireWorkspaceAdmin(c.env,actor.id,id);if(!workspace)return c.json({error:"forbidden"} as const,403);
+      // A non-member (someone who just left, say) is refused before anything is reserved, as a removal is.
+      if(!(await workspaceRecord(c.env,target,id))?.role)return c.json({error:"member not found"} as const,404);
       // The same rule the commit and the database enforce, applied first so the person is told what to do.
       if(parsed.data.role==="member"&&await isLastAdmin(c.env,id,target))return c.json(LAST_ADMIN,409);
       // The role they already hold changes nothing (ADR 0090): no fence, and no demotion to revoke admin links for (ADR 0080).
       if(await isSettledMember(c.env,id,target,parsed.data.role))return c.json(alreadyMember(parsed.data.operationId,{ok:true}));
+      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-member-role",payload:{workspaceId:id,userId:target,role:parsed.data.role},workspaceIds:[id],inheritWorkspaceBoards:true});
       if(result.state!=="completed")return c.json(result,202);
       if(result.outcome==="aborted")return refused(result.result);
@@ -241,6 +245,7 @@ export const workspacesRouter = new Hono<AppEnv>()
       if(await isLastAdmin(c.env,id,target))return c.json(LAST_ADMIN,409);
       // A non-member is refused before the change reserves anything, so no board is fenced; the commit re-checks.
       if(target!==actor.id&&!(await workspaceRecord(c.env,target,id))?.role)return c.json({error:"member not found"} as const,404);
+      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-member-remove",payload:{workspaceId:id,userId:target},workspaceIds:[id],inheritWorkspaceBoards:true});
       if(result.state!=="completed")return c.json(result,202);
       if(result.outcome==="aborted")return refused(result.result);
@@ -278,6 +283,7 @@ export const workspacesRouter = new Hono<AppEnv>()
      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?c.json(INVITE_UNAVAILABLE,400):c.json(resumed);}
      const invite=await c.env.DB.prepare(`SELECT wi.id,wi.workspace_id AS workspaceId,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt,wi.revoked_at AS revokedAt FROM workspace_invites wi WHERE wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`).bind(id,hash,Date.now()).first<InviteRecord>();if(!invite)return c.json(INVITE_UNAVAILABLE,400);
      if(await isSettledMember(c.env,id,actor.id))return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id}));
+     if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
      const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-invite-accept",payload:{workspaceId:id,inviteId:invite.id,inviteHash:hash},workspaceIds:[id],inheritWorkspaceBoards:true});
      if(result.state!=="completed")return c.json(result,202);
      if(result.outcome==="aborted")return result.result===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json(INVITE_UNAVAILABLE,400);

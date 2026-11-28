@@ -58,21 +58,12 @@ export class BoardReconciler {
 
   /**
    * Reset authoritative base state to snapshot and clear all pending optimistic mutations
-   * (a socket's first snapshot). Derives and returns the new cache state (equivalent to the snapshot).
+   * (a socket's first snapshot). Returns the new cache state (equivalent to the snapshot).
    */
-  applySnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): {
-    cacheState: BoardState;
-    settledPending: Array<{ entry: PendingMutation; presentInSnapshot: boolean }>;
-  } {
-    const state = extractBoardState(snapshot, this.baseState?.comments);
-    const settledPending: Array<{ entry: PendingMutation; presentInSnapshot: boolean }> = [];
-    for (const entry of this.pending.values()) {
-      const present = isMutationPresentInBoardState(state, entry.msg);
-      settledPending.push({ entry, presentInSnapshot: present });
-    }
+  applySnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): BoardState {
     this.pending.clear();
-    this.baseState = state;
-    return { cacheState: this.baseState, settledPending };
+    this.baseState = extractBoardState(snapshot, this.baseState?.comments);
+    return this.baseState;
   }
 
   /**

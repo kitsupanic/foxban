@@ -33,7 +33,7 @@ import {
   type TaskType,
 } from "@foxban/shared";
 import type { Member } from "../lib/api";
-import { cardActivityQueryOptions, cardAssigneeHistory, cardCreatorId } from "../lib/activity";
+import { cardActivityQueryOptions, cardAssigneeHistory, cardCreatorId, useOlderCardActivity } from "../lib/activity";
 import type { SendMutation, MutationSettledCallback } from "../lib/socket";
 import { useAttachmentView, type BoardAttachments } from "../lib/attachments";
 import { type BoardState, type CardLabelView } from "../lib/apply-mutation";
@@ -56,7 +56,7 @@ import { CardLabels, useCardLabels } from "./CardLabels";
 import { CardActivity, ACTIVITY_TABS, type ActivitySortOrder, type ActivityView, type CommentsRead } from "./CardActivity";
 import { cardDevelopmentQueryOptions, connectedReposQueryOptions, usePullRequestLink } from "../lib/card-development";
 import { TASK_TYPE_META } from "../lib/task-type";
-import { restoreFocusSoon } from "../lib/focus";
+import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { useCardDraft } from "../lib/card-draft";
 import { useCommentThread } from "../lib/comment-thread";
 import { uploadImageFor, type UploadImage } from "../lib/image-upload";
@@ -300,7 +300,9 @@ export function CardModal({
   const me = useQuery(meQuery).data ?? null;
 
   // This card's immutable history in server sequence order, read on demand (ADR 0073); empty until it loads.
-  const activities = useQuery(cardActivityQueryOptions(boardId, card.id)).data ?? NO_ACTIVITIES;
+  const activityPages = useQuery(cardActivityQueryOptions(boardId, card.id)).data;
+  const activities = activityPages?.activities ?? NO_ACTIVITIES;
+  const olderActivity = useOlderCardActivity(boardId, card.id);
   const development = useQuery(cardDevelopmentQueryOptions(boardId, card.id)).data;
   const developmentPullRequests = development?.pullRequests ?? [];
   const developmentBranches = development?.branches ?? [];
@@ -524,39 +526,7 @@ export function CardModal({
         if (transferDialogOpen) return;
         const activeContainer = openAttachmentId !== undefined ? viewerRef.current : modalRef.current;
         if (!activeContainer || activeContainer.hasAttribute("inert")) return;
-        const focusableSelector =
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-        const focusableElements = Array.from(
-          activeContainer.querySelectorAll<HTMLElement>(focusableSelector),
-        ).filter(
-          (element) =>
-            !element.hasAttribute("disabled") &&
-            element.getAttribute("aria-hidden") !== "true" &&
-            element.offsetParent !== null,
-        );
-        if (focusableElements.length === 0) {
-          event.preventDefault();
-          return;
-        }
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-        if (event.shiftKey) {
-          if (
-            document.activeElement === firstElement ||
-            !activeContainer.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          if (
-            document.activeElement === lastElement ||
-            !activeContainer.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            firstElement.focus();
-          }
-        }
+        trapTab(event, activeContainer);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -738,9 +708,9 @@ export function CardModal({
       </div>
     </div>
   );
-  const creatorId = cardCreatorId(card.id, activities);
+  const creatorId = cardCreatorId(activityPages);
   const creator = creatorId ? members.find((m) => m.id === creatorId) : undefined;
-  const historicalAssigneeIds = cardAssigneeHistory(card.id, activities, card.assigneeId);
+  const historicalAssigneeIds = cardAssigneeHistory(activityPages, card.assigneeId);
 
   const contributorsSection = (
     <details className="card-details-disclosure">
@@ -1089,6 +1059,7 @@ export function CardModal({
       comments={comments}
       commentsRead={commentsRead}
       activities={activities}
+      olderActivity={olderActivity}
       members={members}
       me={me}
       commands={commands}

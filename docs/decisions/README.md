@@ -98,3 +98,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0088 — Fork PRs are not linked by task key; GitHub reads and the nightly sweep stay bounded](0088-fork-prs-not-key-linked-and-bounded-github-reads.md) (amends 0064)
 - [0089 — The snapshot lists archived cards without their description](0089-archived-card-description-not-in-snapshot.md) (extends 0073, 0078)
 - [0090 — Agent credentials need the current password and end with it; a board move takes the creator's seat; a no-op membership write changes nothing](0090-agent-credentials-need-password-and-no-op-access-changes.md) (amends 0055, 0081, 0087)
+- [0091 — Access changes are rate limited per actor; a board bounds its description bytes; card activity is paged](0091-access-change-limit-board-size-bound-paged-activity.md) (amends 0064, 0073, 0090)

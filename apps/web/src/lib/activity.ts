@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { Activity, ActivityDetail, Comment } from "@foxban/shared";
 import { api, type Member } from "./api";
 import { formatDueDate } from "./due-date";
@@ -7,20 +7,38 @@ import { TASK_TYPE_META } from "./task-type";
 
 /**
  * A card's history is not in the board snapshot (ADR 0073): the card modal reads it
- * on demand, and live `activity.recorded` frames merge into the same cache.
+ * on demand, newest page first, and live `activity.recorded` frames merge into the same cache.
  */
 export function cardActivityQueryKey(boardId: string, cardId: string) {
   return ["card-activity", boardId, cardId] as const;
 }
 
+/**
+ * The loaded part of a card's history, in server sequence order, and the cursor for the next older page (null when all of it is loaded).
+ * The first page also brings the creator and assignee ids drawn from the whole history, so they are right before older pages load.
+ */
+export type CardActivityPages = {
+  activities: Activity[];
+  nextBefore: number | null;
+  creatorId?: string | null;
+  assigneeIds?: string[];
+};
+
+async function fetchCardActivityPage(boardId: string, cardId: string, before: number | null, signal?: AbortSignal): Promise<CardActivityPages> {
+  const response = await api.boards[":id"].cards[":cardId"].activity.$get(
+    { param: { id: boardId, cardId }, query: before === null ? {} : { before: String(before) } },
+    { init: { signal } },
+  );
+  if (!response.ok) throw new Error("Could not load the card's history.");
+  return (await response.json()) as CardActivityPages;
+}
+
 export function cardActivityQueryOptions(boardId: string, cardId: string) {
   return {
     queryKey: cardActivityQueryKey(boardId, cardId),
-    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<Activity[]> => {
-      const response = await api.boards[":id"].cards[":cardId"].activity.$get({ param: { id: boardId, cardId } }, { init: { signal } });
-      if (!response.ok) throw new Error("Could not load the card's history.");
-      return ((await response.json()) as { activities: Activity[] }).activities;
-    },
+    queryFn: ({ signal }: { signal: AbortSignal }): Promise<CardActivityPages> => fetchCardActivityPage(boardId, cardId, null, signal),
+    // Live frames and the reconnect invalidation keep it current; a focus refetch would only drop the older pages loaded.
+    staleTime: Infinity,
   };
 }
 
@@ -31,6 +49,31 @@ export function mergeActivities(known: Activity[], added: readonly Activity[]): 
   return fresh.length === 0 ? known : [...known, ...fresh].sort((a, b) => a.sequence - b.sequence);
 }
 
+/** Joins the next older page to the loaded history; its cursor replaces the one that fetched it, and the first page's people stay. */
+export function joinOlderPage(known: CardActivityPages, older: CardActivityPages): CardActivityPages {
+  return { ...known, activities: mergeActivities(known.activities, older.activities), nextBefore: older.nextBefore };
+}
+
+/** Loads the next older page of a card's history into its cache; a no-op when nothing is loaded or nothing older is left. */
+export async function loadOlderCardActivity(queryClient: QueryClient, boardId: string, cardId: string): Promise<void> {
+  const key = cardActivityQueryKey(boardId, cardId);
+  const before = queryClient.getQueryData<CardActivityPages>(key)?.nextBefore ?? null;
+  if (before === null) return;
+  const older = await fetchCardActivityPage(boardId, cardId, before);
+  // A refetch while this page was in flight moved the cursor: joining now would leave a hole, so the page is dropped.
+  queryClient.setQueryData<CardActivityPages>(key, (known) => (known && known.nextBefore === before ? joinOlderPage(known, older) : known));
+}
+
+/** The "Show older activity" control's state for one card. */
+export function useOlderCardActivity(boardId: string, cardId: string) {
+  const queryClient = useQueryClient();
+  const hasMore = useQuery({ ...cardActivityQueryOptions(boardId, cardId), select: (pages: CardActivityPages) => pages.nextBefore !== null }).data ?? false;
+  const load = useMutation({ mutationFn: () => loadOlderCardActivity(queryClient, boardId, cardId) });
+  return { hasMore, loading: load.isPending, failed: load.isError, load: () => load.mutate() };
+}
+
+export type OlderCardActivity = ReturnType<typeof useOlderCardActivity>;
+
 /**
  * Folds a live `activity.recorded` frame into the per-card caches. Where a card has
  * nothing loaded yet, a read may be in flight and predate the frame, so it refetches.
@@ -40,7 +83,13 @@ export function recordActivities(queryClient: QueryClient, boardId: string, reco
     const key = cardActivityQueryKey(boardId, cardId);
     const added = recorded.filter((activity) => activity.cardId === cardId);
     const loaded = queryClient.getQueryData(key) !== undefined;
-    if (loaded) queryClient.setQueryData<Activity[]>(key, (known) => mergeActivities(known ?? [], added));
+    if (loaded) {
+      queryClient.setQueryData<CardActivityPages>(key, (known) => {
+        if (!known) return known;
+        const activities = mergeActivities(known.activities, added);
+        return activities === known.activities ? known : { ...known, activities };
+      });
+    }
     // A read in flight may predate this frame and would overwrite the merge: restart it so it lands after.
     if (!loaded || queryClient.isFetching({ queryKey: key }) > 0) void queryClient.invalidateQueries({ queryKey: key });
   }
@@ -114,35 +163,31 @@ export function activityTimeline(
   });
 }
 
-/** Returns the actor on the lowest-sequence `card.created` activity for the card. */
-export function cardCreatorId(cardId: string, activities: readonly Activity[]): string | null {
-  const cardActivities = activities.filter(
-    (a) => a.cardId === cardId && a.detail.type === "card.created",
-  );
-  if (cardActivities.length === 0) return null;
-  cardActivities.sort((a, b) => a.sequence - b.sequence);
-  return cardActivities[0].actorId;
+/**
+ * The card's creator: the server's answer from the whole history when it had one, else the actor
+ * on the lowest-sequence loaded `card.created` (a brand new card's arrives live).
+ */
+export function cardCreatorId(pages: CardActivityPages | undefined): string | null {
+  if (pages?.creatorId) return pages.creatorId;
+  let first: Activity | undefined;
+  for (const a of pages?.activities ?? []) {
+    if (a.detail.type === "card.created" && (!first || a.sequence < first.sequence)) first = a;
+  }
+  return first?.actorId ?? null;
 }
 
 /**
- * Collects non-null beforeId and afterId from assignee.changed activities for the card,
- * includes the current assignee, deduplicates, and orders users by first assignment sequence.
+ * Everyone the card has been assigned to, in order of first appearance: the server's list from the
+ * whole history, then the non-null beforeId and afterId of loaded (and live) assignee.changed
+ * activities in sequence order, then the current assignee, deduplicated.
  */
-export function cardAssigneeHistory(
-  cardId: string,
-  activities: readonly Activity[],
-  currentAssigneeId: string | null,
-): string[] {
-  const assignmentActivities = activities
-    .filter(
-      (a) =>
-        a.cardId === cardId &&
-        a.detail.type === "assignee.changed",
-    )
+export function cardAssigneeHistory(pages: CardActivityPages | undefined, currentAssigneeId: string | null): string[] {
+  const assignmentActivities = (pages?.activities ?? [])
+    .filter((a) => a.detail.type === "assignee.changed")
     .sort((a, b) => a.sequence - b.sequence);
 
-  const seen = new Set<string>();
-  const orderedAssignees: string[] = [];
+  const orderedAssignees = [...(pages?.assigneeIds ?? [])];
+  const seen = new Set<string>(orderedAssignees);
 
   for (const act of assignmentActivities) {
     if (act.detail.type === "assignee.changed") {

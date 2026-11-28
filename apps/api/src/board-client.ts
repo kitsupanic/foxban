@@ -1,4 +1,4 @@
-import { ActivitySchema, BoardDevelopmentSchema, CardDevelopmentSchema, CommentSchema, type Activity, type Comment, type BoardDevelopment, type CardDevelopment, type Column, type DevelopmentPullRequest } from "@foxban/shared";
+import { ActivitySchema, BoardDevelopmentSchema, CardDevelopmentSchema, CommentSchema, type Comment, type BoardDevelopment, type CardDevelopment, type Column, type DevelopmentPullRequest } from "@foxban/shared";
 import { z } from "zod";
 import {
   WriteBackCardSchema,
@@ -10,6 +10,7 @@ import {
   type RouteName,
   type WriteBackCard,
 } from "./board-api";
+import type { CardActivityPage } from "./activity";
 import type { BranchWrite, PullRequestWrite } from "./development-info";
 import {
   INTERNAL_BOARD_ID_HEADER,
@@ -41,6 +42,8 @@ export type McpRoute = "mcpBoard" | "mcpTasks" | "mcpTask" | "mcpCommand";
 
 type Call = {
   params?: Record<string, string>;
+  /** Query parameters appended to the route's path. */
+  search?: Record<string, string>;
   userId?: string;
   canManageColumns?: boolean;
   body?: unknown;
@@ -51,12 +54,13 @@ export function boardClient(env: Env, boardId: string) {
   const stub = () => env.BOARD_DO.get(env.BOARD_DO.idFromName(boardId));
 
   /** One request to the board: the method comes from the route, the board is named in the header the DO insists on. */
-  function call(name: RouteName, { params, userId, canManageColumns, body, timeoutMs }: Call = {}): Promise<Response> {
+  function call(name: RouteName, { params, search, userId, canManageColumns, body, timeoutMs }: Call = {}): Promise<Response> {
     const headers = new Headers({ [INTERNAL_BOARD_ID_HEADER]: boardId });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (userId) headers.set(INTERNAL_USER_ID_HEADER, userId);
     if (canManageColumns !== undefined) headers.set(INTERNAL_CAN_MANAGE_COLUMNS_HEADER, String(canManageColumns));
-    return stub().fetch(`https://board.internal${routePath(name, params)}`, {
+    const query = search ? `?${new URLSearchParams(search)}` : "";
+    return stub().fetch(`https://board.internal${routePath(name, params)}${query}`, {
       method: boardRoutes[name].methods[0],
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -128,11 +132,21 @@ export function boardClient(env: Env, boardId: string) {
       return CardDevelopmentReadSchema.parse(await response.json());
     },
 
-    /** A card's immutable activity in sequence order (empty for an unknown card). Throws when the board cannot answer. */
-    async cardActivity(cardId: string): Promise<Activity[]> {
-      const response = await call("cardActivity", { params: { cardId } });
+    /**
+     * One page of a card's immutable activity, newest page first and each page in sequence order (empty for an
+     * unknown card). `nextBefore` is the `before` for the older page, null on the oldest; the first page also names the card's creator and assignees. Throws when the board cannot answer.
+     */
+    async cardActivity(cardId: string, before: number | null = null): Promise<CardActivityPage> {
+      const response = await call("cardActivity", { params: { cardId }, search: before === null ? undefined : { before: String(before) } });
       if (!response.ok) throw new Error(`board ${boardId} could not read card activity: ${response.status}`);
-      return z.object({ activities: z.array(ActivitySchema) }).parse(await response.json()).activities;
+      return z
+        .object({
+          activities: z.array(ActivitySchema),
+          nextBefore: z.number().int().nullable(),
+          creatorId: z.string().nullable().optional(),
+          assigneeIds: z.array(z.string()).optional(),
+        })
+        .parse(await response.json());
     },
 
     /** A card's comments, tombstones included (empty for an unknown card). Throws when the board cannot answer. */

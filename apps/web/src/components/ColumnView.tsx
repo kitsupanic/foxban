@@ -69,7 +69,8 @@ export function ColumnView({
   /** Opens the board's create dialog for this column, from the control that was used. */
   onAddCard: (trigger: HTMLButtonElement) => void;
 }) {
-  const renderChild = (child: Card): ReactNode => <CardView key={child.id} dropPlacement={dropHint?.cardId === child.id ? dropHint.placement : undefined} {...getCardFaceProps(index, child, membersById, boardKey, pullRequestBadges.get(child.id) ?? null)} subtaskContent={<CardSubtaskFamily state={state} hierarchy={hierarchy} cardId={child.id} visibleCardIds={visibleCards} disclosure={{ collapsed: collapsedSubtasks, onToggle: onToggleSubtasks }} renderChild={renderChild} />} onOpen={onOpenCard} />;
+  // A leaf child gets no slot, so its memo holds; a family's slot is rebuilt each render, since its rows read the whole board state.
+  const renderChild = (child: Card): ReactNode => <CardView key={child.id} dropPlacement={dropHint?.cardId === child.id ? dropHint.placement : undefined} {...getCardFaceProps(index, child, membersById, boardKey, pullRequestBadges.get(child.id) ?? null)} subtaskContent={hierarchy.childrenByParent.get(child.id)?.length ? <CardSubtaskFamily state={state} hierarchy={hierarchy} cardId={child.id} visibleCardIds={visibleCards} disclosure={{ collapsed: collapsedSubtasks, onToggle: onToggleSubtasks }} renderChild={renderChild} /> : undefined} onOpen={onOpenCard} />;
   const localContext = new Set<string>();
   if (visibleCards !== null) for (const id of visibleCards) {
     if (index.cardsById.get(id)?.columnId !== column.id) continue;

@@ -6,7 +6,7 @@
  *
  * Plain functions over `SqlStorage`: no Durable Object state, no I/O but reads.
  */
-import type { ClientMessage } from "@foxban/shared";
+import { descriptionByteLength, type ClientMessage } from "@foxban/shared";
 import type { McpError } from "./mcp-contract";
 
 export class MutationRefusal extends Error {
@@ -175,6 +175,43 @@ function checkCommentTime(at: number, now: number): void {
   }
 }
 
+/**
+ * The most description bytes a board's active cards may hold together. Each description is capped on its own,
+ * but the snapshot carries them all in one WebSocket message, so the board needs a bound as well.
+ */
+export const BOARD_DESCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
+
+const BLOB_BYTES = "length(CAST(description AS BLOB))";
+
+/** Refuses an edit or restore that would grow the active cards' descriptions past the board bound; shrinking always passes. */
+function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): void {
+  let current: number;
+  let next: number;
+  if (message.type === "card.update" && message.description !== undefined) {
+    current = sql
+      .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NULL`, message.id)
+      .toArray()[0]?.bytes ?? 0;
+    next = descriptionByteLength(message.description);
+  } else if (message.type === "card.restore") {
+    current = 0;
+    next = sql
+      .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NOT NULL`, message.id)
+      .toArray()[0]?.bytes ?? 0;
+  } else {
+    return;
+  }
+  if (next <= current) return;
+  const total = sql
+    .exec<{ total: number | null }>(`SELECT SUM(${BLOB_BYTES}) AS total FROM cards WHERE archived_at IS NULL`)
+    .toArray()[0]?.total ?? 0;
+  if (total - current + next > BOARD_DESCRIPTION_MAX_BYTES) {
+    throw new MutationRefusal(
+      "forbidden",
+      "This board's task descriptions are at their size limit. Shorten or archive other tasks first.",
+    );
+  }
+}
+
 /** Throws MutationRefusal when `message` must not reach `apply`. */
 export function checkMutation(sql: SqlStorage, message: ClientMessage, context: MutationContext, now = Date.now()): void {
   switch (message.type) {
@@ -211,6 +248,7 @@ export function checkMutation(sql: SqlStorage, message: ClientMessage, context: 
     }
   }
   refuseIfBlocked(sql, touchedCards(sql, message));
+  checkBoardDescriptionBytes(sql, message);
   if (
     message.type === "attachment.delete" &&
     context.boardId === null &&

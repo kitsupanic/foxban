@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { TRANSFER_TERMINAL_CODE } from "@foxban/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui/button";
+import { trapTab } from "../lib/focus";
 
 /**
  * A terminal transfer conflict means the supplied operation id can never
@@ -96,45 +97,7 @@ export function TransferCardDialog({
       }
 
       if (event.key === "Tab") {
-        const dialogNode = dialogRef.current;
-        if (!dialogNode) return;
-
-        const focusableSelector =
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-        const focusableElements = Array.from(
-          dialogNode.querySelectorAll<HTMLElement>(focusableSelector),
-        ).filter(
-          (element) =>
-            !element.hasAttribute("disabled") &&
-            element.getAttribute("aria-hidden") !== "true" &&
-            element.offsetParent !== null,
-        );
-
-        if (focusableElements.length === 0) {
-          event.preventDefault();
-          return;
-        }
-
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (event.shiftKey) {
-          if (
-            document.activeElement === firstElement ||
-            !dialogNode.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          if (
-            document.activeElement === lastElement ||
-            !dialogNode.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            firstElement.focus();
-          }
-        }
+        if (dialogRef.current) trapTab(event, dialogRef.current);
       }
     };
     window.addEventListener("keydown", handleKeyDown);

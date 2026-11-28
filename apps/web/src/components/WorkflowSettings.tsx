@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import type { BoardState } from "../lib/apply-mutation";
 import type { BoardCommands } from "../lib/board-commands";
 import { Button } from "./ui/button";
+import { trapTab } from "../lib/focus";
 
 /** Which column starts new subtasks and which means done. No column title is interpreted as workflow semantics. */
 export function WorkflowSettings({ state, commands, connected, onClose }: { state: BoardState; commands: BoardCommands; connected: boolean; onClose: () => void }) {
@@ -28,12 +29,7 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab" || !panelRef.current) return;
-      const nodes = Array.from(panelRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), select:not([disabled])")).filter(node => node.offsetParent !== null);
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (!first || !last) return;
-      if (event.shiftKey && (document.activeElement === first || !panelRef.current.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && (document.activeElement === last || !panelRef.current.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+      trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

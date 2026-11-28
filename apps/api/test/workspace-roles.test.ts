@@ -667,6 +667,18 @@ describe("an invite link outlives nobody's removal", () => {
     expect(await roleOf(workspace, admin)).toBe("admin");
   });
 
+  it("refuses a role change for someone who has been removed", async () => {
+    const admin = await person();
+    const member = await person();
+    const workspace = await createWorkspace(admin);
+    expect((await accept(member, workspace, await invite(admin, workspace))).status).toBe(200);
+    expect((await removeMember(admin, workspace, member)).status).toBe(200);
+
+    const changed = await setRole(admin, workspace, member, "admin");
+    expect(changed.status).toBe(404);
+    expect(await changed.json()).toEqual({ error: "member not found" });
+  });
+
   it("revokes nothing when a member leaves", async () => {
     const admin = await person();
     const leaver = await person();

@@ -8,7 +8,7 @@ import { agentCredentialsKey, agentCredentialsMutationKey, agentCredentialsQuery
 import { api } from "../lib/api";
 import { meQuery } from "../lib/auth";
 import { allBoardsQuery, type Board } from "../lib/boards";
-import { restoreFocusSoon } from "../lib/focus";
+import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { AppShell } from "./AppShell";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -279,9 +279,7 @@ function TokenDialog({ boards, askPassword, draft, setDraft, issued, saved, setS
     const keydown = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab" || !panelRef.current) return;
-      const nodes = Array.from(panelRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter((node) => node.offsetParent !== null);
-      const first = nodes[0], last = nodes.at(-1); if (!first || !last) return;
-      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+      trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", keydown); return () => window.removeEventListener("keydown", keydown);
   }, [onClose]);

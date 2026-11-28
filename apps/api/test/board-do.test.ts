@@ -36,7 +36,8 @@ import {
 } from "../src/board-api";
 import { PreparedCardTransferBundleSchema } from "../src/board-do";
 import { REBALANCE_KEY_LENGTH } from "../src/board-mutations";
-import { COMMENT_TIME_TOLERANCE_MS } from "../src/mutation-gate";
+import { CARD_ACTIVITY_PAGE_SIZE } from "../src/activity";
+import { BOARD_DESCRIPTION_MAX_BYTES, COMMENT_TIME_TOLERANCE_MS } from "../src/mutation-gate";
 import { pausedD1 } from "./paused-d1";
 import type { z } from "zod";
 beforeAll(async () => {
@@ -1074,6 +1075,44 @@ describe("BoardDO", () => {
 
     const snapshot = await snapshotOf(await connect("board-partial"));
     expect(snapshot.cards[0]).toMatchObject({ title: "Title", description: "only the body" });
+  });
+
+  it("refuses a description edit that grows the board past its bound, and lets a shrinking edit through", async () => {
+    const board = "board-description-total-bound";
+    const a = await connect(board);
+    await snapshotOf(a);
+    a.send({ type: "column.create", mutationId: "db1", id: "c", title: "C", position: "a0" });
+    a.send({ type: "card.create", mutationId: "db2", id: "k", columnId: "c", title: "Title", position: "a0" });
+    a.send({ type: "card.update", mutationId: "db3", id: "k", description: "abcd" });
+    await awaitBroadcast(a, "db3");
+
+    // Filler cards holding the whole bound between them leave the board 4 bytes over it (a SQLite value tops out at 2 MB).
+    await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
+      const now = Date.now();
+      const fillerBytes = 1024 * 1024;
+      for (let i = 0; i < BOARD_DESCRIPTION_MAX_BYTES / fillerBytes; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO cards(id, column_id, title, description, position, task_number, created_at, updated_at)
+           VALUES (?, 'c', 'Filler', hex(zeroblob(?)), ?, ?, ?, ?)`,
+          `filler-${i}`,
+          fillerBytes / 2,
+          `b${i}`,
+          100 + i,
+          now,
+          now,
+        );
+      }
+    });
+
+    a.send({ type: "card.update", mutationId: "db4", id: "k", description: "abcdef" });
+    expect((await awaitError(a, "db4")).message).toMatch(/size limit/);
+
+    a.send({ type: "card.update", mutationId: "db5", id: "k", description: "ab" });
+    await awaitBroadcast(a, "db5");
+    const description = await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) =>
+      state.storage.sql.exec<{ description: string }>("SELECT description FROM cards WHERE id = 'k'").one().description,
+    );
+    expect(description).toBe("ab");
   });
 
   it("archives cards when a column is deleted, broadcasts cards.archived, and restores into a surviving column", async () => {
@@ -3370,6 +3409,68 @@ describe("BoardDO card details", () => {
     expect(history.map(({ detail }) => detail.type)).toEqual(["card.created", "priority.changed"]);
     expect(history.map(({ sequence }) => sequence)).toEqual([...history.map(({ sequence }) => sequence)].sort((x, y) => x - y));
     expect(await read("card-elsewhere")).toEqual([]);
+  });
+
+  it("pages one card's activity newest first, each page in sequence order, with a working cursor", async () => {
+    const board = "board-card-activity-pages";
+    // The creator and the first assignee changes sit on the oldest page; a repeat change lands on the newest.
+    const a = await connect(board, "creator-user");
+    await snapshotOf(a);
+    await seedCard(a, "cp");
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
+    const assigneeChanges = [
+      { beforeId: null, afterId: "user-b" },
+      { beforeId: "user-b", afterId: "user-a" },
+      { beforeId: "user-a", afterId: null },
+    ];
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (id: string, detail: object) =>
+        state.storage.sql.exec(
+          `INSERT INTO activities(id, card_id, actor_id, detail_json, created_at) VALUES (?, 'card-1', 'test-user', ?, ?)`,
+          id,
+          JSON.stringify(detail),
+          Date.now(),
+        );
+      assigneeChanges.forEach((change, i) => insert(`assign-${i}`, { type: "assignee.changed", ...change }));
+      for (let i = 0; i < 2 * CARD_ACTIVITY_PAGE_SIZE + 10 - assigneeChanges.length - 1; i++) {
+        insert(`filler-${i}`, { type: "description.updated" });
+      }
+      insert("assign-again", { type: "assignee.changed", beforeId: null, afterId: "user-c" });
+    });
+    type Page = { activities: Activity[]; nextBefore: number | null; creatorId?: string | null; assigneeIds?: string[] };
+    const read = async (before: number | null) => {
+      const query = before === null ? "" : `?before=${before}`;
+      const response = await stub.fetch(`https://board.internal${routePath("cardActivity", { cardId: "card-1" })}${query}`, {
+        headers: { [INTERNAL_BOARD_ID_HEADER]: board },
+      });
+      expect(response.status).toBe(200);
+      return response.json<Page>();
+    };
+    const pages: Activity[][] = [];
+    const responses: Page[] = [];
+    let before: number | null = null;
+    do {
+      const page = await read(before);
+      responses.push(page);
+      pages.push(page.activities);
+      before = page.nextBefore;
+      if (before !== null) expect(before).toBe(page.activities[0]!.sequence);
+    } while (before !== null);
+    // Only the first page names the card's people, and from the whole history, not from its own rows.
+    expect(responses[0]!.activities.some(({ detail }) => detail.type === "card.created")).toBe(false);
+    expect(responses[0]!.creatorId).toBe("creator-user");
+    expect(responses[0]!.assigneeIds).toEqual(["user-b", "user-a", "user-c"]);
+    expect(responses.slice(1).every((page) => page.creatorId === undefined && page.assigneeIds === undefined)).toBe(true);
+    expect(pages.map((page) => page.length)).toEqual([CARD_ACTIVITY_PAGE_SIZE, CARD_ACTIVITY_PAGE_SIZE, 11]);
+    // Newest page first, oldest page last; read back in reverse they are the whole history in sequence order, once.
+    const all = pages.reverse().flat().map(({ sequence }) => sequence);
+    expect(all).toEqual([...all].sort((x, y) => x - y));
+    expect(new Set(all).size).toBe(2 * CARD_ACTIVITY_PAGE_SIZE + 11);
+    expect(pages[0]![0]!.detail.type).toBe("card.created");
+    const invalid = await stub.fetch(`https://board.internal${routePath("cardActivity", { cardId: "card-1" })}?before=abc`, {
+      headers: { [INTERNAL_BOARD_ID_HEADER]: board },
+    });
+    expect(invalid.status).toBe(400);
   });
 
   it("schedules an alarm for an MCP receipt's expiry, and the alarm prunes it and does not loop", async () => {

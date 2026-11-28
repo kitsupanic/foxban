@@ -4,6 +4,17 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 type Edit = { start: number; end: number; replacement: string };
 
+/** `markdown[start, end)` with each edit's range replaced; edits are ordered and do not overlap. */
+function splice(markdown: string, start: number, end: number, edits: Edit[]): string {
+  let result = "";
+  let cursor = start;
+  for (const edit of edits) {
+    result += markdown.slice(cursor, edit.start) + edit.replacement;
+    cursor = edit.end;
+  }
+  return result + markdown.slice(cursor, end);
+}
+
 function offset(node: Nodes, edge: "start" | "end"): number {
   const value = node.position?.[edge].offset;
   if (value === undefined) throw new Error("Markdown node is missing its source offset.");
@@ -35,16 +46,6 @@ export function removeAttachmentReferences(
   }
   collectDefinitions(tree);
 
-  function splice(start: number, end: number, edits: Edit[]): string {
-    let result = "";
-    let cursor = start;
-    for (const edit of edits) {
-      result += markdown.slice(cursor, edit.start) + edit.replacement;
-      cursor = edit.end;
-    }
-    return result + markdown.slice(cursor, end);
-  }
-
   function collectEdits(node: Nodes, edits: Edit[]): void {
     const url =
       node.type === "imageReference" || node.type === "linkReference"
@@ -68,7 +69,7 @@ export function removeAttachmentReferences(
         // Child spans cover the original label, not a reference's identifier.
         // Autolink children likewise exclude angle brackets. Never use decoded text.
         const replacement =
-          first && last ? splice(offset(first, "start"), offset(last, "end"), labelEdits) : "";
+          first && last ? splice(markdown, offset(first, "start"), offset(last, "end"), labelEdits) : "";
         edits.push({ start, end, replacement });
         return;
       }
@@ -83,7 +84,7 @@ export function removeAttachmentReferences(
   // leaving only ordered, non-overlapping ranges in the original source.
   const edits: Edit[] = [];
   collectEdits(tree, edits);
-  return edits.length ? splice(0, markdown.length, edits) : markdown;
+  return edits.length ? splice(markdown, 0, markdown.length, edits) : markdown;
 }
 
 function getDestinationRange(
@@ -149,16 +150,6 @@ export function rewriteAttachmentUrls(
     mdastExtensions: [gfmFromMarkdown(), trackDestinations],
   });
 
-  function splice(start: number, end: number, edits: Edit[]): string {
-    let result = "";
-    let cursor = start;
-    for (const edit of edits) {
-      result += markdown.slice(cursor, edit.start) + edit.replacement;
-      cursor = edit.end;
-    }
-    return result + markdown.slice(cursor, end);
-  }
-
   const edits: Edit[] = [];
 
   function collectEdits(node: Nodes): void {
@@ -187,5 +178,5 @@ export function rewriteAttachmentUrls(
 
   edits.sort((a, b) => a.start - b.start);
 
-  return splice(0, markdown.length, edits);
+  return splice(markdown, 0, markdown.length, edits);
 }

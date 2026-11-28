@@ -1,3 +1,5 @@
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+
 /**
  * Returns focus to `target` on the next animation frame, but only while no
  * other control has taken focus in the meantime.
@@ -29,4 +31,29 @@ export function restoreFocusSoon(
     if (!focusIsFree) return;
     node.focus();
   });
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Keeps a Tab keypress inside a modal `container`: from its last visible
+ * control (or from outside it) Tab wraps to the first, Shift+Tab the other way.
+ * Callers check for Tab themselves.
+ */
+export function trapTab(event: KeyboardEvent | ReactKeyboardEvent, container: HTMLElement): void {
+  const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (node) => !node.hasAttribute("disabled") && node.getAttribute("aria-hidden") !== "true" && node.offsetParent !== null,
+  );
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (!first || !last) {
+    event.preventDefault();
+    return;
+  }
+  const active = document.activeElement;
+  if (!container.contains(active) || active === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
 }

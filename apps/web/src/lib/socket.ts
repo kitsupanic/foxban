@@ -344,7 +344,7 @@ export function useBoardSocket(
         }
         eventsRef.current?.snapshot?.(msg, firstOnSocket);
         const reconciler = reconcilerRef.current;
-        const snapshotState = firstOnSocket ? reconciler.applySnapshot(msg).cacheState : reconciler.rebaseOnSnapshot(msg);
+        const snapshotState = firstOnSocket ? reconciler.applySnapshot(msg) : reconciler.rebaseOnSnapshot(msg);
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), snapshotState);
         const base = reconciler.getBaseState()!;
         // Check the tracked mutations no longer in flight (left by a disconnect or a timeout), each once

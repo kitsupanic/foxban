@@ -4,7 +4,7 @@ import {
   normalizeAttachmentContentType,
 } from "@foxban/shared";
 import { Image, Link } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "./ui/button";
@@ -568,6 +568,7 @@ const youtubeMarkdownComponents: Components = {
   p: youtubeParagraphRenderer,
   img: StableMarkdownImage,
 };
+const remarkPlugins = [remarkGfm];
 
 /**
  * The render half: rendered Markdown, no wrapper. Callers own the `prose` div.
@@ -577,7 +578,7 @@ const youtubeMarkdownComponents: Components = {
  * default `urlTransform` is left in place, so `javascript:` and other unsafe
  * hrefs are stripped.
  */
-export function MarkdownContent({
+export const MarkdownContent = memo(function MarkdownContent({
   value,
   embedYouTube = false,
   previewImages,
@@ -601,12 +602,12 @@ export function MarkdownContent({
 
   return (
     <MarkdownPreviewContext.Provider value={previewContextValue}>
-      <Markdown remarkPlugins={[remarkGfm]} components={components}>
+      <Markdown remarkPlugins={remarkPlugins} components={components}>
         {value}
       </Markdown>
     </MarkdownPreviewContext.Provider>
   );
-}
+});
 
 export function ToolbarButton({
   label,

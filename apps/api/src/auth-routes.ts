@@ -145,13 +145,12 @@ export const authRouter = new Hono<AppEnv>()
     const { email, password, name, invite } = c.req.valid("json");
     const user = toAuthUser(c.env, { id: crypto.randomUUID(), email, name, githubLogin: null, avatarVersion: null, timezone: null, hasPassword: true });
     const now = Date.now();
-    const passwordHash = await hashPassword(password);
     try {
       if (user.isAdmin) {
         // ADMIN_EMAILS is the authorization; an invite passed anyway is ignored
         // and left unspent, so nobody has to mint one for the first account.
         await c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(user.id, email, name, passwordHash, now)
+          .bind(user.id, email, name, await hashPassword(password), now)
           .run();
       } else {
         if (!invite) {
@@ -159,6 +158,8 @@ export const authRouter = new Hono<AppEnv>()
           const noAdmin = adminEmails(c.env).length === 0;
           return c.json(noAdmin ? ADMIN_NOT_CONFIGURED : INVITE_REQUIRED, 403);
         }
+        // Hashed only now, so a request without an invite costs no hashing.
+        const passwordHash = await hashPassword(password);
         // A failing INSERT (duplicate email) rolls the invite claim back with the batch.
         if (!(await createUserWithInvite(c.env, invite, { id: user.id, email, name, passwordHash }, now))) {
           return c.json(INVITE_REQUIRED, 403);
@@ -407,7 +408,7 @@ export const authRouter = new Hono<AppEnv>()
     }
     return c.redirect(`${appOrigin(c.env, c.req.url)}/profile`);
   })
-  // Signing in with the instance GitHub App (ADR 0065): public, so the start and the callback are rate limited per IP like login.
+  // Signing in with the instance GitHub App (ADR 0065): public, so the callback is rate limited per IP like login; the start only reads the App summary and redirects, so it is not.
   // A script sets its own state cookie, so the cookie does not bound the callback: each junk request would cost a D1 read, decrypts and a POST to GitHub.
   // Both are full-page navigations, so every outcome, the limit included, is a redirect to /login, where `?github=` carries the reason.
   // `?invite=` is the signup page's link: an unknown GitHub account may sign up with it (ADR 0065).
@@ -415,7 +416,6 @@ export const authRouter = new Hono<AppEnv>()
   .get("/auth/github/login/start", async (c) => {
     const queried = c.req.query("workspaceInvite");
     const workspaceInvite = queried !== undefined && WORKSPACE_CONTINUATION.test(queried) ? queried : undefined;
-    if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return c.redirect(`${appOrigin(c.env, c.req.url)}/login?github=error${workspaceInvite ? `#workspaceInvite=${workspaceInvite}` : ""}`);
     const githubApp = await getInstanceGitHubAppSummary(c.env);
     if (!githubApp) return c.redirect(`${appOrigin(c.env, c.req.url)}/login?github=unavailable${workspaceInvite ? `#workspaceInvite=${workspaceInvite}` : ""}`);
     // Anything left behind by an abandoned attempt must not ride along with this one.

@@ -470,27 +470,88 @@ export function insertActivities(
   return activities;
 }
 
-/** Read one card's immutable activity rows in sequence order. Details were validated when written, so a read only parses the JSON. */
+type ActivityRow = Omit<Activity, "detail"> & { detailJson: string };
+
+const ACTIVITY_COLUMNS = `id, card_id AS cardId, actor_id AS actorId, sequence,
+              created_at AS createdAt, detail_json AS detailJson`;
+
+/** Details were validated when written, so a read only parses the JSON. */
+function activityOf({ detailJson, ...row }: ActivityRow): Activity {
+  return { ...row, detail: JSON.parse(detailJson) as ActivityDetail };
+}
+
+/** Read one card's whole immutable history in sequence order: the transfer bundle carries all of it. */
 export function readCardActivities(sql: SqlStorage, cardId: string): Activity[] {
   return sql
-    .exec<{
-      id: string;
-      cardId: string;
-      actorId: string;
-      sequence: number;
-      createdAt: number;
-      detailJson: string;
-    }>(
-      `SELECT id, card_id AS cardId, actor_id AS actorId, sequence,
-              created_at AS createdAt, detail_json AS detailJson
-         FROM activities
-        WHERE card_id = ?
-        ORDER BY sequence`,
+    .exec<ActivityRow>(`SELECT ${ACTIVITY_COLUMNS} FROM activities WHERE card_id = ? ORDER BY sequence`, cardId)
+    .toArray()
+    .map(activityOf);
+}
+
+export const CARD_ACTIVITY_PAGE_SIZE = 100;
+
+/**
+ * Who a card's whole history names, so the first page can show them without loading every page:
+ * the actor of its first `card.created`, and every assignee before or after a change, in order of first appearance.
+ */
+function readCardContributors(sql: SqlStorage, cardId: string): { creatorId: string | null; assigneeIds: string[] } {
+  const creatorId =
+    sql
+      .exec<{ actorId: string }>(
+        `SELECT actor_id AS actorId FROM activities
+          WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'card.created'
+          ORDER BY sequence LIMIT 1`,
+        cardId,
+      )
+      .toArray()[0]?.actorId ?? null;
+  // A change names its before before its after, so `sequence * 2 + side` orders each id by its first mention.
+  const assigneeIds = sql
+    .exec<{ userId: string }>(
+      `SELECT userId FROM (
+          SELECT json_extract(detail_json, '$.beforeId') AS userId, sequence * 2 AS mention
+            FROM activities WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'assignee.changed'
+          UNION ALL
+          SELECT json_extract(detail_json, '$.afterId'), sequence * 2 + 1
+            FROM activities WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'assignee.changed'
+        )
+        WHERE userId IS NOT NULL
+        GROUP BY userId
+        ORDER BY MIN(mention)`,
+      cardId,
       cardId,
     )
     .toArray()
-    .map(({ detailJson, ...row }) => ({
-      ...row,
-      detail: JSON.parse(detailJson) as ActivityDetail,
-    }));
+    .map(({ userId }) => userId);
+  return { creatorId, assigneeIds };
+}
+
+export type CardActivityPage = {
+  activities: Activity[];
+  nextBefore: number | null;
+  /** First page only (no `before`): drawn from the card's whole history, not just this page. */
+  creatorId?: string | null;
+  assigneeIds?: string[];
+};
+
+/**
+ * One page of a card's history: the newest `CARD_ACTIVITY_PAGE_SIZE` rows older than `before`
+ * (all of them when null), in sequence order. `nextBefore` is the cursor for the page after, null on the last one.
+ * The first page also carries the card's creator and assignee history.
+ */
+export function readCardActivityPage(sql: SqlStorage, cardId: string, before: number | null): CardActivityPage {
+  const rows = sql
+    .exec<ActivityRow>(
+      `SELECT ${ACTIVITY_COLUMNS} FROM activities
+        WHERE card_id = ? AND (? IS NULL OR sequence < ?)
+        ORDER BY sequence DESC
+        LIMIT ?`,
+      cardId,
+      before,
+      before,
+      CARD_ACTIVITY_PAGE_SIZE + 1,
+    )
+    .toArray();
+  const activities = rows.slice(0, CARD_ACTIVITY_PAGE_SIZE).reverse().map(activityOf);
+  const page = { activities, nextBefore: rows.length > CARD_ACTIVITY_PAGE_SIZE ? activities[0]!.sequence : null };
+  return before === null ? { ...page, ...readCardContributors(sql, cardId) } : page;
 }

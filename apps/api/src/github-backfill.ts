@@ -51,6 +51,11 @@ const MAX_KEYED = 100;
 type Budget = { ops: number; ceiling: number };
 /** Thrown inside a repo's run when its next step could cross the ceiling. */
 class BudgetSpent extends Error {}
+
+/** The free plan's per-invocation subrequest cap: `fetch` throws a plain Error once it is hit. Same meaning as `BudgetSpent`. */
+function isSubrequestCap(error: unknown): boolean {
+  return error instanceof Error && !(error instanceof GitHubApiError) && /too many subrequests/i.test(error.message);
+}
 function reserve(budget: Budget, worst: number): void {
   if (budget.ops + worst > budget.ceiling) throw new BudgetSpent();
 }
@@ -183,12 +188,13 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
 
 /** Why a repo's run did not finish, and so when it may run again. `attempts` already counts this run (see `claim`). */
 async function afterFailure(env: Env, repoId: number, attempts: number, opsAtClaim: number, error: unknown): Promise<"stop" | "next"> {
-  if (error instanceof BudgetSpent && opsAtClaim > 0) {
+  const spent = error instanceof BudgetSpent || isSubrequestCap(error);
+  if (spent && opsAtClaim > 0) {
     // Earlier repos in this drain spent the budget, so this repo may fit a fresh drain: not its failure, so refund the attempt.
     await holdUntil(env, repoId, Date.now(), true);
     return "stop";
   }
-  if (error instanceof BudgetSpent) {
+  if (spent) {
     // Out of subrequests: this drain is over, but the repo is held like any failure, so a repo too big to fit cannot starve the others and is dropped at MAX_ATTEMPTS.
     console.warn(`[github-backfill] repo ${repoId} needs more subrequests than one drain has (attempt ${attempts})`);
     if (attempts >= MAX_ATTEMPTS) await finish(env, repoId);

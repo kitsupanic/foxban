@@ -2,7 +2,7 @@ import { useMemo, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type 
 import { CalendarArrowDown, CalendarArrowUp, MessageSquare, Pencil, Reply, X } from "lucide-react";
 import type { Activity, Comment } from "@foxban/shared";
 import { cn } from "../lib/utils";
-import { activitySentence, activityTimeline, type ActivityTimelineItem } from "../lib/activity";
+import { activitySentence, activityTimeline, type ActivityTimelineItem, type OlderCardActivity } from "../lib/activity";
 import type { Member } from "../lib/api";
 import type { User } from "../lib/auth";
 import type { BoardCommands } from "../lib/board-commands";
@@ -47,6 +47,7 @@ export function CardActivity({
   comments,
   commentsRead,
   activities,
+  olderActivity,
   members,
   me,
   commands,
@@ -63,8 +64,10 @@ export function CardActivity({
   /** This card's comments, oldest first; the live cache, not a draft. */
   comments: Comment[];
   commentsRead: CommentsRead;
-  /** This card's immutable history in server sequence order. */
+  /** This card's loaded immutable history in server sequence order: the newest pages. */
   activities: Activity[];
+  /** Loads the next older page of the history; without it, only the loaded pages show. */
+  olderActivity?: OlderCardActivity;
   members: Member[];
   me: User | null;
   commands: Pick<BoardCommands, "deleteComment">;
@@ -140,11 +143,23 @@ export function CardActivity({
   }, [activityView, comments, activities, activitySortOrder]);
   // The board's live count, not the cache's: the thread may still be loading.
   const activeCommentCount = commentsRead.count;
-  const activityCounts: Record<ActivityView, number> = {
-    all: activeCommentCount + activities.length,
-    comments: activeCommentCount,
-    history: activities.length,
+  const moreHistory = olderActivity?.hasMore === true;
+  const activityCounts: Record<ActivityView, string> = {
+    all: `${activeCommentCount + activities.length}${moreHistory ? "+" : ""}`,
+    comments: `${activeCommentCount}`,
+    history: `${activities.length}${moreHistory ? "+" : ""}`,
   };
+  // Comments are read whole; only the history pages, so the control sits where its older rows would land.
+  const olderControl = olderActivity && moreHistory && activityView !== "comments" && (
+    <div className="flex items-center gap-2">
+      <Button type="button" variant="outline" size="xs" disabled={olderActivity.loading} onClick={olderActivity.load}>
+        {olderActivity.loading ? "Loading older activity…" : "Show older activity"}
+      </Button>
+      {olderActivity.failed && !olderActivity.loading && (
+        <span role="alert" className="text-xs text-destructive">Could not load older activity.</span>
+      )}
+    </div>
+  );
   const notice = commentsReadNotice(commentsRead.status, activityView);
   const emptyActivityCopy =
     activityView === "all"
@@ -282,6 +297,7 @@ export function CardActivity({
           ) : null
         ) : (
           <div className="flex min-w-0 flex-col gap-2">
+            {activitySortOrder === "asc" && olderControl}
             <ul className="flex min-w-0 flex-col gap-2">
             {activityRows.map((item) => {
               if (item.kind === "history") {
@@ -535,6 +551,7 @@ export function CardActivity({
               );
             })}
             </ul>
+            {activitySortOrder === "desc" && olderControl}
           </div>
         )}
         {replyingCommentId !== null && !comments.some((c) => c.id === replyingCommentId && !c.deleted) && replyUploading && (
