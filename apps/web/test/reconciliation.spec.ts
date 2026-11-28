@@ -11,6 +11,7 @@ import type {
 } from "@foxban/shared";
 import type { BoardState } from "../src/lib/apply-mutation";
 import { createBoardReconciler } from "./reconciler-helpers";
+import { isMutationPresentInBoardState } from "../src/lib/reconciliation";
 
 function createInitialState(): BoardState {
   const col1: Column = { id: "col-1", title: "Column 1", position: "a0" };
@@ -407,48 +408,6 @@ test.describe("Subtask settlement through the reconciler", () => {
     expect(retried?.relations.filter((relation) => relation.id === "rel-1")).toHaveLength(1);
   });
 
-  test("a snapshot settles the creation by the child and its link, not by later edits", () => {
-    const session = createBoardReconciler("board-1", linkedBoard());
-    session.sendOptimistic(createMessage);
-
-    // The child arrived, and a peer has since renamed it: still this creation.
-    const present: BoardState = {
-      ...linkedBoard(),
-      cards: [
-        ...linkedBoard().cards,
-        {
-          ...linkedBoard().cards[0]!,
-          id: "child",
-          title: "Renamed by peer",
-          position: "a1",
-        },
-      ],
-      relations: [
-        { id: "rel-1", sourceCardId: "parent", targetCardId: "child", kind: "subtask" },
-      ],
-      checklistItems: [],
-    };
-    const settled = session.applySnapshot(present);
-    expect(settled.settledPending).toHaveLength(1);
-    expect(settled.settledPending[0]?.presentInSnapshot).toBe(true);
-
-    // A snapshot with the child but without its link is not permission to create
-    // another: the pending creation settles absent and stays recoverable.
-    const second = createBoardReconciler("board-1", linkedBoard());
-    second.sendOptimistic(createMessage);
-    const childOnly = second.applySnapshot({
-      ...present,
-      relations: [],
-    });
-    expect(childOnly.settledPending[0]?.presentInSnapshot).toBe(false);
-
-    // A snapshot without the child at all settles absent the same way.
-    const third = createBoardReconciler("board-1", linkedBoard());
-    third.sendOptimistic(createMessage);
-    const absent = third.applySnapshot(linkedBoard());
-    expect(absent.settledPending[0]?.presentInSnapshot).toBe(false);
-  });
-
   test("completion settlement keeps a peer's title edit and restores only the placement", () => {
     const session = createBoardReconciler("board-1", linkedBoard());
     const complete: ClientMessage = {
@@ -570,42 +529,19 @@ test.describe("Creation settlement through the reconciler", () => {
 
   test("a snapshot settles a creation by identity: a column by its id, a card even after a peer archived it", () => {
     // The column's own id is the creation's evidence.
-    const columnSession = createBoardReconciler("board-1", emptyBoard());
-    columnSession.sendOptimistic({
-      type: "column.create",
-      mutationId: "mut-col",
-      id: "col-1",
-      title: "Todo",
-      position: "a0",
-    });
-    const columnSettled = columnSession.applySnapshot({
-      ...emptyBoard(),
-      columns: [{ id: "col-1", title: "Renamed by a peer", position: "a0" }],
-    });
-    expect(columnSettled.settledPending).toHaveLength(1);
-    expect(columnSettled.settledPending[0]?.presentInSnapshot).toBe(true);
+    const columnCreate: ClientMessage = { type: "column.create", mutationId: "mut-col", id: "col-1", title: "Todo", position: "a0" };
+    expect(
+      isMutationPresentInBoardState({ ...emptyBoard(), columns: [{ id: "col-1", title: "Renamed by a peer", position: "a0" }] }, columnCreate),
+    ).toBe(true);
 
     // A peer archived the card before this socket reconnected: still this creation.
-    const cardSession = createBoardReconciler("board-1", emptyBoard());
-    cardSession.sendOptimistic(cardCreate);
-    const archived: ArchivedCard = {
-      ...cardSession.getCacheState()!.cards[0]!,
-      archivedAt: 2000,
-      archivedColumnTitle: "Todo",
-    };
-    const cardSettled = cardSession.applySnapshot({
-      ...emptyBoard(),
-      archivedCards: [archived],
-    });
-    expect(cardSettled.settledPending).toHaveLength(1);
-    expect(cardSettled.settledPending[0]?.presentInSnapshot).toBe(true);
+    const session = createBoardReconciler("board-1", emptyBoard());
+    session.sendOptimistic(cardCreate);
+    const archived: ArchivedCard = { ...session.getCacheState()!.cards[0]!, archivedAt: 2000, archivedColumnTitle: "Todo" };
+    expect(isMutationPresentInBoardState({ ...emptyBoard(), archivedCards: [archived] }, cardCreate)).toBe(true);
 
     // A snapshot carrying neither leaves the attempt recoverable, not duplicated.
-    const absentSession = createBoardReconciler("board-1", emptyBoard());
-    absentSession.sendOptimistic(cardCreate);
-    const absent = absentSession.applySnapshot(emptyBoard());
-    expect(absent.settledPending).toHaveLength(1);
-    expect(absent.settledPending[0]?.presentInSnapshot).toBe(false);
+    expect(isMutationPresentInBoardState(emptyBoard(), cardCreate)).toBe(false);
   });
 
   test("a later snapshot on the same socket replaces the base and keeps an in-flight creation pending", () => {

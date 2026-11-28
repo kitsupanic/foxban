@@ -14,7 +14,7 @@ import { AppShell } from "./AppShell";
 import { Avatar } from "./Avatar";
 import { Field } from "./AuthShell";
 import { compressImage } from "../lib/compress-image";
-import { restoreFocusSoon } from "../lib/focus";
+import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 const profileRouteApi = getRouteApi("/profile");
@@ -321,27 +321,7 @@ function ProfileCredentialDialog({
         return;
       }
       if (event.key !== "Tab" || !panelRef.current) return;
-      const nodes = Array.from(
-        panelRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((node) => node.offsetParent !== null);
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (!first || !last) return;
-      if (
-        event.shiftKey &&
-        (document.activeElement === first || !panelRef.current.contains(document.activeElement))
-      ) {
-        event.preventDefault();
-        last.focus();
-      } else if (
-        !event.shiftKey &&
-        (document.activeElement === last || !panelRef.current.contains(document.activeElement))
-      ) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

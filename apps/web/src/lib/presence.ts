@@ -143,6 +143,11 @@ export function usePresenceSocket(user: User | null | undefined): void {
         if (plan.delayMs === null) {
           console.warn("presence socket: stopped reconnecting after unsynchronized failures");
           stopped = true;
+          // Nothing will correct the map now, so nobody is shown online; the next snapshot restores it.
+          // Not on every close: a reconnect would flash everyone offline.
+          queryClient.setQueryData<PresenceMap>(presenceQueryKey, (current) =>
+            current && Object.fromEntries(Object.entries(current).map(([id, member]) => [id, { ...member, online: false }])),
+          );
           return;
         }
         retryTimer = window.setTimeout(() => {

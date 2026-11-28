@@ -484,3 +484,40 @@ describe("a repo too big for one drain's subrequests", () => {
     expect(await queue()).toEqual([expect.objectContaining({ id: REPO_ID, attempts: 0 })]);
   });
 });
+
+describe("the free plan's subrequest cap", () => {
+  const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; at: number }>()).results;
+
+  it("stops the drain like a spent budget, without counting attempts against the repos it did not reach", async () => {
+    const SMALL_ID = 102;
+    const LAST_ID = 103;
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: SMALL_ID, fullName: `${OWNER}/small`, private: false },
+      { id: LAST_ID, fullName: `${OWNER}/last`, private: false },
+    ]);
+    await enqueueBackfill(env, [REPO_ID, SMALL_ID, LAST_ID]);
+    // The small repo runs first and fits; after it, the Workers runtime refuses every further subrequest.
+    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = 1 WHERE repo_id = ${SMALL_ID}`);
+    const inner = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin === API && url.pathname.startsWith("/repos/") && !url.pathname.startsWith(`/repos/${OWNER}/small/`)) {
+        asked.push(url.pathname);
+        throw new Error("Too many subrequests.");
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+
+    await drainBackfill(env);
+    // The repo that hit the cap is refunded and due again; the one behind it was never asked for.
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: expect.any(Number) },
+      { id: LAST_ID, attempts: 0, at: 0 },
+    ]);
+    expect((await queue())[0].at).toBeLessThanOrEqual(Date.now());
+    expect(asked.every((path) => path.startsWith(`/repos/${REPO_NAME}/`))).toBe(true);
+  });
+});

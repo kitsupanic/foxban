@@ -9,6 +9,7 @@ import {
   DEFAULT_BOARD_COLOR,
   DEFAULT_BOARD_ICON,
 } from "./BoardAppearanceFields";
+import { trapTab } from "../lib/focus";
 
 export interface BoardCreateDialogProps {
   workspaceName?: string;
@@ -41,12 +42,7 @@ export function BoardCreateDialog({ workspaceName, defaultAccessMode = "workspac
         return;
       }
       if (event.key !== "Tab" || !panelRef.current) return;
-      const nodes = Array.from(panelRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter((node) => node.offsetParent !== null);
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (!first || !last) return;
-      if (event.shiftKey && (document.activeElement === first || !panelRef.current.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && (document.activeElement === last || !panelRef.current.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+      trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

@@ -32,6 +32,7 @@ import {
   boardMemberIdsSql,
   boardOpenSql,
   toBoardRow,
+  underAccessChangeLimit,
   type AppEnv,
   type BoardRow,
   type RawBoardRecord,
@@ -958,6 +959,7 @@ const app = new Hono<AppEnv>()
         if(!invitee)return c.json({error:"user not found"} as const,404);
         // Only an explicit row settles an add: a Workspace board's member without one gets a row (it outlives a switch to Private).
         if(await isSettledBoardGrant(c.env,board.id,userId,true))return c.json({ok:true} as const);
+        if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
         const result=await runAccessChange(c.env,actor,{operationId:attemptId,kind:"board-member-add",payload:{boardId:board.id,userId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
         if(result.state!=="completed")return c.json(result,202);
         if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403);
@@ -980,6 +982,7 @@ const app = new Hono<AppEnv>()
       // A board manager is removed only by someone who manages the board (the reservation and the commit assert it again).
       if(!board.capabilities.canManageBoard&&await c.env.DB.prepare("SELECT 1 AS present FROM board_members WHERE board_id=? AND user_id=? AND role='manager'").bind(board.id,targetUserId).first())return c.json({error:"forbidden"} as const,403);
       if(await isSettledBoardGrant(c.env,board.id,targetUserId,false))return c.json({ok:true} as const);
+      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId,kind:"board-member-remove",payload:{boardId:board.id,userId:targetUserId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
       if(result.state!=="completed")return c.json(result,202);
       if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403);
@@ -1048,9 +1051,16 @@ const app = new Hono<AppEnv>()
   .post("/boards/:id/attachments", requireAuth, requireMember, async (c) => {
     const contentType = normalizeAttachmentContentType(c.req.header("content-type"));
     const maxBytes = attachmentMaxBytes(contentType);
-    const body = await readBoundedBody(c.req.raw, maxBytes);
+    // A declared length within the limit streams straight into R2, so a large file is never
+    // held in memory: FixedLengthStream fails the put if the body is not exactly that long.
+    // Anything else (no length, or one past the limit) is read with the bounded reader.
+    const declared = Number(c.req.header("content-length") ?? NaN);
+    const raw = c.req.raw.body;
+    const streamed = raw && Number.isSafeInteger(declared) && declared > 0 && declared <= maxBytes;
+    const body = streamed ? raw.pipeThrough(new FixedLengthStream(declared)) : await readBoundedBody(c.req.raw, maxBytes);
     if (body === null) return c.json({ error: "too large" } as const, 413);
-    if (body.byteLength === 0) return c.json({ error: "empty body" } as const, 400);
+    const size = streamed ? declared : (body as Uint8Array).byteLength;
+    if (size === 0) return c.json({ error: "empty body" } as const, 400);
     const id = crypto.randomUUID();
     const boardId = c.get("board").id;
     const objectKey = attachmentObjectKey(boardId, id);
@@ -1069,7 +1079,7 @@ const app = new Hono<AppEnv>()
     await c.env.ATTACHMENTS.put(objectKey, body, {
       httpMetadata: { contentType },
     });
-    return c.json({ id, contentType, size: body.byteLength }, 201);
+    return c.json({ id, contentType, size }, 201);
   })
   .get("/boards/:id/attachments/:key", requireAuth, requireMember, async (c) => {
     const key = c.req.param("key");
@@ -1236,9 +1246,14 @@ const app = new Hono<AppEnv>()
     }
     return c.json(development);
   })
-  // One card's history (ADR 0073): the board snapshot carries none, so the card modal reads it here.
-  .get("/boards/:id/cards/:cardId/activity", requireAuth, requireMember, async (c) =>
-    c.json({ activities: await boardClient(c.env, c.get("board").id).cardActivity(c.req.param("cardId")) }),
+  // One card's history (ADR 0073): the board snapshot carries none, so the card modal reads it here, newest page first.
+  .get(
+    "/boards/:id/cards/:cardId/activity",
+    requireAuth,
+    requireMember,
+    zValidator("query", z.object({ before: z.coerce.number().int().positive().optional() })),
+    async (c) =>
+      c.json(await boardClient(c.env, c.get("board").id).cardActivity(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )
   // One card's comments (ADR 0078): the snapshot carries only per-card counts, so the card modal reads them here.
   .get("/boards/:id/cards/:cardId/comments", requireAuth, requireMember, async (c) =>

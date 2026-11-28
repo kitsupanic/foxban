@@ -7,6 +7,7 @@ import {
   APP_UPDATE_PROMPT_ACTIVE_ATTR,
   fetchCurrentBuildId,
 } from "../lib/app-update";
+import { trapTab } from "../lib/focus";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -135,45 +136,7 @@ export function AppUpdatePrompt() {
       }
 
       if (event.key === "Tab") {
-        const dialogNode = dialogRef.current;
-        if (!dialogNode) return;
-
-        const focusableSelector =
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-        const focusableElements = Array.from(
-          dialogNode.querySelectorAll<HTMLElement>(focusableSelector),
-        ).filter(
-          (element) =>
-            !element.hasAttribute("disabled") &&
-            element.getAttribute("aria-hidden") !== "true" &&
-            element.offsetParent !== null,
-        );
-
-        if (focusableElements.length === 0) {
-          event.preventDefault();
-          return;
-        }
-
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (event.shiftKey) {
-          if (
-            document.activeElement === firstElement ||
-            !dialogNode.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          if (
-            document.activeElement === lastElement ||
-            !dialogNode.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            firstElement.focus();
-          }
-        }
+        if (dialogRef.current) trapTab(event, dialogRef.current);
       }
     };
 

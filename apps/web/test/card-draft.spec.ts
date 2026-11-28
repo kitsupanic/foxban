@@ -124,6 +124,26 @@ test("a peer's update re-seeds an untouched field but not an edited one", () => 
   expect(draft.getState()).toMatchObject({ title: "Peer title 2 edited", titleHasChanges: true, description: "Mine" });
 });
 
+test("an edit reverted to its baseline follows a peer's later update, and a later save does not overwrite it", () => {
+  const { fake, env, draft } = setup();
+  draft.setTitle("Ship itx");
+  draft.setTitle("Ship it");
+  draft.setDescription("Notesx");
+  draft.setDescription("Notes");
+  env.card = { ...env.card, title: "Peer title", description: "Peer notes" };
+  draft.followCard();
+  expect(draft.getState()).toMatchObject({ title: "Peer title", titleHasChanges: false, description: "Peer notes", descriptionHasChanges: false });
+  expect(draft.hasWork()).toBe(false);
+
+  // A real unsaved edit is still left alone.
+  draft.setDescription("Mine");
+  env.card = { ...env.card, description: "Peer notes 2" };
+  draft.followCard();
+  expect(draft.getState()).toMatchObject({ title: "Peer title", description: "Mine", descriptionHasChanges: true });
+  draft.save();
+  expect(fake.sends).toEqual([update(fake.ids[0]!, { description: "Mine" })]);
+});
+
 test("a mount seed that differs from the card is an unsaved draft", () => {
   // A seed that reverses an optimistic attachment cleanup differs from the card, so it is unsaved work from the start.
   const { fake, draft, last } = setup("Notes with image");

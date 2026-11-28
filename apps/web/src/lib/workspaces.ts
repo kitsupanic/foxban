@@ -1,26 +1,13 @@
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary } from "@foxban/shared";
 
-export type WorkspaceRole = "admin" | "member";
-export type BoardAccessMode = "workspace" | "restricted";
+export type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary };
 /** What people read for each stored access mode ("restricted" is stored, "Private" is shown). */
 export const BOARD_ACCESS: Record<BoardAccessMode, { label: string; who: string }> = {
   workspace: { label: "Workspace", who: "every workspace member can open it" },
   restricted: { label: "Private", who: "only board members and workspace admins can open it" },
 };
 export const boardAccessChoice = (mode: BoardAccessMode) => `${BOARD_ACCESS[mode].label}: ${BOARD_ACCESS[mode].who}`;
-export type WorkspaceAccess = "member" | "guest" | "operator";
-
-export type WorkspaceSummary = {
-  id: string;
-  name: string;
-  defaultBoardAccess: BoardAccessMode;
-  role: WorkspaceRole | null;
-  access: WorkspaceAccess;
-  boardCount: number;
-  createdAt: number;
-  updatedAt: number;
-};
-
 export type WorkspaceMember = {
   userId: string;
   email: string;

@@ -107,7 +107,7 @@ You are now an admin. An admin can make invite links. Send an invite link to eac
 
 ### More than one admin
 
-`ADMIN_EMAILS` can hold more than one email. Put commas between them. Write each full address, like `you@example.com,boss@example.com`. A pattern such as `*@example.com` does nothing: foxban skips it. Each admin should sign up soon after the deploy, for the reason in the warning above.
+`ADMIN_EMAILS` can hold more than one email. Put commas between them. Write each full address, like `you@example.com,boss@example.com`. A pattern such as `*@example.com` does nothing: foxban skips it. Each admin should sign up soon after the deploy, for the reason in the warning above. Before you add an email to the list later, check that no account already uses it: a member can change their own email to any address that nobody uses yet, and gets admin once you list it.
 
 ### "No admin yet"
 

@@ -795,6 +795,14 @@ export function underAccountLimit(c: Context<AppEnv>, email: string): Promise<bo
 }
 
 /**
+ * Caps access changes per user: each real one closes every socket on its boards, so a loop of
+ * adds and removes would keep a board unusable. Checked after the journal replay, so a replay is never limited.
+ */
+export function underAccessChangeLimit(c: Context<AppEnv>): Promise<boolean> {
+  return underAuthLimit(c, `access:${c.get("user").id}`);
+}
+
+/**
  * One more attempt against `key` on `limiter` (default `AUTH_RATE_LIMITER`), true while it is under the limit.
  * Local and test requests (no edge client address) are never limited.
  */
