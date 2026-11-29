@@ -84,10 +84,15 @@ const copy = (noun: "comment" | "reply") => ({
   "accepted-gone": `Server rejected ${noun}.`, // unreachable: no `confirm`
 });
 
-const laneOf = (view: ReturnType<typeof composerLane<CommentSent>>): CommentLane => ({
+/** The protocol's `CommentBody` bound; zod counts UTF-16 code units, as `.length` does. */
+const COMMENT_MAX_LENGTH = 10_000;
+const tooLong = (noun: "Comment" | "Reply") => `${noun} must be 10,000 characters or fewer.`;
+
+/** `invalid`: a draft refused before sending, shown in place of the write's error until the draft changes. */
+const laneOf = (view: ReturnType<typeof composerLane<CommentSent>>, invalid: string | null): CommentLane => ({
   pending: view.pendingId !== null,
   uncertain: view.uncertain,
-  error: view.error,
+  error: invalid ?? view.error,
   recovery: view.recovery && { error: view.recovery.error, rawDraft: view.recovery.rawDraft, parentCommentId: view.recovery.parentCommentId },
 });
 
@@ -104,6 +109,8 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   let commentAcceptGeneration = 0;
   let commentRetried = false;
   const commentRecoveryError = { current: "" };
+  // The draft a submit refused as too long: its error shows until the draft is another.
+  let commentInvalid: string | null = null;
 
   // The reply composer.
   let replyingCommentId: string | null = null;
@@ -115,11 +122,14 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   let replyAcceptGeneration = 0;
   let replyRetried = false;
   const replyRecoveryError = { current: "" };
+  let replyInvalid: string | null = null;
 
   // The inline editor.
   let editingCommentId: string | null = null;
   let editDraft = "";
   let editBaseline = "";
+  // The edit a save refused as too long: its error shows until the draft or the edited comment is another.
+  let editInvalid: { id: string; draft: string } | null = null;
 
   const listeners = new Set<() => void>();
   let snapshot: CommentThreadState | null = null;
@@ -127,9 +137,12 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   // Both lanes are rebuilt on every change, so a retained recovery's last error is captured as each attempt fails.
   let commentLane: CommentLane;
   let replyLane: CommentLane;
+  const buildLanes = () => {
+    commentLane = laneOf(composerLane(commentOp.getState(), commentRetried, commentRecoveryError), commentInvalid === draft ? tooLong("Comment") : null);
+    replyLane = laneOf(composerLane(replyOp.getState(), replyRetried, replyRecoveryError), replyInvalid === replyDraft ? tooLong("Reply") : null);
+  };
   const changed = () => {
-    commentLane = laneOf(composerLane(commentOp.getState(), commentRetried, commentRecoveryError));
-    replyLane = laneOf(composerLane(replyOp.getState(), replyRetried, replyRecoveryError));
+    buildLanes();
     stale = true;
     for (const listener of Array.from(listeners)) listener();
   };
@@ -184,13 +197,13 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   commentOp.subscribe(changed);
   replyOp.subscribe(changed);
   editOp.subscribe(changed);
-  commentLane = laneOf(composerLane(commentOp.getState(), commentRetried, commentRecoveryError));
-  replyLane = laneOf(composerLane(replyOp.getState(), replyRetried, replyRecoveryError));
+  buildLanes();
 
   const editLane = (): CommentEditLane => {
     const { status, sent, failure, error } = editOp.getState();
     const active = status === "pending" || status === "uncertain";
-    return { pendingId: active ? sent?.id ?? null : null, uncertain: status === "uncertain", error: failure === "accepted-gone" ? null : error };
+    const invalid = editInvalid !== null && editInvalid.id === editingCommentId && editInvalid.draft === editDraft;
+    return { pendingId: active ? sent?.id ?? null : null, uncertain: status === "uncertain", error: invalid ? tooLong("Comment") : failure === "accepted-gone" ? null : error };
   };
   const editPendingId = () => editLane().pendingId;
   const editedCommentDeleted = () => editingCommentId !== null && !env.comments().some((c) => c.id === editingCommentId && !c.deleted);
@@ -258,6 +271,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     ++feedbackResetToken;
     draft = "";
     composing = false;
+    commentInvalid = null;
     changed();
   };
 
@@ -268,6 +282,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     replyDraft = "";
     replyingCommentId = null;
     replyingRootId = null;
+    replyInvalid = null;
     changed();
     if (targetId) env.onReplyClosed(targetId);
   };
@@ -311,7 +326,10 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       const unchanged = composing && value === draft;
       composing = true;
       draft = value;
-      if (commentLane.error !== null) clearCommentError();
+      if (commentInvalid !== null) {
+        commentInvalid = null;
+        changed();
+      } else if (commentLane.error !== null) clearCommentError();
       else if (!unchanged) changed();
     },
     cancelComposer,
@@ -320,6 +338,13 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       const body = rawDraft.trim();
       const me = env.me();
       if (!body || !me || uploading || commentLane.pending || commentLane.recovery !== null) return;
+      if (body.length > COMMENT_MAX_LENGTH) {
+        if (commentInvalid !== rawDraft) {
+          commentInvalid = rawDraft;
+          changed();
+        }
+        return;
+      }
       commentRetried = false;
       commentAcceptGeneration = ++commentGeneration;
       commentOp.start({ entityId: crypto.randomUUID(), authorId: me.id, parentCommentId: null, rawDraft, body });
@@ -357,7 +382,10 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     setReplyDraft(value: string) {
       const unchanged = value === replyDraft;
       replyDraft = value;
-      if (replyLane.error !== null) clearReplyError();
+      if (replyInvalid !== null) {
+        replyInvalid = null;
+        changed();
+      } else if (replyLane.error !== null) clearReplyError();
       else if (!unchanged) changed();
     },
     cancelReplyComposer,
@@ -366,6 +394,13 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       const body = rawDraft.trim();
       const me = env.me();
       if (!body || !me || replyUploading || replyLane.pending || replyLane.recovery !== null) return;
+      if (body.length > COMMENT_MAX_LENGTH) {
+        if (replyInvalid !== rawDraft) {
+          replyInvalid = rawDraft;
+          changed();
+        }
+        return;
+      }
       replyRetried = false;
       replyAcceptGeneration = ++replyGeneration;
       replyOp.start({ entityId: crypto.randomUUID(), authorId: me.id, parentCommentId: rootCommentId, rawDraft, body });
@@ -512,6 +547,14 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     saveCommentEdit() {
       const body = editDraft.trim();
       if (!body || !editingCommentId || uploading || editPendingId() !== null) return;
+      if (body.length > COMMENT_MAX_LENGTH) {
+        if (editInvalid?.id !== editingCommentId || editInvalid.draft !== editDraft) {
+          editInvalid = { id: editingCommentId, draft: editDraft };
+          changed();
+        }
+        return;
+      }
+      editInvalid = null;
       editOp.start({ id: editingCommentId, body });
     },
     cancelCommentEdit,

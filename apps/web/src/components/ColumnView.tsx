@@ -10,6 +10,7 @@ import { boardAncestors, type BoardIndex, type BoardState } from "../lib/apply-m
 import type { BoardCommands } from "../lib/board-commands";
 import { CardView, getCardFaceProps } from "./CardView";
 import { CardSubtaskFamily } from "./SubtaskList";
+import type { SubtaskLookups } from "../lib/subtask-nodes";
 import type { CardPullRequestBadge } from "../lib/card-development";
 import { cn } from "../lib/utils";
 import { restoreFocusSoon } from "../lib/focus";
@@ -27,6 +28,7 @@ export function ColumnView({
   index,
   state,
   hierarchy,
+  subtaskLookups,
   collapsedSubtasks,
   visibleCardIds: visibleCards,
   membersById,
@@ -55,6 +57,8 @@ export function ColumnView({
   state: BoardState;
   /** The board's shared subtask forest, so each card renders its own family. */
   hierarchy: SubtaskHierarchy;
+  /** The families' card and relation lookups, built once per board state. */
+  subtaskLookups: SubtaskLookups;
   /** Families the reader closed; everything else is open. */
   collapsedSubtasks: ReadonlySet<string>;
   /** The per-card filter predicate, or null when no filter is active. */
@@ -71,7 +75,7 @@ export function ColumnView({
   onAddCard: (trigger: HTMLButtonElement) => void;
 }) {
   // A leaf child gets no slot, so its memo holds; a family's slot is rebuilt each render, since its rows read the whole board state.
-  const renderChild = (child: Card): ReactNode => <CardView key={child.id} dropPlacement={dropHint?.cardId === child.id ? dropHint.placement : undefined} {...getCardFaceProps(index, child, membersById, boardKey, pullRequestBadges.get(child.id) ?? null)} subtaskContent={hierarchy.childrenByParent.get(child.id)?.length ? <CardSubtaskFamily state={state} hierarchy={hierarchy} cardId={child.id} visibleCardIds={visibleCards} disclosure={{ collapsed: collapsedSubtasks, onToggle: onToggleSubtasks }} renderChild={renderChild} /> : undefined} onOpen={onOpenCard} />;
+  const renderChild = (child: Card): ReactNode => <CardView key={child.id} dropPlacement={dropHint?.cardId === child.id ? dropHint.placement : undefined} {...getCardFaceProps(index, child, membersById, boardKey, pullRequestBadges.get(child.id) ?? null)} subtaskContent={hierarchy.childrenByParent.get(child.id)?.length ? <CardSubtaskFamily state={state} hierarchy={hierarchy} lookups={subtaskLookups} cardId={child.id} visibleCardIds={visibleCards} disclosure={{ collapsed: collapsedSubtasks, onToggle: onToggleSubtasks }} renderChild={renderChild} /> : undefined} onOpen={onOpenCard} />;
   const localContext = new Set<string>();
   if (visibleCards !== null) for (const id of visibleCards) {
     if (index.cardsById.get(id)?.columnId !== column.id) continue;
@@ -283,6 +287,7 @@ export function ColumnView({
                     renderChild={renderChild}
                     state={state}
                     hierarchy={hierarchy}
+                    lookups={subtaskLookups}
                     cardId={card.id}
                     visibleCardIds={visibleCards}
                     disclosure={{ collapsed: collapsedSubtasks, onToggle: onToggleSubtasks }}

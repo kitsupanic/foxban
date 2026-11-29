@@ -1,7 +1,7 @@
 import { createBoardReconciler } from "./reconciler-helpers";
 import { expect, test } from "@playwright/test";
 import { buildSubtaskHierarchy, type Card, type CardRelation } from "@foxban/shared";
-import { buildSubtaskNodes, directSubtaskCounts } from "../src/lib/subtask-nodes";
+import { buildSubtaskNodes, directSubtaskCounts, subtaskRelationByChild } from "../src/lib/subtask-nodes";
 import {
   applyMutation,
   boardAncestors,
@@ -485,6 +485,24 @@ test.describe("subtask creation, completion and recovery", () => {
     expect(detail.map((node) => node.card.id)).toEqual(["child"]);
     expect(detail[0]?.children).toEqual([]);
     expect(detail[0]?.relationId).toBe("r1");
+  });
+
+  test("prebuilt lookups give the same counts and nodes as building them per call", () => {
+    const cards = [
+      card("parent", { position: "a0" }),
+      card("child", { position: "a1", subtaskDone: true }),
+      card("grandchild", { position: "a2" }),
+      card("other", { position: "a3", columnId: "col-b" }),
+    ];
+    const relations = [subtask("r1", "parent", "child"), subtask("r2", "child", "grandchild"), subtask("r3", "parent", "other")];
+    const hierarchy = buildSubtaskHierarchy(cards, relations);
+    const lookups = { cardsById: new Map(cards.map((c) => [c.id, c])), relationByChild: subtaskRelationByChild(relations) };
+    for (const options of [{}, { sameColumn: true }, { directOnly: true }, { includeCard: (id: string) => id === "grandchild" }]) {
+      expect(buildSubtaskNodes({ cards, relations }, hierarchy, "parent", { ...options, lookups })).toEqual(
+        buildSubtaskNodes({ cards, relations }, hierarchy, "parent", options),
+      );
+    }
+    expect(directSubtaskCounts(cards, hierarchy, "parent", lookups.cardsById)).toEqual(directSubtaskCounts(cards, hierarchy, "parent"));
   });
 });
 

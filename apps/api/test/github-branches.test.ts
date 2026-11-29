@@ -71,8 +71,8 @@ async function openSocket(boardId: string, cookie: string): Promise<BoardSocket>
 type TestBoard = { id: string; key: string; cookie: string; cardIds: string[] };
 
 /** A new board with `cardCount` cards, numbered 1..cardCount in creation order. */
-async function newBoard(cardCount = 1): Promise<TestBoard> {
-  const cookie = await adminSession();
+async function newBoard(cardCount = 1, session?: string): Promise<TestBoard> {
+  const cookie = session ?? (await adminSession());
   const key = `T${crypto.randomUUID().replaceAll("-", "").slice(0, 5).toUpperCase()}`;
   const created = await SELF.fetch(`${ORIGIN}/boards`, {
     method: "POST",
@@ -388,7 +388,8 @@ describe("a linked branch through the life of its card", () => {
   describe("when its card moves to another board", () => {
     it("goes with the card, and later events still reach it there", async () => {
       const source = await newBoard();
-      const destination = await newBoard();
+      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator (ADR 0096).
+      const destination = await newBoard(1, source.cookie);
       await connect();
       const cardId = source.cardIds[0]!;
       const name = `${source.key.toLowerCase()}-1-move-me`;
@@ -416,7 +417,8 @@ describe("a linked branch through the life of its card", () => {
 
     it("moves its routing row to the destination board", async () => {
       const source = await newBoard();
-      const destination = await newBoard();
+      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator (ADR 0096).
+      const destination = await newBoard(1, source.cookie);
       await connect();
       const name = `${source.key.toLowerCase()}-1-route`;
       setBranch(name, "1".repeat(40));

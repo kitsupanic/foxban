@@ -1,7 +1,7 @@
 /**
  * The D1 routing table (ADR 0064): `(repo id, PR number, board id)` pointers that
  * let a webhook for an already-linked pull request find its boards. No card data
- * lives here. A BoardDO keeps its own rows current, through `syncPullRequestRoute`,
+ * lives here. A BoardDO keeps its own rows current, through `pullRequestRouteStatement`,
  * whenever it links, unlinks or loses the cards that hold a pull request. Pointers
  * to a deleted board are skipped by joining `boards`.
  */
@@ -24,9 +24,4 @@ export function pullRequestRouteStatement(env: Env, boardId: string, repoId: num
       ? "INSERT OR IGNORE INTO github_pr_routes (repo_id, pr_number, board_id) VALUES (?1, ?2, ?3)"
       : "DELETE FROM github_pr_routes WHERE repo_id = ?1 AND pr_number = ?2 AND board_id = ?3",
   ).bind(repoId, prNumber, boardId);
-}
-
-/** Records that `boardId` links the pull request (`linked`), or that it no longer does. */
-export async function syncPullRequestRoute(env: Env, boardId: string, repoId: number, prNumber: number, linked: boolean): Promise<void> {
-  await pullRequestRouteStatement(env, boardId, repoId, prNumber, linked).run();
 }

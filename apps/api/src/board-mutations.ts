@@ -142,14 +142,16 @@ export function runMutation(
   };
 }
 
+/** The `comments` columns as the `Comment` wire shape (`deleted` still 0/1). */
+export const COMMENT_COLUMNS = `id, card_id AS cardId, author_id AS authorId,
+              parent_comment_id AS parentCommentId, deleted, body,
+              created_at AS createdAt, updated_at AS updatedAt`;
+
 /** One card's comments, tombstones included, oldest first: the transfer bundle's read (the card modal pages them, `readCardCommentsPage`). */
 export function readCardComments(sql: SqlStorage, cardId: string): Comment[] {
   return sql
     .exec<Omit<Comment, "deleted"> & { deleted: number }>(
-      `SELECT id, card_id AS cardId, author_id AS authorId,
-              parent_comment_id AS parentCommentId, deleted, body,
-              created_at AS createdAt, updated_at AS updatedAt
-         FROM comments
+      `SELECT ${COMMENT_COLUMNS} FROM comments
         WHERE card_id = ?
         ORDER BY created_at, id`,
       cardId,
@@ -162,29 +164,30 @@ export const CARD_COMMENTS_PAGE_SIZE = 100;
 
 export type CardCommentsPage = { comments: Comment[]; nextBefore: string | null };
 
-const COMMENT_COLUMNS = `id, card_id AS cardId, author_id AS authorId,
-              parent_comment_id AS parentCommentId, deleted, body,
-              created_at AS createdAt, updated_at AS updatedAt`;
-
 /**
  * One page of a card's comments, tombstones included: the newest `CARD_COMMENTS_PAGE_SIZE` older than the
- * comment `before` names (all of them when null), plus the parents of its replies that sit on older pages,
- * so a reply never shows without its thread. Oldest first. `nextBefore` is the id of the page's oldest own
- * comment, the cursor for the page after; null on the last one.
+ * `(createdAt, id)` cursor `before` (all of them when null), plus the parents of its replies that sit on
+ * older pages, so a reply never shows without its thread. Oldest first. `nextBefore` is the id of the page's
+ * oldest own comment, which the client pairs with its `createdAt` for the page after; null on the last one.
+ * The cursor carries the position itself, so it still works after that comment is hard-deleted.
  */
-export function readCardCommentsPage(sql: SqlStorage, cardId: string, before: string | null): CardCommentsPage {
+export function readCardCommentsPage(
+  sql: SqlStorage,
+  cardId: string,
+  before: { createdAt: number; id: string } | null,
+): CardCommentsPage {
   type Row = Omit<Comment, "deleted"> & { deleted: number };
   const rows = sql
     .exec<Row>(
       `SELECT ${COMMENT_COLUMNS} FROM comments
         WHERE card_id = ?
-          AND (? IS NULL OR (created_at, id) < (SELECT created_at, id FROM comments WHERE id = ? AND card_id = ?))
+          AND (? IS NULL OR (created_at, id) < (?, ?))
         ORDER BY created_at DESC, id DESC
         LIMIT ?`,
       cardId,
-      before,
-      before,
-      cardId,
+      before?.id ?? null,
+      before?.createdAt ?? 0,
+      before?.id ?? "",
       CARD_COMMENTS_PAGE_SIZE + 1,
     )
     .toArray();

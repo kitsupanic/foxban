@@ -1,13 +1,11 @@
 import { z } from "zod";
 import { readBoundedBody } from "./agent-credentials";
-import { loadInstanceGitHubApp } from "./github-app";
+import { loadInstanceGitHubApp, type InstanceApp } from "./github-app";
 import { GitHubApiError, createInstallationToken, getAppOwner } from "./github";
 import { drainBackfill } from "./github-backfill";
 import { handleBranchEvent } from "./github-branches";
 import { handlePullRequestEvent } from "./github-development";
 import { connectRepos, disconnectInstallation, disconnectRepos, enqueueBackfill, findConnectedRepo, refreshConnectedRepos, renameRepo } from "./github-repos";
-
-type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
 
 /** Checks GitHub's `X-Hub-Signature-256` (`sha256=` + hex HMAC-SHA256 of the raw body); the compare is constant-time. */
 async function verifySignature(secret: string, body: Uint8Array<ArrayBuffer>, header: string | null): Promise<boolean> {

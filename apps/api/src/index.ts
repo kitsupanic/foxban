@@ -67,7 +67,7 @@ import {
   createBranchRef,
   createInstallationToken,
   createPullRequest,
-  getBranch,
+  getBranchHead,
   getPullRequestForBranch,
   getRepository,
   parsePullRequestReference,
@@ -345,6 +345,20 @@ function classifyPullRequestFailure(err: unknown): {
  * caller retries instead of reading a fresh timestamp as a released boundary — and
  * never as a denial, which would drop content and drafts the user still has.
  */
+/**
+ * A board a card may move to: one the user opens as a member, Guest or workspace admin.
+ * The operator term is left out on purpose, so an instance Admin's destinations are the
+ * boards they hold, not every board (ADR 0096). The options list and the transfer share it.
+ */
+async function isTransferDestination(env: Env, userId: string, destinationBoardId: string, sourceBoardId: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM boards WHERE boards.id = ? AND boards.id != ? AND ${boardOpenSql("boards", "?")}`,
+  )
+    .bind(destinationBoardId, sourceBoardId, userId, userId, userId)
+    .first<{ ok: number }>();
+  return row !== null;
+}
+
 function accessPendingResponse() {
   return Response.json(
     { code: "access_change_pending", error: "Board access is changing. Please retry." },
@@ -1173,17 +1187,11 @@ const app = new Hono<AppEnv>()
   .get("/boards/:id/transfer-options/:destinationBoardId", requireAuth, requireMember, async (c) => {
     const user = c.get("user");
     const destinationBoardId = c.req.param("destinationBoardId");
-    const destination = await c.env.DB.prepare(
-      `SELECT boards.id AS id
-         FROM boards
-        WHERE boards.id = ? AND boards.id != ?
-          AND ${boardOpenSql("boards", "?")}`,
-    )
-      .bind(destinationBoardId, c.get("board").id, user.id, user.id, user.id)
-      .first<{ id: string }>();
-    if (!destination) return c.json({ error: "forbidden" } as const, 403);
+    if (!(await isTransferDestination(c.env, user.id, destinationBoardId, c.get("board").id))) {
+      return c.json({ error: "forbidden" } as const, 403);
+    }
     try {
-      return c.json({ columns: await boardClient(c.env, destination.id).transferOptions() });
+      return c.json({ columns: await boardClient(c.env, destinationBoardId).transferOptions() });
     } catch {
       c.header("Retry-After", "2");
       return c.json({ error: "could not read the destination board; please retry" } as const, 503);
@@ -1205,7 +1213,7 @@ const app = new Hono<AppEnv>()
         return c.json({ error: "destination must be another board" } as const, 400);
       }
       const destinationBoard = await findAccessibleBoard(c.env, user, destinationBoardId);
-      if (!destinationBoard) {
+      if (!destinationBoard || !(await isTransferDestination(c.env, user.id, destinationBoardId, sourceBoard.id))) {
         return c.json({ error: "forbidden" } as const, 403);
       }
 
@@ -1386,7 +1394,7 @@ const app = new Hono<AppEnv>()
     try {
       const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, repository.installationId, [repository.id]);
       const repo = await getRepository(c.env.GITHUB_API_BASE, token, repository.owner, repository.name);
-      const defaultBranch = await getBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, repo.defaultBranch);
+      const defaultBranch = await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, repo.defaultBranch);
       if (!defaultBranch) return c.json({ error: "default branch head not found" } as const, 502);
 
       const refusal = await checkGitHubWrite(c, cardContext, repository);
@@ -1411,7 +1419,7 @@ const app = new Hono<AppEnv>()
       const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, repository.installationId, [repository.id]);
       const existing = await getPullRequestForBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName);
       if (existing) return c.json({ number: existing.number, url: existing.url, state: existing.state });
-      if (!(await getBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName))) {
+      if (!(await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, branchName))) {
         return c.json({ error: `branch ${branchName} does not exist` } as const, 409);
       }
       const repo = await getRepository(c.env.GITHUB_API_BASE, token, repository.owner, repository.name);

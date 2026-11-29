@@ -21,7 +21,7 @@ import worker, { reconcileAttachmentObjects } from "../src/index";
 import { firstWorkspaceId } from "./first-workspace";
 import { parseAvatarObjectKey } from "../src/attachment-lifecycle";
 import { sha256Hex, startSession, type AppEnv } from "../src/auth";
-import { GitHubApiError, getBranch } from "../src/github";
+import { GitHubApiError, getBranchHead } from "../src/github";
 
 const PASSWORD = "correct horse battery";
 const ORIGIN = "https://foxban.test";
@@ -3722,9 +3722,13 @@ describe("board-by-key route GET /boards/by-key/:key", () => {
 describe("GitHub response bounds", () => {
   const API = "https://api.github.test";
 
-  /** A `git/ref` answer carrying `padBytes` of extra payload GitHub's real answers never do. */
+  /** A `branches/{branch}` answer carrying `padBytes` of extra payload GitHub's real answers never do. */
   function branchBody(padBytes: number): string {
-    return JSON.stringify({ ref: "refs/heads/feature", object: { sha: "abc123", url: "https://api.github.test/x" }, pad: "x".repeat(padBytes) });
+    return JSON.stringify({
+      commit: { sha: "abc123", commit: { message: "m", committer: { date: "2026-01-01T00:00:00Z" } } },
+      _links: { html: "https://github.com/o/r/tree/feature" },
+      pad: "x".repeat(padBytes),
+    });
   }
 
   async function withFetch<T>(body: string, run: () => Promise<T>): Promise<T> {
@@ -3739,12 +3743,12 @@ describe("GitHub response bounds", () => {
   }
 
   it("parses a response under the size bound", async () => {
-    const branch = await withFetch(branchBody(1024 * 1024), () => getBranch(API, "token", "o", "r", "feature"));
-    expect(branch).toMatchObject({ name: "feature", sha: "abc123" });
+    const branch = await withFetch(branchBody(1024 * 1024), () => getBranchHead(API, "token", "o/r", "feature"));
+    expect(branch).toMatchObject({ sha: "abc123", url: "https://github.com/o/r/tree/feature" });
   });
 
   it("refuses a response above its size bound as a 502", async () => {
-    const error = await withFetch(branchBody(3 * 1024 * 1024), () => getBranch(API, "token", "o", "r", "feature")).catch(
+    const error = await withFetch(branchBody(3 * 1024 * 1024), () => getBranchHead(API, "token", "o/r", "feature")).catch(
       (reason: unknown) => reason,
     );
     expect(error).toBeInstanceOf(GitHubApiError);
@@ -3753,7 +3757,7 @@ describe("GitHub response bounds", () => {
   });
 
   it("refuses a successful non-JSON body as a malformed 502 instead of returning a string", async () => {
-    const error = await withFetch("<html>not json</html>", () => getBranch(API, "token", "o", "r", "feature")).catch(
+    const error = await withFetch("<html>not json</html>", () => getBranchHead(API, "token", "o/r", "feature")).catch(
       (reason: unknown) => reason,
     );
     expect(error).toBeInstanceOf(GitHubApiError);
