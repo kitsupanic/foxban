@@ -15,7 +15,7 @@ import { leaveRevokedSession } from "./auth";
 import { boardQueryKey } from "./board-cache";
 import { invalidateCardActivity, recordActivities } from "./activity";
 import { invalidateDevelopmentQueries } from "./card-development";
-import { mergeComments, pageCursor, readCommentPages, type CardCommentsLoaded, type CardCommentsPage, type CommentCursor } from "./comment-pages";
+import { commentCursorParam, mergeComments, pageCursor, readCommentPages, type CardCommentsLoaded, type CardCommentsPage, type CommentCursor } from "./comment-pages";
 import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
@@ -27,6 +27,8 @@ import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } fr
 
 /** An optimistic mutation is rolled back if neither its echo nor an error arrives in time. */
 const PENDING_TIMEOUT_MS = 5_000;
+// Hidden longer than this (a phone asleep, a laptop lid shut), a socket that still reports OPEN is resynced on return.
+const RESUME_RESYNC_HIDDEN_MS = 30_000;
 
 /** Returns false when the mutation was dropped (no open socket, or no snapshot yet). */
 export type SendMutation = (msg: ClientMessage) => boolean;
@@ -148,9 +150,9 @@ export function useBoardSocket(
   const commentCursorsRef = useRef(new Map<string, CommentCursor | null>());
 
   const fetchCommentPage = useCallback(
-    async (cardId: string, before: string | null, signal?: AbortSignal): Promise<CardCommentsPage> => {
+    async (cardId: string, before: CommentCursor | null, signal?: AbortSignal): Promise<CardCommentsPage> => {
       const response = await api.boards[":id"].cards[":cardId"].comments.$get(
-        { param: { id: boardId, cardId }, query: before === null ? {} : { before } },
+        { param: { id: boardId, cardId }, query: before === null ? {} : { before: commentCursorParam(before) } },
         { init: { signal } },
       );
       if (!response.ok) throw new Error("Could not load the card's comments.");
@@ -200,7 +202,7 @@ export function useBoardSocket(
         const cursor = commentCursorsRef.current.get(cardId);
         if (!cursor) return;
         const before = generation();
-        const page = await fetchCommentPage(cardId, cursor.id);
+        const page = await fetchCommentPage(cardId, cursor);
         // A frame, snapshot or reread that landed mid-read may have moved past this page: read again.
         if (generation() !== before || commentCursorsRef.current.get(cardId) !== cursor) continue;
         const known = reconcilerRef.current.getBaseState()?.comments.filter((comment) => comment.cardId === cardId) ?? [];
@@ -543,15 +545,32 @@ export function useBoardSocket(
     const retryIfStopped = () => {
       if (stopped && !unmounted) retry();
     };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") retryIfStopped();
+    // After a sleep or a network change a socket can still report OPEN while dead, and a viewer who
+    // does not edit would never notice: resync it (an immediate free reconnect and a fresh snapshot).
+    const resyncIfOpen = (reason: string) => {
+      const ws = socketRef.current;
+      if (!unmounted && ws && ws.readyState === WebSocket.OPEN) ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
     };
-    window.addEventListener("online", retryIfStopped);
+    let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") {
+        hiddenAt ??= Date.now();
+        return;
+      }
+      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resyncIfOpen("resume resync");
+      hiddenAt = null;
+      retryIfStopped();
+    };
+    const onOnline = () => {
+      resyncIfOpen("online resync");
+      retryIfStopped();
+    };
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       unmounted = true;
-      window.removeEventListener("online", retryIfStopped);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(retryTimer);
       clearTimeout(stableTimer);

@@ -208,7 +208,8 @@ export type AppEnv = {
 };
 
 export const SESSION_COOKIE = "session";
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * DAY_MS;
 
 /**
  * PBKDF2 over WebCrypto: the Workers runtime has no bcrypt/argon2, and pulling
@@ -451,7 +452,7 @@ export function toSessionUser(row: SessionUserRow): SessionUser {
 }
 
 /** An unspent signup invite stops working this long after it was made, so a link that leaked long ago signs nobody up. */
-export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const INVITE_TTL_MS = 7 * DAY_MS;
 
 /**
  * Spends `invite` and inserts the user in one D1 batch, so a token is never spent without its user nor a

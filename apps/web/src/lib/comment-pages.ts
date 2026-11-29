@@ -6,8 +6,13 @@ import type { Comment } from "@foxban/shared";
  */
 export type CardCommentsPage = { comments: Comment[]; nextBefore: string | null };
 
-/** Where the loaded pages end: the oldest comment of the last page read, whose id is the `before` for the next one. */
+/** Where the loaded pages end: the oldest comment of the last page read, which is the `before` for the next one. */
 export type CommentCursor = { createdAt: number; id: string };
+
+/** The `before` query value for the page after `cursor`: `<createdAt>:<id>`. */
+export function commentCursorParam(cursor: CommentCursor): string {
+  return `${cursor.createdAt}:${cursor.id}`;
+}
 
 function compare(a: CommentCursor, b: CommentCursor): number {
   return a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -32,11 +37,11 @@ export function mergeComments(known: readonly Comment[], added: readonly Comment
  * therefore covers every comment shown before it, so a write to any of them can be verified.
  */
 export async function readCommentPages(
-  fetchPage: (before: string | null) => Promise<CardCommentsPage>,
+  fetchPage: (before: CommentCursor | null) => Promise<CardCommentsPage>,
   loadedTo: CommentCursor | null | undefined,
 ): Promise<{ comments: Comment[]; cursor: CommentCursor | null }> {
   let comments: Comment[] = [];
-  let before: string | null = null;
+  let before: CommentCursor | null = null;
   for (;;) {
     const page = await fetchPage(before);
     comments = mergeComments(comments, page.comments);
@@ -44,7 +49,7 @@ export async function readCommentPages(
     if (cursor === null || loadedTo === undefined || (loadedTo !== null && compare(cursor, loadedTo) <= 0)) {
       return { comments, cursor };
     }
-    before = cursor.id;
+    before = cursor;
   }
 }
 

@@ -786,3 +786,37 @@ test("getState keeps its identity until something changes, follows a comment del
   thread.setEditDraft("Edited");
   expect(heard).toBe(before);
 });
+
+test("a comment or reply over 10,000 characters is refused before sending, until the draft changes", () => {
+  const { fake, thread, compose } = setup([comment("c1", "root")]);
+  compose("x".repeat(10_001));
+  thread.submitComment();
+  expect(fake.sends).toHaveLength(0);
+  expect(thread.getState().composer.error).toBe("Comment must be 10,000 characters or fewer.");
+  thread.setDraft("x".repeat(10_000));
+  expect(thread.getState().composer.error).toBeNull();
+  thread.submitComment();
+  expect(fake.sends).toHaveLength(1);
+
+  thread.startReply(comment("c1", "root"));
+  thread.setReplyDraft("y".repeat(10_001));
+  thread.submitReply("c1");
+  expect(fake.sends).toHaveLength(1);
+  expect(thread.getState().reply.error).toBe("Reply must be 10,000 characters or fewer.");
+  thread.cancelReplyComposer();
+  expect(thread.getState().reply.error).toBeNull();
+});
+
+test("an edit over 10,000 characters is refused before sending, until the draft changes", () => {
+  const mine = comment("c1", "Original");
+  const { fake, thread } = setup([mine]);
+  thread.startEdit(mine);
+  thread.setEditDraft("x".repeat(10_001));
+  thread.saveCommentEdit();
+  expect(fake.sends).toHaveLength(0);
+  expect(thread.getState().edit).toEqual({ pendingId: null, uncertain: false, error: "Comment must be 10,000 characters or fewer." });
+  thread.setEditDraft("x".repeat(10_000));
+  expect(thread.getState().edit.error).toBeNull();
+  thread.saveCommentEdit();
+  expect(fake.sends).toHaveLength(1);
+});

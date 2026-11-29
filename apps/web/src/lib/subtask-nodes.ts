@@ -12,6 +12,28 @@ export interface SubtaskNode {
 }
 
 /**
+ * The lookups `buildSubtaskNodes` and `directSubtaskCounts` read. The board builds
+ * them once per board state and hands them to every family it renders; a caller
+ * that omits them gets them built per call.
+ */
+export interface SubtaskLookups {
+  cardsById: ReadonlyMap<string, Card>;
+  /** Each child's first subtask relation id. */
+  relationByChild: ReadonlyMap<string, string>;
+}
+
+/** Each child's first subtask relation id, in board order. */
+export function subtaskRelationByChild(relations: readonly CardRelation[]): Map<string, string> {
+  const relationByChild = new Map<string, string>();
+  for (const relation of relations) {
+    if (relation.kind === "subtask" && !relationByChild.has(relation.targetCardId)) {
+      relationByChild.set(relation.targetCardId, relation.id);
+    }
+  }
+  return relationByChild;
+}
+
+/**
  * Assembles the tree under one parent from the shared hierarchy. `includeCard`
  * keeps a filtered board honest: a row survives when it matches, and a row that
  * is only the path to a match survives as context for it. `directOnly` is the
@@ -24,15 +46,10 @@ export function buildSubtaskNodes(
   state: { cards: readonly Card[]; relations: readonly CardRelation[] },
   hierarchy: SubtaskHierarchy,
   parentCardId: string,
-  options: { includeCard?: (cardId: string) => boolean; directOnly?: boolean; sameColumn?: boolean } = {},
+  options: { includeCard?: (cardId: string) => boolean; directOnly?: boolean; sameColumn?: boolean; lookups?: SubtaskLookups } = {},
 ): SubtaskNode[] {
-  const cardById = new Map(state.cards.map((card) => [card.id, card]));
-  const relationByChild = new Map<string, string>();
-  for (const relation of state.relations) {
-    if (relation.kind === "subtask" && !relationByChild.has(relation.targetCardId)) {
-      relationByChild.set(relation.targetCardId, relation.id);
-    }
-  }
+  const cardById = options.lookups?.cardsById ?? new Map(state.cards.map((card) => [card.id, card]));
+  const relationByChild = options.lookups?.relationByChild ?? subtaskRelationByChild(state.relations);
 
   const build = (cardId: string): SubtaskNode[] => {
     const nodes: SubtaskNode[] = [];
@@ -65,10 +82,11 @@ export function directSubtaskCounts(
   cards: readonly Card[],
   hierarchy: SubtaskHierarchy,
   parentCardId: string,
+  cardsById?: ReadonlyMap<string, Card>,
 ): { done: number; total: number } {
   const children = hierarchy.childrenByParent.get(parentCardId) ?? [];
   if (children.length === 0) return { done: 0, total: 0 };
-  const cardById = new Map(cards.map((card) => [card.id, card]));
+  const cardById = cardsById ?? new Map(cards.map((card) => [card.id, card]));
   let done = 0;
   for (const childId of children) {
     if (cardById.get(childId)?.subtaskDone === true) done += 1;

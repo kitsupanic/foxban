@@ -1123,6 +1123,7 @@ export function CardModal({
               autoFocus
               aria-label="Card title"
               value={title}
+              maxLength={200}
               readOnly={savePending || saveUncertain}
               aria-disabled={savePending || saveUncertain}
               onChange={(event) => {

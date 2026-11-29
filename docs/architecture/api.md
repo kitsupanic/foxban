@@ -30,7 +30,7 @@ A request body past 1 MiB is refused with `413 { error: "payload too large" }` b
 
 While an access change fences a board its BoardDO answers 503 with `Retry-After: 2`. The board's reads (`GET /boards/:id/development`, a card's `development`, `activity` and `comments`) and the attachment upload pass that 503 on with the board's body, never a 500: `boardClient` throws `BoardRetryError` for a read's 503, which the app's error handler answers, and the upload checks the staging call's status.
 
-A card's comments (`GET /boards/:id/cards/:cardId/comments?before=`) are paged like its activity: the newest 100 older than the comment `before` names, oldest first, tombstones included, plus the parents of the page's replies from older pages; `nextBefore` is the page's oldest own comment id, null on the last page. The card modal shows "Show older comments", and a reread (reconnect, comment-write settlement) reads down to the oldest page loaded, so every comment shown is reread.
+A card's comments (`GET /boards/:id/cards/:cardId/comments?before=`) are paged like its activity: the newest 100 older than `before` (`<createdAt>:<id>` of the oldest comment loaded, so a deleted cursor comment still pages; ADR 0096), oldest first, tombstones included, plus the parents of the page's replies from older pages; `nextBefore` is the page's oldest own comment id, null on the last page. The card modal shows "Show older comments", and a reread (reconnect, comment-write settlement) reads down to the oldest page loaded, so every comment shown is reread.
 
 `DELETE /boards/:id` answers a non-conflict failure through `app.onError` (logged, 500), which the client reads as an unknown outcome.
 

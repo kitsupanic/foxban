@@ -8,6 +8,18 @@ import { routedBoardIds } from "./github-pr-routes";
 import { findConnectedRepo } from "./github-repos";
 import { extractBoardKeys, extractTaskKeys } from "./task-keys";
 
+/** The pull request fields development info stores, as both GitHub's event and its REST read carry them. */
+const PullRequestFieldsSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  state: z.enum(["open", "closed"]),
+  draft: z.boolean().optional(),
+  merged: z.boolean().optional(),
+  merged_at: z.string().nullish(),
+  html_url: z.url({ protocol: /^https?$/ }),
+  updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
+});
+
 /**
  * A `pull_request` event, down to the fields development info reads. `updated_at`
  * is on the pull request object itself (GitHub's PR schema), and every action
@@ -16,25 +28,14 @@ import { extractBoardKeys, extractTaskKeys } from "./task-keys";
  */
 const PullRequestEventSchema = z.object({
   repository: z.object({ id: z.number().int(), full_name: z.string().min(1) }),
-  pull_request: z.object({
-    number: z.number().int().positive(),
-    title: z.string(),
+  pull_request: PullRequestFieldsSchema.extend({
     body: z.string().nullish(),
-    state: z.enum(["open", "closed"]),
-    draft: z.boolean().optional(),
-    merged: z.boolean().optional(),
-    merged_at: z.string().nullish(),
-    html_url: z.url({ protocol: /^https?$/ }),
-    updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
     head: z.object({ ref: z.string(), repo: z.object({ id: z.number().int() }).nullish() }),
   }),
 });
 
 /** A pull request in the shape development info stores, from the fields both GitHub's event and its REST read carry. */
-function toDevelopmentPullRequest(
-  repo: { id: number; fullName: string },
-  pr: Pick<z.infer<typeof PullRequestEventSchema>["pull_request"], "number" | "title" | "state" | "draft" | "merged" | "merged_at" | "html_url" | "updated_at">,
-): DevelopmentPullRequest {
+function toDevelopmentPullRequest(repo: { id: number; fullName: string }, pr: z.infer<typeof PullRequestFieldsSchema>): DevelopmentPullRequest {
   return {
     repositoryId: repo.id,
     repository: repo.fullName,
@@ -109,15 +110,7 @@ export async function handlePullRequestEvent(env: Env, payload: unknown, budget?
 }
 
 /** A pull request as GitHub's REST API returns it: the fields a manual link stores, plus the repo its base proves. */
-const PullRequestReadSchema = z.object({
-  number: z.number().int().positive(),
-  title: z.string(),
-  state: z.enum(["open", "closed"]),
-  draft: z.boolean().optional(),
-  merged: z.boolean().optional(),
-  merged_at: z.string().nullish(),
-  html_url: z.url({ protocol: /^https?$/ }),
-  updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
+const PullRequestReadSchema = PullRequestFieldsSchema.extend({
   base: z.object({ repo: z.object({ id: z.number().int().positive() }) }),
 });
 

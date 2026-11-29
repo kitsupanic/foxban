@@ -6,6 +6,7 @@ import { PASSWORD_MAX_LENGTH } from "@foxban/shared";
 import {
   BOARD_SELECT_COLS,
   createInviteToken,
+  DAY_MS,
   rateLimitAuth,
   requestSessionHash,
   requireAuth,
@@ -25,7 +26,6 @@ import { AgentScopeSchema, decodeCursor, encodeCursor, type AgentScope } from ".
 const TOKEN_PREFIX = "foxban_mcp_";
 const TOKEN_RE = /^foxban_mcp_[A-Za-z0-9_-]{43}$/;
 const BODY_LIMIT = 16_384;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const IssueCredentialSchema = z.strictObject({
   name: z.string().trim().min(1).max(80),

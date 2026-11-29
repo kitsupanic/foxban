@@ -3,11 +3,9 @@ import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { BranchWrite } from "./development-info";
 import { createInstallationToken, getBranchHead, type GitHubBranchHead } from "./github";
-import type { loadInstanceGitHubApp } from "./github-app";
+import type { InstanceApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
 import { boardsNamedIn } from "./github-development";
-
-type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
 
 /**
  * `push` names the ref (`refs/heads/x`); `create` and `delete` name the bare ref and

@@ -47,6 +47,7 @@ import {
 } from "./subtask-family";
 import {
   ARCHIVED_CARD_LIST_SELECT,
+  COMMENT_COLUMNS,
   allocateTaskNumber,
   createsLifecycleWork,
   deleteCards,
@@ -87,7 +88,7 @@ import {
   writePullRequest,
 } from "./development-info";
 import { branchRouteStatement } from "./github-branch-routes";
-import { pullRequestRouteStatement, syncPullRequestRoute } from "./github-pr-routes";
+import { pullRequestRouteStatement } from "./github-pr-routes";
 import { boardMemberSql, canManageBoard, canOpenBoard, isAdminEmail } from "./auth";
 import { closeRevokedSockets, sessionHashOf } from "./session-revocation";
 import { generateKeyBetween } from "fractional-indexing";
@@ -1094,8 +1095,16 @@ export class BoardDO extends DurableObject<Env> {
       if (before !== null && !Number.isSafeInteger(before)) return new Response("invalid activity cursor", { status: 400 });
       return Response.json(readCardActivityPage(this.ctx.storage.sql, params.cardId, before));
     },
-    cardComments: ({ request, params }) =>
-      Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, new URL(request.url).searchParams.get("before"))),
+    cardComments: ({ request, params }) => {
+      const raw = new URL(request.url).searchParams.get("before");
+      if (raw === null) return Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, null));
+      // `<createdAt>:<id>`: the position itself, so the cursor outlives a hard-deleted comment.
+      const colon = raw.indexOf(":");
+      const createdAt = colon > 0 ? Number(raw.slice(0, colon)) : NaN;
+      const id = raw.slice(colon + 1);
+      if (!Number.isSafeInteger(createdAt) || id === "") return new Response("invalid comment cursor", { status: 400 });
+      return Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, { createdAt, id }));
+    },
     pullRequestWrite: ({ boardId }, input) => this.acceptPullRequestWrite(boardId, input),
     branchWrite: ({ boardId }, input) => this.acceptBranchWrite(boardId, input),
     attachmentKey: ({ params }) => this.readAttachmentKey(params.attachmentId),
@@ -1445,7 +1454,7 @@ export class BoardDO extends DurableObject<Env> {
       // commits is harmless. The write awaited, so the actor is admitted again right against the transaction.
       const { repositoryId, number } = change.pullRequest;
       try {
-        await syncPullRequestRoute(this.env, boardId, repositoryId, number, true);
+        await pullRequestRouteStatement(this.env, boardId, repositoryId, number, true).run();
       } catch (err) {
         return Response.json({ error: err instanceof Error ? err.message : "could not route the pull request" }, { status: 500 });
       }
@@ -3143,9 +3152,7 @@ export class BoardDO extends DurableObject<Env> {
       id: string; cardId: string; authorId: string; parentCommentId: string | null;
       deleted: number; body: string; createdAt: number; updatedAt: number;
     }>(
-      `SELECT id, card_id AS cardId, author_id AS authorId, parent_comment_id AS parentCommentId,
-              deleted, body, created_at AS createdAt, updated_at AS updatedAt
-         FROM comments
+      `SELECT ${COMMENT_COLUMNS} FROM comments
         WHERE card_id = ? AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
         ORDER BY created_at, id LIMIT ?`,
       cardId, commentsAfter?.first ?? null, commentsAfter?.first ?? 0,

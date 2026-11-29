@@ -461,6 +461,10 @@ describe("a workspace admin manages a Private board they were not added to", () 
     // The per-destination read follows the same rule.
     expect((await get(`/boards/${source.id}/transfer-options/${board.id}`, admin.cookie)).status).toBe(200);
     expect((await get(`/boards/${source.id}/transfer-options/${board.id}`, member.cookie)).status).toBe(403);
+    expect((await get(`/boards/${source.id}/transfer-options/${board.id}`, operator.cookie)).status).toBe(403);
+    // The transfer itself follows it too: an Operator cannot move a card to a board offered to nobody they are.
+    const transfer = { transferId: "t-operator", destinationBoardId: board.id, destinationColumnId: "col" };
+    expect((await post(`/boards/${source.id}/cards/no-such-card/transfer`, transfer, operator.cookie)).status).toBe(403);
   });
 
   it("hands a moved board from the source workspace's admins to the destination's", async () => {

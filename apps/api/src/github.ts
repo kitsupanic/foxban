@@ -371,37 +371,6 @@ export async function getRepository(
   return { defaultBranch: data.default_branch };
 }
 
-/**
- * Checks if a branch exists (`GET /repos/{owner}/{repo}/git/ref/heads/{branch}`).
- * Returns null if 404.
- */
-export async function getBranch(
-  apiBase: string,
-  token: string,
-  owner: string,
-  repo: string,
-  branch: string,
-): Promise<GitHubBranchRef | null> {
-  const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/ref/heads/${encodeURIComponent(branch)}`;
-  try {
-    const data = await githubFetch<{
-      ref: string;
-      object: { sha: string; url: string };
-    }>(url, { token });
-
-    return {
-      name: branch,
-      sha: data.object.sha,
-      url: `https://github.com/${owner}/${repo}/tree/${branch}`,
-    };
-  } catch (err) {
-    if (err instanceof GitHubApiError && err.status === 404) {
-      return null;
-    }
-    throw err;
-  }
-}
-
 /** A branch's tip as GitHub answers it. */
 export type GitHubBranchHead = { sha: string; message: string; committedAt: number; url: string };
 
@@ -482,8 +451,8 @@ export async function createBranchRef(
   } catch (err) {
     if (err instanceof GitHubApiError && err.status === 422) {
       // Already exists or race condition; re-fetch existing branch
-      const existing = await getBranch(apiBase, token, owner, repo, branch);
-      if (existing) return existing;
+      const existing = await getBranchHead(apiBase, token, `${owner}/${repo}`, branch);
+      if (existing) return { name: branch, sha: existing.sha, url: existing.url };
     }
     throw err;
   }
@@ -491,16 +460,11 @@ export async function createBranchRef(
 
 /**
  * Validates one pull request payload from GitHub. Only fields this feature acts
- * on are trusted, and the canonical URL must name the requested repository: a
- * payload that disagrees with the request is an upstream error, never a value
- * the caller may persist or present as this repository's pull request.
+ * on are trusted, and the canonical URL must be a github.com pull request URL with
+ * the payload's number. Its owner/repo are not compared with the request's: after a
+ * rename GitHub redirects and answers with the new name.
  */
-function parsePullRequestPayload(
-  raw: unknown,
-  owner: string,
-  repo: string,
-  requestedNumber: number | null,
-): GitHubPullRequestRef {
+function parsePullRequestPayload(raw: unknown): GitHubPullRequestRef {
   if (raw === null || typeof raw !== "object") {
     throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
@@ -513,7 +477,6 @@ function parsePullRequestPayload(
     typeof number !== "number" ||
     !Number.isSafeInteger(number) ||
     number <= 0 ||
-    (requestedNumber !== null && number !== requestedNumber) ||
     (state !== "open" && state !== "closed") ||
     (mergedAt !== null && mergedAt !== undefined && typeof mergedAt !== "string") ||
     typeof htmlUrl !== "string" ||
@@ -524,19 +487,8 @@ function parsePullRequestPayload(
 
   const canonical = parsePullRequestReference(htmlUrl);
   const merged = typeof mergedAt === "string";
-  if (
-    !canonical ||
-    canonical.owner === null ||
-    canonical.repo === null ||
-    canonical.number !== number ||
-    canonical.owner.toLowerCase() !== owner.toLowerCase() ||
-    canonical.repo.toLowerCase() !== repo.toLowerCase()
-  ) {
-    throw new GitHubApiError(
-      502,
-      "pull request response does not match the requested repository",
-      raw,
-    );
+  if (!canonical || canonical.owner === null || canonical.repo === null || canonical.number !== number) {
+    throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
 
   const url = `https://github.com/${canonical.owner}/${canonical.repo}/pull/${canonical.number}`;
@@ -571,7 +523,7 @@ export async function getPullRequestForBranch(
     return null;
   }
 
-  return parsePullRequestPayload(data[0], owner, repo, null);
+  return parsePullRequestPayload(data[0]);
 }
 
 /**
@@ -681,5 +633,5 @@ export async function createPullRequest(
     },
   });
 
-  return parsePullRequestPayload(data, owner, repo, null);
+  return parsePullRequestPayload(data);
 }

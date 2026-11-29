@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BoardAccessModeSchema, type BoardAccessMode, type WorkspaceRole } from "@foxban/shared";
 
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, AccessChangeConflict, INVITER_IS_ADMIN, OperationIdSchema, type AccessChangeResult, resolveAccessChangeAttempt, runAccessChange, sendPresenceInvalidate } from "./access-changes";
-import { boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
+import { DAY_MS, boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
 
 const WorkspaceNameSchema = z.string().trim().min(1).max(40);
 const CreateSchema = z.strictObject({ name: WorkspaceNameSchema });
@@ -14,7 +14,8 @@ const RemoveSchema = z.strictObject({ operationId: OperationIdSchema });
 const InviteCreateSchema = z.strictObject({ role: z.enum(["member","admin"]).default("member") });
 const InviteTokenSchema = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), operationId: OperationIdSchema.optional() });
 const INVITE_UNAVAILABLE = { code:"workspace_invite_unavailable", error:"This workspace invitation is unavailable." } as const;
-const DAY_MS = 86_400_000;
+// A workspace invite link, unlike a signup invite (`INVITE_TTL_MS`), stops working a week after it was made.
+const WORKSPACE_INVITE_TTL_MS = 7 * DAY_MS;
 // A membership that is already there changes nothing, so it runs no access change: that would close every socket of every board for a no-op.
 const alreadyMember=(operationId:string,result:unknown):AccessChangeResult=>({operationId,state:"completed",outcome:"committed",result});
 // A member already (with `role`, when given), and no access change holds the workspace: one in flight (a removal, say) may still change that, so it goes through runAccessChange and its conflict.
@@ -256,7 +257,7 @@ export const workspacesRouter = new Hono<AppEnv>()
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
   .get("/:workspaceId/invites",async(c)=>{const id=c.req.param("workspaceId"),user=c.get("user");const {results}=await c.env.DB.prepare(`SELECT wi.id,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt FROM workspace_invites wi JOIN workspace_members wm ON wm.workspace_id=wi.workspace_id AND wm.user_id=? AND wm.role='admin' WHERE wi.workspace_id=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN} ORDER BY wi.created_at,wi.id`).bind(user.id,id,Date.now()).all();if(results.length===0&&!await requireWorkspaceAdmin(c.env,user.id,id))return c.json({error:"forbidden"} as const,403);return c.json({invites:results});})
-  .post("/:workspaceId/invites",async(c)=>{const parsed=InviteCreateSchema.safeParse(await c.req.json().catch(()=>({})));if(!parsed.success)return c.json({error:"invalid request"} as const,400);const id=c.req.param("workspaceId"),actor=c.get("user");const token=createInviteToken(),now=Date.now(),invite={id:crypto.randomUUID(),role:parsed.data.role,invitedBy:actor.id,createdAt:now,expiresAt:now+7*DAY_MS};
+  .post("/:workspaceId/invites",async(c)=>{const parsed=InviteCreateSchema.safeParse(await c.req.json().catch(()=>({})));if(!parsed.success)return c.json({error:"invalid request"} as const,400);const id=c.req.param("workspaceId"),actor=c.get("user");const token=createInviteToken(),now=Date.now(),invite={id:crypto.randomUUID(),role:parsed.data.role,invitedBy:actor.id,createdAt:now,expiresAt:now+WORKSPACE_INVITE_TTL_MS};
     // The manager predicate and the transition lock are part of the insert: the
     // token is only returned when its row is really there, so an issuance that
     // raced a membership change can never hand out a link that grants nothing.

@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, Circle, CircleCheck, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Card, CardRelation, SubtaskHierarchy } from "@foxban/shared";
-import { buildSubtaskNodes, directSubtaskCounts, type SubtaskNode } from "../lib/subtask-nodes";
+import { buildSubtaskNodes, directSubtaskCounts, type SubtaskLookups, type SubtaskNode } from "../lib/subtask-nodes";
 import { cn } from "../lib/utils";
 import { taskKey } from "../lib/task-key";
 import { Button } from "./ui/button";
@@ -63,6 +63,7 @@ export function CardSubtaskFamily({
   visibleCardIds,
   disclosure,
   renderChild,
+  lookups,
 }: {
   /** Renders one nested child, which is a card of its own. */
   renderChild: (card: Card) => ReactNode;
@@ -72,15 +73,17 @@ export function CardSubtaskFamily({
   /** The board's per-card filter predicate, or null when no filter is active. */
   visibleCardIds: ReadonlySet<string> | null;
   disclosure: SubtaskDisclosure;
+  /** Built once per board state, so each family does not rebuild them from the whole board. */
+  lookups?: SubtaskLookups;
 }) {
-  const { done, total } = directSubtaskCounts(state.cards, hierarchy, cardId);
+  const { done, total } = directSubtaskCounts(state.cards, hierarchy, cardId, lookups?.cardsById);
   if (total === 0) return null;
   // Only children in the parent's own column nest under it; the rest are cards of their own elsewhere.
   const nodes = buildSubtaskNodes(
     state,
     hierarchy,
     cardId,
-    { sameColumn: true, ...(visibleCardIds === null ? {} : { includeCard: (id: string) => visibleCardIds.has(id) }) },
+    { sameColumn: true, ...(lookups ? { lookups } : {}), ...(visibleCardIds === null ? {} : { includeCard: (id: string) => visibleCardIds.has(id) }) },
   );
   return (
     <CardSubtaskFamilyBlock

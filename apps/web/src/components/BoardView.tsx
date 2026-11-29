@@ -50,6 +50,7 @@ import {
 import { buildSubtaskHierarchy, type Card, type ClientMessage } from "@foxban/shared";
 import { WorkflowSettings } from "./WorkflowSettings";
 import { CardSubtaskFamily } from "./SubtaskList";
+import { subtaskRelationByChild, type SubtaskLookups } from "../lib/subtask-nodes";
 import { LABEL_COLOR_META } from "../lib/labels";
 import { useBoardSocket, useBoardState } from "../lib/socket";
 import { useBoardAttachments } from "../lib/attachments";
@@ -440,6 +441,11 @@ export function BoardView({
     () => buildSubtaskHierarchy(state?.cards ?? [], state?.relations ?? []),
     [state?.cards, state?.relations],
   );
+  // Every family's card and relation lookups, so a render does not rebuild them per parent card.
+  const subtaskLookups = useMemo<SubtaskLookups | undefined>(
+    () => (boardIndex && state ? { cardsById: boardIndex.cardsById, relationByChild: subtaskRelationByChild(state.relations) } : undefined),
+    [boardIndex, state?.relations],
+  );
   // Collapsed families, by card id, for this board session only: a family nobody
   // has closed is open, which is how the board starts and how a peer's new
   // subtask appears. Nothing here is persisted or sent.
@@ -829,6 +835,7 @@ export function BoardView({
               renderChild={(child) => <li key={child.id}><CardFace {...getCardFaceProps(boardIndex, child, membersById, meta.key, pullRequestBadges.get(child.id) ?? null)} /></li>}
               state={state}
               hierarchy={hierarchy}
+              {...(subtaskLookups ? { lookups: subtaskLookups } : {})}
               cardId={previewCard.id}
               visibleCardIds={visible}
               disclosure={{ collapsed: new Set([previewCard.id]) }}
@@ -1720,6 +1727,7 @@ export function BoardView({
                       index={boardIndex!}
                       state={state}
                       hierarchy={hierarchy}
+                      subtaskLookups={subtaskLookups!}
                       collapsedSubtasks={renderedCollapsed}
                       visibleCardIds={visible}
                       membersById={membersById}

@@ -244,3 +244,40 @@ test("two instant-mutation timeouts in a row with no server frame between them c
   expect(ws.closeCode).toBe(4000);
   await unmount();
 });
+
+test("coming back online, or visible after a long hide, resyncs a socket that still reports open", async () => {
+  const { ws, unmount } = await mountBoard();
+  const doc = document as unknown as { visibilityState: string };
+  // A short hide leaves the socket alone.
+  doc.visibilityState = "hidden";
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  doc.visibilityState = "visible";
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  expect(ws.closeCode).toBeUndefined();
+
+  // A long one (a phone asleep) closes it for an immediate free reconnect and a fresh snapshot.
+  const realNow = Date.now;
+  try {
+    doc.visibilityState = "hidden";
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    const hiddenAt = realNow();
+    Date.now = () => hiddenAt + 31_000;
+    doc.visibilityState = "visible";
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  } finally {
+    Date.now = realNow;
+  }
+  expect(ws.closeCode).toBe(4000);
+
+  await act(async () => ws.onclose?.({ code: 4000 }));
+  await wait(600);
+  const reconnected = FakeSocket.last!;
+  expect(reconnected).not.toBe(ws);
+  await act(async () => {
+    reconnected.open();
+    reconnected.receive(boardSnapshot());
+  });
+  await act(async () => void dispatchEvent(new Event("online")));
+  expect(reconnected.closeCode).toBe(4000);
+  await unmount();
+});

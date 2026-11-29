@@ -121,6 +121,9 @@ export async function createInstanceGitHubApp(env: Env, code: string): Promise<b
   return meta.changes === 1;
 }
 
+/** The instance's GitHub App, once loaded. */
+export type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
+
 /** The App with its secrets decrypted, for server-side use only. Never put this in a response. */
 export async function loadInstanceGitHubApp(env: Env) {
   const row = await env.DB.prepare(

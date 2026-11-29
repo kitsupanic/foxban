@@ -41,27 +41,41 @@ export const DUE_STATE_META: Record<DueState, { className: string; prefix: strin
 
 const todayListeners = new Set<() => void>();
 let todayTimer: ReturnType<typeof setTimeout> | undefined;
+const notifyToday = () => {
+  for (const listener of todayListeners) listener();
+};
 function scheduleMidnight(): void {
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   todayTimer = setTimeout(() => {
-    for (const listener of todayListeners) listener();
+    notifyToday();
     scheduleMidnight();
   }, midnight.getTime() - now.getTime());
 }
+// A phone's timer does not count the time it slept, so midnight can pass unseen: coming back rechecks the day.
+function onTodayVisible(): void {
+  if (document.visibilityState !== "visible") return;
+  clearTimeout(todayTimer);
+  scheduleMidnight();
+  notifyToday();
+}
 function subscribeToday(listener: () => void): () => void {
   todayListeners.add(listener);
-  if (todayTimer === undefined) scheduleMidnight();
+  if (todayTimer === undefined) {
+    scheduleMidnight();
+    document.addEventListener("visibilitychange", onTodayVisible);
+  }
   return () => {
     todayListeners.delete(listener);
     if (todayListeners.size === 0) {
       clearTimeout(todayTimer);
       todayTimer = undefined;
+      document.removeEventListener("visibilitychange", onTodayVisible);
     }
   };
 }
 
-/** The viewer's local day, re-rendering at midnight: memoized cards would otherwise keep yesterday's due state. One shared timer. */
+/** The viewer's local day, re-rendering at midnight and on returning to the page: memoized cards would otherwise keep yesterday's due state. One shared timer and listener. */
 export function useToday(): string {
   return useSyncExternalStore(subscribeToday, localISODate);
 }

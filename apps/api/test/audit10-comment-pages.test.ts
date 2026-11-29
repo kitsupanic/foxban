@@ -1,21 +1,29 @@
-import type { Comment } from "@foxban/shared";
+import { ClientMessageSchema, type Comment } from "@foxban/shared";
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { routePath } from "../src/board-api";
-import { CARD_COMMENTS_PAGE_SIZE } from "../src/board-mutations";
+import { CARD_COMMENTS_PAGE_SIZE, runMutation } from "../src/board-mutations";
 import { INTERNAL_BOARD_ID_HEADER } from "../src/internal-headers";
 
 type Page = { comments: Comment[]; nextBefore: string | null };
+
+const readComments = (board: string, before: string | null) =>
+  env.BOARD_DO.get(env.BOARD_DO.idFromName(board)).fetch(
+    `https://board.internal${routePath("cardComments", { cardId: "card-1" })}${before === null ? "" : `?before=${encodeURIComponent(before)}`}`,
+    { headers: { [INTERNAL_BOARD_ID_HEADER]: board } },
+  );
+// The client's cursor for the page after `page`: the oldest own comment's position.
+const cursorAfter = (page: Page): string | null => {
+  const oldest = page.comments.find((c) => c.id === page.nextBefore);
+  return oldest === undefined ? null : `${oldest.createdAt}:${oldest.id}`;
+};
 
 describe("card comments read", () => {
   it("pages one card's comments newest first, each page oldest first, and brings a reply's parent along", async () => {
     const board = "board-card-comment-pages";
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
     const read = async (before: string | null): Promise<Page> => {
-      const query = before === null ? "" : `?before=${encodeURIComponent(before)}`;
-      const response = await stub.fetch(`https://board.internal${routePath("cardComments", { cardId: "card-1" })}${query}`, {
-        headers: { [INTERNAL_BOARD_ID_HEADER]: board },
-      });
+      const response = await readComments(board, before);
       expect(response.status).toBe(200);
       return response.json<Page>();
     };
@@ -41,7 +49,7 @@ describe("card comments read", () => {
     do {
       const page = await read(before);
       pages.push(page);
-      before = page.nextBefore;
+      before = cursorAfter(page);
     } while (before !== null);
     // The newest page carries the reply's parent from the oldest page, so the thread shows whole.
     expect(pages[0]!.comments[0]!.id).toBe("root-oldest");
@@ -57,7 +65,41 @@ describe("card comments read", () => {
     expect(new Set(ids).size).toBe(total);
     expect(ids).not.toContain("elsewhere");
     expect(pages.flatMap((page) => page.comments).some((c) => c.deleted)).toBe(true);
-    // An unknown cursor reads nothing rather than everything.
-    expect(await read("no-such-comment")).toEqual({ comments: [], nextBefore: null });
+    // A malformed cursor is refused rather than read as everything or nothing.
+    for (const bad of ["no-such-comment", ":c-0001", "1.5:c-0001", "abc:c-0001", "12:"]) {
+      expect((await readComments(board, bad)).status).toBe(400);
+    }
+  });
+
+  it("keeps the next page reachable after the cursor's comment is hard-deleted", async () => {
+    const board = "board-card-comment-cursor-deleted";
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("INSERT INTO columns(id, title, position, starting, completed) VALUES ('todo','To do','a',1,0)");
+      sql.exec("INSERT INTO cards(id, column_id, title, position, task_number, created_at, updated_at) VALUES ('card-1','todo','c','a',1,0,0)");
+      for (let i = 1; i <= 150; i++) {
+        sql.exec(
+          `INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at)
+           VALUES (?, 'card-1', 'u1', NULL, 0, 'x', ?, ?)`,
+          `c-${String(i).padStart(4, "0")}`, i, i,
+        );
+      }
+    });
+    const first = await (await readComments(board, null)).json<Page>();
+    expect(first.comments).toHaveLength(CARD_COMMENTS_PAGE_SIZE);
+    expect(first.nextBefore).toBe("c-0051");
+    const cursor = cursorAfter(first)!;
+    // c-0051 has no replies, so its delete removes the row outright.
+    await runInDurableObject(stub, (_instance, state) => {
+      const message = ClientMessageSchema.parse({ type: "comment.delete", mutationId: "d1", id: "c-0051", cardId: "card-1" });
+      state.storage.transactionSync(() => runMutation(state.storage.sql, message, { actorId: "u1", boardId: null, canManageColumns: true }, 1000));
+      expect(state.storage.sql.exec("SELECT 1 FROM comments WHERE id = 'c-0051'").toArray()).toEqual([]);
+    });
+    const next = await readComments(board, cursor);
+    expect(next.status).toBe(200);
+    const page = await next.json<Page>();
+    expect(page.nextBefore).toBeNull();
+    expect(page.comments.map((c) => c.id)).toEqual(Array.from({ length: 50 }, (_, i) => `c-${String(i + 1).padStart(4, "0")}`));
   });
 });

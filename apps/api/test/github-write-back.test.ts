@@ -71,11 +71,6 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
   if (method === "GET" && rest === "") {
     return json({ id: REPO_ID, name: "api", full_name: REPO_NAME, html_url: `https://github.com/${REPO_NAME}`, default_branch: remote.defaultBranch, owner: { login: OWNER } });
   }
-  const ref = rest.match(/^\/git\/ref\/heads\/(.+)$/);
-  if (method === "GET" && ref) {
-    const sha = remote.branches.get(decodeURIComponent(ref[1]!));
-    return sha ? json({ ref: `refs/heads/${ref[1]}`, object: { sha, url: "https://api.github.example/ignored" } }) : json({ message: "Not Found" }, 404);
-  }
   if (method === "POST" && rest === "/git/refs") {
     const name = String(body.ref).replace(/^refs\/heads\//, "");
     if (remote.branches.has(name)) return json({ message: "Reference already exists" }, 422);
