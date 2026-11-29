@@ -1,5 +1,6 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { connectRepos, enqueueBackfill } from "../src/github-repos";
 import { ORIGIN, OWNER, adminSession, deliver, github, installApp, installation, repo, request, signature, useFakeGitHub } from "./github-test-kit";
 
 /**
@@ -330,6 +331,32 @@ describe("opening the Admin page", () => {
     expect(view.app.reposRefreshed).toBe(false);
     expect(view.app.owner).toBeNull();
     expect(view.app.repos.map((r) => r.fullName)).toEqual([`${OWNER}/api`]);
+  });
+
+  it("keeps a repo a webhook connects while the page is reading GitHub", async () => {
+    const admin = await adminSession();
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }] }];
+    // GitHub answers the page's repo list without web, then web's "added" webhook commits what it writes
+    // (connectRepos and enqueueBackfill) before the page drops what it did not see.
+    const fakeFetch = globalThis.fetch;
+    let raced = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fakeFetch(input, init);
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (!raced && url.pathname === "/installation/repositories") {
+        raced = true;
+        await connectRepos(env, 7, [{ id: 102, fullName: `${OWNER}/web`, private: false }]);
+        await enqueueBackfill(env, [102]);
+      }
+      return response;
+    }) as typeof fetch;
+
+    const view = await adminView(admin, { listingDown: false });
+
+    expect(raced).toBe(true);
+    expect(view.app.repos.map((r) => r.fullName)).toEqual([`${OWNER}/api`, `${OWNER}/web`]);
+    expect(await env.DB.prepare("SELECT repo_id FROM github_backfill_queue WHERE repo_id = 102").first()).not.toBeNull();
   });
 
   it("drops every repo when GitHub says the owner has no active installation", async () => {

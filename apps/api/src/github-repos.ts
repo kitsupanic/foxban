@@ -61,7 +61,7 @@ export async function connectRepos(env: Env, installationId: number, repos: Conn
     `INSERT INTO github_repos (repo_id, installation_id, full_name, is_private, connected_at)
      SELECT json_extract(value, '$.id'), ?1, json_extract(value, '$.fullName'), json_extract(value, '$.private'), ?2
      FROM json_each(?3) WHERE true
-     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private`,
+     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at`,
   )
     .bind(installationId, Date.now(), JSON.stringify(repos))
     .run();
@@ -88,8 +88,11 @@ export async function enqueueBackfill(env: Env, repoIds: number[]): Promise<void
  * so the Admin page can say why their repos are missing.
  * Returns null (changing nothing) when GitHub cannot be asked, so a caller shows the last known list.
  * A list GitHub paged past our cap is partial: what it shows is still connected, but nothing is dropped (ADR 0088).
+ * Only rows connected before the re-read started are dropped, so a repo a webhook adds meanwhile survives.
  */
 export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; ownerIsOrganization: boolean; ignoredAccounts: string[] } | null> {
+  // connectRepos stamps every write, so a row stamped at or after this was written during the re-read.
+  const startedAt = Date.now();
   try {
     const app = await loadInstanceGitHubApp(env);
     const appOwner = app && (await getAppOwner(env.GITHUB_API_BASE, app.appId, app.privateKey));
@@ -116,8 +119,9 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
       console.warn("[github-repos] GitHub listed more than the page cap; connected repos not seen were kept");
     } else {
       await env.DB.batch([
-        env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id NOT IN (SELECT value FROM json_each(?))").bind(JSON.stringify(kept)),
-        env.DB.prepare("DELETE FROM github_repos WHERE repo_id NOT IN (SELECT value FROM json_each(?))").bind(JSON.stringify(kept)),
+        env.DB.prepare("DELETE FROM github_repos WHERE repo_id NOT IN (SELECT value FROM json_each(?1)) AND connected_at < ?2").bind(JSON.stringify(kept), startedAt),
+        // The queue follows the repos: a repo kept above (listed, or added meanwhile) keeps its queued backfill.
+        env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id NOT IN (SELECT repo_id FROM github_repos)"),
       ]);
     }
     return { owner, ownerIsOrganization: appOwner.isOrganization, ignoredAccounts };

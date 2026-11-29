@@ -11,7 +11,7 @@ import type {
   Comment,
   Label,
 } from "@foxban/shared";
-import { removeAttachmentReferences, type SubtaskHierarchy } from "@foxban/shared";
+import { byPosition, removeAttachmentReferences, type SubtaskHierarchy } from "@foxban/shared";
 
 /** The shape held in the `["board", boardId]` query cache. Populated solely by WS snapshots. */
 export type BoardState = {
@@ -34,19 +34,8 @@ export type BoardState = {
   cardLabels: CardLabel[];
 };
 
-/**
- * Position strings can legitimately collide when two clients insert against the
- * same neighbours; the id tiebreak keeps the resulting order identical
- * everywhere (ADR 0010).
- */
-export const byPosition = (
-  a: { id: string; position: string },
-  b: { id: string; position: string },
-): number => {
-  if (a.position !== b.position) return a.position < b.position ? -1 : 1;
-  if (a.id === b.id) return 0;
-  return a.id < b.id ? -1 : 1;
-};
+/** The one position order, shared with the subtask hierarchy; re-exported for the board modules that sort by it. */
+export { byPosition };
 
 export function sortedColumns(state: BoardState): Column[] {
   return [...state.columns].sort(byPosition);

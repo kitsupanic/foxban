@@ -35,6 +35,7 @@ import {
   routePath,
 } from "../src/board-api";
 import { PreparedCardTransferBundleSchema } from "../src/board-do";
+import { boardDestination, boardSource, run as runCardTransfer } from "../src/card-transfer";
 import { REBALANCE_KEY_LENGTH } from "../src/board-mutations";
 import { CARD_ACTIVITY_PAGE_SIZE } from "../src/activity";
 import { BOARD_DESCRIPTION_MAX_BYTES, COMMENT_TIME_TOLERANCE_MS } from "../src/mutation-gate";
@@ -1113,6 +1114,42 @@ describe("BoardDO", () => {
       state.storage.sql.exec<{ description: string }>("SELECT description FROM cards WHERE id = 'k'").one().description,
     );
     expect(description).toBe("ab");
+  });
+
+  it("refuses a transfer that would grow the destination's descriptions past the bound, and the card stays on its source, unlocked", async () => {
+    const source = "board-description-bound-source", destination = "board-description-bound-destination";
+    const a = await connect(source); await snapshotOf(a); await seedCard(a, "bound");
+    a.send({ type: "card.update", mutationId: "bound-description", id: "card-1", description: "abcd" });
+    await awaitBroadcast(a, "bound-description");
+    const b = await connect(destination); await snapshotOf(b);
+    b.send({ type: "column.create", mutationId: "bound-column", id: "col-1", title: "Todo", position: "a0" });
+    await awaitBroadcast(b, "bound-column");
+    const destinationStub = env.BOARD_DO.get(env.BOARD_DO.idFromName(destination));
+    // Filler cards hold the whole bound between them, so the moved card's 4 bytes would take the destination past it.
+    await runInDurableObject(destinationStub, (_instance, state) => {
+      const now = Date.now();
+      const fillerBytes = 1024 * 1024;
+      for (let i = 0; i < BOARD_DESCRIPTION_MAX_BYTES / fillerBytes; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO cards(id, column_id, title, description, position, task_number, created_at, updated_at)
+           VALUES (?, 'col-1', 'Filler', hex(zeroblob(?)), ?, ?, ?, ?)`,
+          `filler-${i}`, fillerBytes / 2, `b${i}`, 100 + i, now, now,
+        );
+      }
+    });
+
+    const ids = { transferId: "bound-transfer", sourceBoardId: source, cardId: "card-1", destinationBoardId: destination };
+    const outcome = await runCardTransfer(ids, boardSource(env, ids, "test-user"), boardDestination(env, ids, "test-user"), "col-1", new Set(["test-user"]));
+
+    // Not terminal: the saga fenced the operation and released the source lock.
+    expect(outcome).toEqual({ kind: "refused", status: 409, error: expect.stringMatching(/size limit/) });
+    const facts = await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(source)), (_instance, state) => ({
+      cards: state.storage.sql.exec("SELECT id FROM cards").toArray(),
+      locks: state.storage.sql.exec("SELECT card_id FROM card_transfer_locks").toArray(),
+      operations: state.storage.sql.exec("SELECT state FROM card_transfer_operations").toArray(),
+    }));
+    expect(facts).toEqual({ cards: [{ id: "card-1" }], locks: [], operations: [{ state: "aborted" }] });
+    expect(await countDurableRows(destination, "SELECT COUNT(*) AS n FROM cards WHERE id = 'card-1'")).toBe(0);
   });
 
   it("archives cards when a column is deleted, broadcasts cards.archived, and restores into a surviving column", async () => {
@@ -2394,6 +2431,40 @@ describe("BoardDO", () => {
       const frame = await client.next();
       expect(frame.raw).toBe(raw);
     }
+  });
+
+  it("closes a socket whose send fails with 1011 and still delivers the frame to the others (ADR 0091)", async () => {
+    const board = "board-broadcast-failed-send";
+    const a = await connect(board);
+    const brokenOnMutation = await connect(board, "broken-mutation");
+    const brokenOnBroadcast = await connect(board, "broken-broadcast");
+    for (const client of [a, brokenOnMutation, brokenOnBroadcast]) await snapshotOf(client);
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
+    // The DO's own handle of that user's socket throws on send, as a dying connection's does.
+    const breakSocketOf = (userId: string) =>
+      runInDurableObject(stub, (_instance, state) => {
+        for (const ws of state.getWebSockets()) {
+          if ((ws.deserializeAttachment() as { userId?: string }).userId === userId) {
+            ws.send = () => {
+              throw new Error("send failed");
+            };
+          }
+        }
+      });
+
+    // A mutation's fan-out.
+    await breakSocketOf("broken-mutation");
+    a.send({ type: "column.create", mutationId: "failed-send", id: "c1", title: "T", position: "a0" });
+    await awaitBroadcast(a, "failed-send");
+    expect((await brokenOnMutation.closed).code).toBe(1011);
+
+    // A board-wide frame.
+    await breakSocketOf("broken-broadcast");
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as { broadcast(message: ServerMessage): void }).broadcast({ type: "github.invalidated", scope: "card", cardId: "card-x", revision: null });
+    });
+    expect((await framesThrough(a, (message) => message.type === "github.invalidated")).at(-1)).toEqual({ type: "github.invalidated", scope: "card", cardId: "card-x", revision: null });
+    expect((await brokenOnBroadcast.closed).code).toBe(1011);
   });
 
   it("keeps boards isolated from each other", async () => {

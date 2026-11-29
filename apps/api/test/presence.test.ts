@@ -4,7 +4,8 @@ import {
   type PresenceServerMessage,
   type PresenceState,
 } from "@foxban/shared";
-import { SELF, applyD1Migrations, env } from "cloudflare:test";
+import { SELF, applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
+import { PresenceDO } from "../src/presence-do";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 
@@ -410,6 +411,29 @@ describe("presence live protocol and multi-tab lifecycle", () => {
     expect(typeof offlineState.lastSeenAt).toBe("number");
     expect(offlineState.lastSeenAt).toBeGreaterThan(0);
     observer.close();
+  });
+
+  it("a restart stamps last_seen_at for users left online without a live socket, not for those still connected", async () => {
+    const liveCookie = await signup(`presence-restart-${crypto.randomUUID()}@foxban.test`);
+    const liveId = (await (await get("/me", liveCookie)).json<{ id: string }>()).id;
+    const live = await connectPresenceWs(liveCookie);
+    await live.next();
+    const ghostId = `ghost-${crypto.randomUUID()}`;
+    const stub = env.PRESENCE_DO.get(env.PRESENCE_DO.idFromName("global"));
+    await runInDurableObject(stub, (_instance, state) => {
+      // A socket that dropped without its close handler (deploy, eviction) leaves its row online.
+      state.storage.sql.exec("INSERT INTO presence (user_id, last_seen_at, timezone) VALUES (?, NULL, NULL)", ghostId);
+      // The constructor runs again on restart and on every wake from hibernation.
+      new PresenceDO(state, env);
+    });
+    const rows = await runInDurableObject(stub, (_instance, state) => {
+      return state.storage.sql
+        .exec<{ userId: string; lastSeenAt: number | null }>("SELECT user_id AS userId, last_seen_at AS lastSeenAt FROM presence WHERE user_id IN (?, ?)", ghostId, liveId)
+        .toArray();
+    });
+    expect(rows.find((r) => r.userId === ghostId)?.lastSeenAt).toEqual(expect.any(Number));
+    expect(rows.find((r) => r.userId === liveId)?.lastSeenAt).toBeNull();
+    live.close();
   });
 
   it("reconnect returns lastSeenAt timestamp and updated timezone in snapshot", async () => {

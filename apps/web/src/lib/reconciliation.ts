@@ -1,4 +1,4 @@
-import type { ClientMessage, Comment, ServerMessage } from "@foxban/shared";
+import type { Card, ClientMessage, Comment, ServerMessage } from "@foxban/shared";
 import {
   applyMutation,
   applyRebalancedPositions,
@@ -50,6 +50,8 @@ export class BoardReconciler {
   readonly boardId: string;
   private baseState: BoardState | null = null;
   protected pending = new Map<string, PendingMutation>();
+  /** Each card's `updatedAt` as the last snapshot gave it: the only server stamps the client sees (frames are restamped locally). */
+  private snapshotStamps = new Map<string, number>();
 
   constructor(boardId: string, initial: BoardState | null = null) {
     this.boardId = boardId;
@@ -63,6 +65,7 @@ export class BoardReconciler {
   applySnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): BoardState {
     this.pending.clear();
     this.baseState = extractBoardState(snapshot, this.baseState?.comments);
+    this.snapshotStamps = new Map(this.baseState.cards.map((card) => [card.id, card.updatedAt]));
     return this.baseState;
   }
 
@@ -73,7 +76,13 @@ export class BoardReconciler {
    */
   rebaseOnSnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): BoardState {
     this.baseState = extractBoardState(snapshot, this.baseState?.comments);
+    this.snapshotStamps = new Map(this.baseState.cards.map((card) => [card.id, card.updatedAt]));
     return this.getCacheState()!;
+  }
+
+  /** True when the base card is as the last snapshot left it, so its `updatedAt` is still the server's. */
+  isUnchangedSinceSnapshot(card: Card): boolean {
+    return this.snapshotStamps.get(card.id) === card.updatedAt;
   }
 
   /** An own mutation still in flight: no echo, error or rollback yet. */
@@ -246,7 +255,8 @@ export class BoardReconciler {
 }
 export function isMutationPresentInBoardState(state: BoardState, msg: ClientMessage): boolean {
   switch (msg.type) {
-    case "card.finish": return [{ id: msg.id, position: msg.position }, ...msg.children].every(move => state.cards.some(card => card.id === move.id && card.columnId === msg.columnId && card.position === move.position));
+    // By column only: a key past the rebalance limit re-keys the column (ADR 0076), so the sent positions may be gone.
+    case "card.finish": return [msg.id, ...msg.children.map(child => child.id)].every(id => state.cards.some(card => card.id === id && card.columnId === msg.columnId));
     case "workflow.configure": return state.workflowRolesExplicit === true && state.columns.some(c => c.id === msg.startingColumnId && c.starting) && state.columns.some(c => c.id === msg.completedColumnId && c.completed);
     case "comment.create":
       return state.comments.some((c) => c.id === msg.id);
@@ -311,4 +321,17 @@ export function isMutationPresentInBoardState(state: BoardState, msg: ClientMess
     default:
       return false;
   }
+}
+
+/**
+ * A `card.update` the snapshot does not show is not necessarily lost: if the card's `updatedAt` is
+ * not the one this client had confirmed when it sent (`sentOver`), the card was written after the
+ * send, maybe over this very update, so resending it would replace newer text. `sentOver` is recorded
+ * only while the base card still holds the last snapshot's server stamp (frames are restamped with this
+ * client's clock, ADR 0092), so both sides of the comparison come from the server.
+ */
+export function isWrittenSinceSent(state: BoardState, msg: ClientMessage, sentOver: Pick<Card, "updatedAt"> | undefined): boolean {
+  if (msg.type !== "card.update" || sentOver === undefined) return false;
+  const card = state.cards.find((candidate) => candidate.id === msg.id);
+  return card !== undefined && card.updatedAt !== sentOver.updatedAt;
 }

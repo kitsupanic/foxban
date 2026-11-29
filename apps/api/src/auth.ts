@@ -795,6 +795,18 @@ export function underAccountLimit(c: Context<AppEnv>, email: string): Promise<bo
 }
 
 /**
+ * The step-up before a credential-granting action: one account-limit attempt, then the current password if the
+ * account has one (a password-less account has nothing to prove, ADR 0081). The refusal to answer, or null to go on.
+ */
+export async function refuseWithoutCurrentPassword(c: Context<AppEnv>, user: SessionUser, currentPassword: string | undefined) {
+  if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
+  if (user.hasPassword && (currentPassword === undefined || !(await verifyUserPassword(c.env, user.id, currentPassword)))) {
+    return c.json({ error: "invalid credentials" } as const, 401);
+  }
+  return null;
+}
+
+/**
  * Caps access changes per user: each real one closes every socket on its boards, so a loop of
  * adds and removes would keep a board unusable. Checked after the journal replay, so a replay is never limited.
  */

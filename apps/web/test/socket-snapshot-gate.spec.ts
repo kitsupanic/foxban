@@ -116,7 +116,7 @@ const boardSnapshot = (cards: Card[] = []): ServerMessage => ({
 });
 const createCard = (id: string): ClientMessage => ({ type: "card.create", mutationId: crypto.randomUUID(), id, columnId, title: id, position: "a1" });
 
-async function mountBoard() {
+async function mountBoard(cards: Card[] = []) {
   const { createRoot } = await import("react-dom/client");
   const { useBoardSocket } = await import("../src/lib/socket");
   const { boardQueryKey } = await import("../src/lib/board-cache");
@@ -135,7 +135,7 @@ async function mountBoard() {
   const ws = FakeSocket.last!;
   await act(async () => {
     ws.open();
-    ws.receive(boardSnapshot());
+    ws.receive(boardSnapshot(cards));
   });
   /** Sends a subscribed write, as a creation dialog does, and records every outcome it is told. */
   const send = async (msg: ClientMessage) => {
@@ -147,7 +147,7 @@ async function mountBoard() {
     return outcomes;
   };
   const cardIds = () => queryClient.getQueryData<BoardState>(boardQueryKey(boardId))!.cards.map((c) => c.id).sort();
-  return { ws, send, cardIds, unmount: () => act(() => root.unmount()) };
+  return { ws, socket, send, cardIds, unmount: () => act(() => root.unmount()) };
 }
 
 test("a later snapshot on the same socket leaves an in-flight create pending, and its late echo accepts it", async () => {
@@ -192,4 +192,33 @@ test("the first snapshot after a reconnect still settles each tracked write, onc
   expect(kept).toEqual(["uncertain", "accepted"]);
   expect(lost).toEqual(["uncertain", "verified-retry"]);
   await unmount();
+});
+
+test("a reconnect snapshot tells a card save that was lost from one the card was written over since", async () => {
+  /** Saves the card's description, drops the socket before any echo, and reconnects to `after`. */
+  const settle = async (after: Partial<Card>) => {
+    const { ws, socket, unmount } = await mountBoard([card("c")]);
+    const outcomes: { status: MutationSettledStatus; error?: string }[] = [];
+    await act(async () => {
+      socket.current!.subscribeMutation("save", ({ status, error }) => outcomes.push({ status, error }));
+      expect(socket.current!.sendMutation({ type: "card.update", mutationId: "save", id: "c", description: "Mine" })).toBe(true);
+    });
+    await act(async () => ws.onclose?.({ code: 1006 }));
+    await wait(600);
+    await act(async () => {
+      FakeSocket.last!.open();
+      FakeSocket.last!.receive(boardSnapshot([{ ...card("c"), ...after }]));
+    });
+    await unmount();
+    return outcomes;
+  };
+
+  // Untouched: the save never landed, so a retry overwrites nothing.
+  expect(await settle({})).toEqual([{ status: "uncertain" }, { status: "verified-retry" }]);
+  // It landed and nothing wrote over it.
+  expect(await settle({ description: "Mine", updatedAt: 2 })).toEqual([{ status: "uncertain" }, { status: "accepted" }]);
+  // A peer saved over it, maybe after it landed: settled with the reason, never as a plain "retry".
+  const overwritten = await settle({ description: "Peer", updatedAt: 2 });
+  expect(overwritten.map((outcome) => outcome.status)).toEqual(["uncertain", "rejected"]);
+  expect(overwritten[1]!.error).toMatch(/changed after this save was sent/);
 });

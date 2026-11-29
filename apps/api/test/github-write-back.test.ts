@@ -25,7 +25,7 @@ const APP_ORIGIN = "https://app.example";
 const TRUNK_SHA = "1".repeat(40);
 const EXISTING_SHA = "2".repeat(40);
 
-type RemotePull = { number: number; title: string; head: string; base: string; body: string; draft: boolean };
+type RemotePull = { number: number; title: string; head: string; base: string; body: string; draft: boolean; merged?: boolean };
 type RemoteWrite = { method: string; path: string; token: string; body: Record<string, unknown> };
 
 /** What the fake repo holds, and what was done to it. `onRead` runs once, at the first read of a request. */
@@ -44,9 +44,9 @@ function resetRemote() {
 
 const pullPayload = (pull: RemotePull) => ({
   number: pull.number,
-  state: "open",
+  state: pull.merged ? "closed" : "open",
   draft: pull.draft,
-  merged_at: null,
+  merged_at: pull.merged ? "2026-11-10T10:00:00Z" : null,
   html_url: `https://github.com/${REPO_NAME}/pull/${pull.number}`,
 });
 
@@ -84,7 +84,9 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
   }
   if (method === "GET" && rest === "/pulls") {
     const head = (url.searchParams.get("head") ?? "").split(":")[1];
-    return json(remote.pulls.filter((pull) => pull.head === head).map(pullPayload));
+    const state = url.searchParams.get("state") ?? "open";
+    const listed = remote.pulls.filter((pull) => pull.head === head && (state === "all" || (state === "open") === !pull.merged));
+    return json(listed.reverse().map(pullPayload));
   }
   if (method === "POST" && rest === "/pulls") {
     if (!remote.ahead.has(String(body.head))) {
@@ -381,6 +383,18 @@ describe("creating a pull request from a card", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ number: 7 });
     expect(remote.writes).toEqual([]);
+  });
+
+  it("opens a new pull request when the branch's only one was merged", async () => {
+    const board = await newBoard();
+    const name = pushTaskBranch(board);
+    remote.pulls.push({ number: 10, title: "Earlier", head: name, base: "trunk", body: "", draft: false, merged: true });
+
+    const response = await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ number: 2, state: "open" });
+    expect(remote.writes.map((write) => `${write.method} ${write.path}`)).toEqual(["POST /pulls"]);
   });
 
   it("refuses a repo that is not connected, and writes nothing", async () => {

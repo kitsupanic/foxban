@@ -538,8 +538,9 @@ function parsePullRequestPayload(
 }
 
 /**
- * Finds pull request for branch (`GET /repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=all`).
- * Returns newest matching PR or null. Only an HTTP 200 with an empty array means
+ * Finds the branch's open pull request (`GET /repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=open`).
+ * Returns the newest open one or null. Merged and closed PRs are skipped, so a branch whose
+ * PR was merged and then got more commits can open a new one. Only an HTTP 200 with an empty array means
  * "no pull request": a 404 or any other payload shape is an upstream failure,
  * not an absence.
  */
@@ -550,7 +551,7 @@ export async function getPullRequestForBranch(
   repo: string,
   branch: string,
 ): Promise<GitHubPullRequestRef | null> {
-  const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=all&sort=created&direction=desc&per_page=1`;
+  const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open&sort=created&direction=desc&per_page=1`;
   const data = await githubFetch<unknown>(url, { token });
 
   if (!Array.isArray(data)) {

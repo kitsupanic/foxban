@@ -99,8 +99,10 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
     build: (mutationId, { submittedTitle, submittedDescription }): ClientMessage | null => {
       const card = env.card();
       const diff: Diff = {};
+      // A retry drops the embeds of attachments deleted since the first attempt, as the server already did.
+      const description = retried && submittedDescription !== undefined ? env.descriptionFor(submittedDescription) : submittedDescription;
       if (submittedTitle !== undefined && (!retried || submittedTitle !== card.title)) diff.title = submittedTitle;
-      if (submittedDescription !== undefined && (!retried || submittedDescription !== card.description)) diff.description = submittedDescription;
+      if (description !== undefined && (!retried || description !== card.description)) diff.description = description;
       attemptDiffs.set(mutationId, diff);
       // Nothing left to send: the lineage settles and its recovery goes with it.
       if (diff.title === undefined && diff.description === undefined) return null;

@@ -10,7 +10,6 @@ import {
   classifyAccessChange,
   clearAccessAttempt,
   interpretAccessStatus,
-  isPollingExhausted,
   markAccessAttemptUnresolvable,
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
@@ -170,20 +169,20 @@ test("a status 404 does not discard the retained identity of a request still in 
   const attempt = beginAccessAttempt(scope, "board-delete", { boardId: "board-1", workspaceId: "workspace-a" });
   expect(interpretAccessStatus(null, new AccessRequestError(404, "not found"))).toEqual({ kind: "unresolvable" });
 
+  // Marking reports whether the id was still polled: a second mark finds it already stopped.
   expect(markAccessAttemptUnresolvable(attempt.operationId)).toBe(true);
-  expect(isPollingExhausted(attempt.operationId)).toBe(true);
+  expect(markAccessAttemptUnresolvable(attempt.operationId)).toBe(false);
   expect(readAccessAttempt(scope)?.state).toBe("pending");
   expect(readAccessAttempt(scope)?.operationId).toBe(attempt.operationId);
 
   // The attempt's own response is still the authority, and it re-enables polling.
   settleFromStatus(scope, attempt.operationId, "committed");
   expect(readAccessAttempt(scope)?.state).toBe("committed");
-  expect(isPollingExhausted(attempt.operationId)).toBe(false);
+  expect(markAccessAttemptUnresolvable(attempt.operationId)).toBe(true);
 
   // Releasing the identity releases the mark with it.
-  markAccessAttemptUnresolvable(attempt.operationId);
   clearAccessAttempt(scope, attempt.operationId);
-  expect(isPollingExhausted(attempt.operationId)).toBe(false);
+  expect(markAccessAttemptUnresolvable(attempt.operationId)).toBe(true);
 });
 
 test("a 202 on the attempt's own response revives polling the status 404 had stopped", async () => {
@@ -193,8 +192,8 @@ test("a 202 on the attempt's own response revives polling the status 404 had sto
   // The page that consumed this attempt observes the workspace-wide prefix, so
   // an attempt whose first segment were the account alone would be unreachable.
   expect(first.scopeKey.startsWith(accessSubjectPrefix("workspace-invite-accept", workspaceId))).toBe(true);
-  markAccessAttemptUnresolvable(first.operationId);
-  expect(isPollingExhausted(first.operationId)).toBe(true);
+  expect(markAccessAttemptUnresolvable(first.operationId)).toBe(true);
+  expect(markAccessAttemptUnresolvable(first.operationId)).toBe(false);
 
   // The user retries and the server answers 202: the operation exists now, so
   // the same id becomes pollable again without becoming a new operation.
@@ -213,7 +212,7 @@ test("a 202 on the attempt's own response revives polling the status 404 had sto
   // The retained token is the payload the server hashed, not the one in the hash now.
   expect(rejoined.context.token).toBe("token-1");
   expect(readAccessAttempt(scope)?.state).toBe("pending");
-  expect(isPollingExhausted(first.operationId)).toBe(false);
+  expect(markAccessAttemptUnresolvable(first.operationId)).toBe(true);
 });
 
 test("a member role change replayed under a later selection still sends the retained role", async () => {
@@ -292,7 +291,36 @@ test("a stale metadata read cannot claim the board is ready during a transition"
   // "unknown" means no read has landed since the transition began, so the close
   // is still a transition close rather than a transport one.
   const plan = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "unknown" });
-  expect(plan).toMatchObject({ mode: "transition", failures: 0 });
+  expect(plan).toMatchObject({ mode: "transition", inTransition: true });
+  expect(plan.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
+});
+
+test("a transition no read ever confirms (offline) stops polling once the budget runs out", () => {
+  // The metadata read never lands while the network is down, so the probe stays
+  // "unknown"; polling every 2s forever is what this prevents.
+  let attempt = 0;
+  let failures = 0;
+  let inTransition = true;
+  const modes: string[] = [];
+  for (let close = 0; close < 3; close += 1) {
+    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe: "unknown" });
+    modes.push(plan.mode);
+    ({ attempt, failures, inTransition } = plan);
+  }
+  expect(modes).toEqual(["transition", "transition", "stopped"]);
+  expect(inTransition).toBe(false);
+
+  // A confirmed pending change in between resets the budget, so a genuine one never runs out.
+  ({ attempt, failures, inTransition } = { attempt: 0, failures: 0, inTransition: true });
+  for (const probe of ["unknown", "unknown", "pending", "unknown", "unknown", "pending", "unknown", "unknown"] as const) {
+    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe });
+    expect(plan.mode).toBe("transition");
+    ({ attempt, failures, inTransition } = plan);
+  }
+  expect(planBoardReconnect({ code: 4010, attempt: 0, failures: 2, inTransition: true, probe: "unknown" })).toMatchObject({
+    mode: "transition",
+    failures: 0,
+  });
 });
 
 test("a deliberate resync close never exhausts the failure budget", () => {

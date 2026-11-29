@@ -91,6 +91,7 @@ export {
 } from "./password-policy";
 
 export {
+  byPosition,
   familyCompletionRows,
   buildSubtaskHierarchy,
   type SubtaskHierarchy,

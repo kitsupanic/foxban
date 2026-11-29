@@ -283,10 +283,6 @@ export function interpretAccessStatus(body: unknown, error: unknown): AccessStat
   return outcome.state === "pending" ? { kind: "pending" } : { kind: "settled", outcome };
 }
 
-export function isPollingExhausted(operationId: string): boolean {
-  return pollingExhausted.has(operationId);
-}
-
 /**
  * Records that the status endpoint does not know this id yet. The attempt keeps
  * its identity — the outcome of its own request is still unknown, and an exact
@@ -429,6 +425,11 @@ export type BoardReconnectPlan = {
  * a transport failure: the server answers the upgrade with 503 until the change
  * is released, so counting those closes would exhaust the unsynchronized-failure
  * budget and stop reconnecting exactly when recovery is about to succeed.
+ *
+ * A transition no read has confirmed since it began (probe `unknown`: offline,
+ * or the metadata read failed some other way) is still polled, but charged to the
+ * budget, so a lost network stops the loop instead of polling every 2s forever;
+ * a confirmed one (4010, probe `pending`) resets it.
  */
 export function planBoardReconnect(input: {
   code: number;
@@ -439,12 +440,10 @@ export function planBoardReconnect(input: {
 }): BoardReconnectPlan {
   if (input.code === BOARD_ACCESS_DENIED_CLOSE)
     return { mode: "denied", delayMs: null, attempt: input.attempt, failures: 0, inTransition: false };
-  const transitioning =
-    input.code === BOARD_ACCESS_TRANSITION_CLOSE ||
-    input.probe === "pending" ||
-    (input.inTransition && input.probe !== "ready");
-  if (transitioning)
+  if (input.code === BOARD_ACCESS_TRANSITION_CLOSE || input.probe === "pending")
     return { mode: "transition", delayMs: ACCESS_ATTEMPT_POLL_MS, attempt: input.attempt, failures: 0, inTransition: true };
+  if (input.inTransition && input.probe === "unknown" && input.failures + 1 < FAILED_SYNCHRONIZATION_LIMIT)
+    return { mode: "transition", delayMs: ACCESS_ATTEMPT_POLL_MS, attempt: input.attempt, failures: input.failures + 1, inTransition: true };
   // A deliberate resync is not a transport failure: reconnect promptly and keep the budget as it was.
   if (input.code === BOARD_AUTHORED_RESYNC_CLOSE)
     return { mode: "transport", delayMs: RECONNECT_MIN_MS, attempt: input.attempt, failures: input.failures, inTransition: false };

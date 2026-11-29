@@ -13,6 +13,7 @@ import {
   isAdminEmail,
   NO_PASSWORD_HASH,
   rateLimitAuth,
+  refuseWithoutCurrentPassword,
   requestSessionHash,
   requireAuth,
   sha256Hex,
@@ -327,14 +328,12 @@ export const authRouter = new Hono<AppEnv>()
   .post("/auth/github/link", requireAuth, rateLimitAuth, zValidator("json", GitHubLinkSchema), async (c) => {
     const { currentPassword } = c.req.valid("json");
     const user = c.get("user");
-    if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
+    // An account with no password has nothing to prove (ADR 0065); the callback only lets it fill an empty slot.
+    const refused = await refuseWithoutCurrentPassword(c, user, currentPassword);
+    if (refused) return refused;
     // No App yet (an Admin creates it, ADR 0064): the feature is off, not broken.
     const githubApp = await getInstanceGitHubAppSummary(c.env);
     if (!githubApp) return c.json({ error: "GitHub is not configured" } as const, 503);
-    // An account with no password has nothing to prove (ADR 0065); the callback only lets it fill an empty slot.
-    if (user.hasPassword && (currentPassword === undefined || !(await verifyUserPassword(c.env, user.id, currentPassword)))) {
-      return c.json({ error: "invalid credentials" } as const, 401);
-    }
     const { state, url } = beginGitHubFlow(c, githubApp.clientId, GITHUB_STATE_COOKIE, "/auth/github/callback");
     await storeGitHubFlow(c, state, "link");
     return c.json({ url });
@@ -355,8 +354,7 @@ export const authRouter = new Hono<AppEnv>()
     const fail = (reason: "error" | "taken" | "reauth-error" = "error") => c.redirect(`${appOrigin(c.env, c.req.url)}/profile?github=${reason}`);
     const state = c.req.query("state");
     const code = c.req.query("code");
-    const expected = getCookie(c, GITHUB_STATE_COOKIE);
-    deleteCookie(c, GITHUB_STATE_COOKIE, { path: "/" });
+    const expected = takeFlowCookie(c, GITHUB_STATE_COOKIE);
     const sessionHash = await requestSessionHash(c);
     // The stored state is single use: the first callback spends it, whatever comes of the rest. The first statement
     // answers the purpose it was stored with only when it was this one that spent it (RETURNING shows the row after
