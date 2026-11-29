@@ -2563,6 +2563,37 @@ describe("GitHub-only accounts", () => {
     expect(stored).toEqual({ hash: await sha256Hex(url.searchParams.get("state")!), purpose: "reauth" });
   });
 
+  it("sends a reauthorization the MCP page started back to that page, and its confirmation issues one agent credential", async () => {
+    const solo = await githubOnly("solo", { id: 720020, login: "solo-mcp" });
+    const start = await post("/auth/github/reauth?returnTo=mcp-server", {}, solo.cookie);
+    expect(start.status).toBe(200);
+    const state = await linkState(start);
+    const stored = await env.DB.prepare("SELECT github_link_purpose AS purpose FROM sessions WHERE id = ?").bind(await sessionRowId(solo.cookie)).first();
+    expect(stored).toEqual({ purpose: "reauth-mcp-server" });
+    expect((await githubLinkCallback(solo.cookie, "solo", state)).headers.get("location")).toBe("https://app.example/mcp-server?github=reauthed");
+
+    const credential = { name: "Agent", boardIds: [await createBoard(solo.cookie, "MCP board")], scopes: ["boards:read"] };
+    expect((await post("/me/agent-credentials", credential, solo.cookie)).status).toBe(201);
+    // Spent: the next credential needs GitHub again, and so does a first password.
+    expect(await (await post("/me/agent-credentials", credential, solo.cookie)).json()).toMatchObject({ code: "GITHUB_REAUTH_REQUIRED" });
+    expect((await post("/auth/password", { newPassword: NEW_PASSWORD }, solo.cookie)).status).toBe(401);
+
+    // A failed confirmation goes back to the MCP page too; another return page is refused before anything is stored.
+    github.accounts.stranger = { id: 720021, login: "stranger" };
+    const retry = await post("/auth/github/reauth?returnTo=mcp-server", {}, solo.cookie);
+    expect((await githubLinkCallback(solo.cookie, "stranger", await linkState(retry))).headers.get("location")).toBe("https://app.example/mcp-server?github=reauth-error");
+    expect((await post("/auth/github/reauth?returnTo=elsewhere", {}, solo.cookie)).status).toBe(400);
+    expect(await storedLinkState(solo.cookie)).toEqual({ hash: null, expiresAt: null });
+
+    // A state cookie that does not match is still this session's MCP flow: back to that page, not Profile.
+    const mismatched = await linkState(await post("/auth/github/reauth?returnTo=mcp-server", {}, solo.cookie));
+    const callback = await SELF.fetch(`${ORIGIN}/auth/github/callback?code=solo&state=${mismatched}`, {
+      headers: { cookie: `${solo.cookie}; github_oauth_state=other-state` },
+      redirect: "manual",
+    });
+    expect(callback.headers.get("location")).toBe("https://app.example/mcp-server?github=reauth-error");
+  });
+
   it("cannot link a different GitHub account over its own, so the owner's GitHub login keeps working (ADR 0081)", async () => {
     const solo = await githubOnly("solo", { id: 720009, login: "solo-owner" });
     github.accounts.intruder = { id: 720010, login: "intruder" };

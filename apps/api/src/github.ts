@@ -393,7 +393,12 @@ export async function getBranchHead(apiBase: string, token: string, fullName: st
   }
 }
 
-/** One page of `GET /repos/{repo}/pulls?state=…&sort=updated&direction=desc` (GitHub has no `since` here): the raw list items. */
+/**
+ * One page of `GET /repos/{repo}/pulls` (GitHub has no `since` here): the raw list items. Open PRs come newest-created first,
+ * so a big repo reads its newest work; an update cannot change that order, a new PR goes in front (pushing the rest later,
+ * so a resumed run only reads some again) and a closed one shifts the rest up a place (covered by resuming one page early).
+ * Closed PRs come newest-update first, which the 30-day window needs.
+ */
 export async function listPullRequestsPage(
   apiBase: string,
   token: string,
@@ -403,7 +408,7 @@ export async function listPullRequestsPage(
   perPage: number,
   meter?: { bytes: number },
 ): Promise<unknown[]> {
-  const data = await githubFetch<unknown>(`${apiBase}/repos/${fullName}/pulls?state=${state}&sort=updated&direction=desc&per_page=${perPage}&page=${page}`, {
+  const data = await githubFetch<unknown>(`${apiBase}/repos/${fullName}/pulls?state=${state}&${state === "open" ? "sort=created&direction=desc" : "sort=updated&direction=desc"}&per_page=${perPage}&page=${page}`, {
     token,
     // 30 PRs with bodies up to 65,536 chars each can pass the 2 MiB default.
     maxBytes: PULL_REQUEST_LIST_MAX_BYTES,

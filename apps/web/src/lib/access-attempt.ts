@@ -409,6 +409,8 @@ const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 8_000;
 /** A socket that held a validated snapshot this long resets its backoff and failure budget. */
 export const STABLE_CONNECTION_MS = 10_000;
+/** Hidden longer than this (a phone asleep, a laptop lid shut), a socket that still reports OPEN is resynced on return. */
+export const RESUME_RESYNC_HIDDEN_MS = 30_000;
 
 export type BoardReconnectPlan = {
   mode: "transition" | "transport" | "stopped";

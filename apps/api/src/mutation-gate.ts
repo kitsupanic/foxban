@@ -222,16 +222,27 @@ function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): vo
  * The most rows of each kind a board may hold. The snapshot carries every one of them, archived cards included,
  * in the same WebSocket message as the descriptions, and a frame past 32 MiB closes every connect. With
  * 36-character ids and full-length titles an archived card is about 0.8 KB of JSON, a checklist item 0.35 KB, a
- * label 0.3 KB and a label join 0.15 KB, so the rows stay under about 14 MB next to the 16 MiB of descriptions.
+ * label 0.3 KB, a label join 0.15 KB, a relation 0.17 KB and an attachment 0.45 KB (full-length name and type), so
+ * the rows stay under about 16 MB next to the 16 MiB of descriptions. A subtask's link is a relation too, so
+ * relations leave room for one per card and a thousand more.
  */
-export const BOARD_ROW_LIMITS = { cards: 5_000, checklist_items: 20_000, labels: 500, card_labels: 20_000 } as const;
+export const BOARD_ROW_LIMITS = {
+  cards: 5_000,
+  checklist_items: 20_000,
+  labels: 500,
+  card_labels: 20_000,
+  card_relations: 6_000,
+  attachments: 2_000,
+} as const;
 export type BoundedRows = keyof typeof BOARD_ROW_LIMITS;
 
-const ROW_LIMIT_REFUSALS: Record<BoundedRows, string> = {
+export const ROW_LIMIT_REFUSALS: Record<BoundedRows, string> = {
   cards: "This board holds the most tasks it can (5,000, archived ones included). Delete archived tasks first.",
   checklist_items: "This board holds the most checklist items it can (20,000). Delete some first.",
   labels: "This board holds the most labels it can (500). Delete one first.",
   card_labels: "This board's tasks hold the most labels they can (20,000 in all). Remove some first.",
+  card_relations: "This board's tasks hold the most links and subtasks they can (6,000 in all). Remove some first.",
+  attachments: "This board holds the most attachments it can (2,000). Delete some first.",
 };
 
 /** Whether `added` more rows of `table` would take the board past its bound; adding none always passes. */
@@ -241,29 +252,35 @@ export function exceedsBoardRowBound(sql: SqlStorage, table: BoundedRows, added 
   return count + added > BOARD_ROW_LIMITS[table];
 }
 
-/** The rows a message adds to a bounded table (a converted checklist item still adds its card). */
-function addedRows(message: ClientMessage): BoundedRows | null {
+/** The bounded tables a message adds a row to (a subtask adds its card and its link; a converted checklist item still does). */
+function addedRows(message: ClientMessage): BoundedRows[] {
   switch (message.type) {
     case "card.create":
+      return ["cards"];
     case "subtask.create":
-      return "cards";
+      return ["cards", "card_relations"];
     case "checklist.create":
-      return "checklist_items";
+      return ["checklist_items"];
     case "label.create":
-      return "labels";
+      return ["labels"];
     case "label.assign":
-      return "card_labels";
+      return ["card_labels"];
+    case "relation.create":
+      return ["card_relations"];
+    case "attachment.create":
+      return ["attachments"];
     default:
-      return null;
+      return [];
   }
 }
 
 function checkBoardRowBounds(sql: SqlStorage, message: ClientMessage): void {
-  const table = addedRows(message);
-  if (table === null || !("id" in message)) return;
-  // A retry of a create that landed adds nothing: `apply` answers it.
-  if (sql.exec(`SELECT 1 FROM ${table} WHERE id = ?`, message.id).toArray().length > 0) return;
-  if (exceedsBoardRowBound(sql, table)) throw new MutationRefusal("forbidden", ROW_LIMIT_REFUSALS[table]);
+  const tables = addedRows(message);
+  if (tables.length === 0 || !("id" in message)) return;
+  // A retry of a create that landed adds nothing: `apply` answers it. The message's id is its first table's row.
+  if (sql.exec(`SELECT 1 FROM ${tables[0]} WHERE id = ?`, message.id).toArray().length > 0) return;
+  const full = tables.find((table) => exceedsBoardRowBound(sql, table));
+  if (full) throw new MutationRefusal("forbidden", ROW_LIMIT_REFUSALS[full]);
 }
 
 /** Throws MutationRefusal when `message` must not reach `apply`. */

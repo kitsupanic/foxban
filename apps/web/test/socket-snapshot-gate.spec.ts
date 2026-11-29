@@ -242,6 +242,10 @@ test("two instant-mutation timeouts in a row with no server frame between them c
   await instant("c");
   expect(ws.readyState).toBe(3);
   expect(ws.closeCode).toBe(4000);
+  // The fake never fires onclose, as a dead socket would not: the reconnect does not wait for it.
+  expect(socket.current!.connected).toBe(false);
+  await wait(600);
+  expect(FakeSocket.last).not.toBe(ws);
   await unmount();
 });
 
@@ -269,7 +273,6 @@ test("coming back online, or visible after a long hide, resyncs a socket that st
   }
   expect(ws.closeCode).toBe(4000);
 
-  await act(async () => ws.onclose?.({ code: 4000 }));
   await wait(600);
   const reconnected = FakeSocket.last!;
   expect(reconnected).not.toBe(ws);
@@ -279,5 +282,36 @@ test("coming back online, or visible after a long hide, resyncs a socket that st
   });
   await act(async () => void dispatchEvent(new Event("online")));
   expect(reconnected.closeCode).toBe(4000);
+  await unmount();
+});
+
+test("a resync does not wait for a dead socket's close: it reconnects at once and spends no budget", async () => {
+  const { ws, socket, send, unmount } = await mountBoard();
+  expect(socket.current!.connected).toBe(true);
+  const inFlight = await send(createCard("in-flight"));
+
+  // The socket died in a sleep: its close handshake never completes, so no close event comes now.
+  await act(async () => void dispatchEvent(new Event("online")));
+  expect(ws.closeCode).toBe(4000);
+  expect(socket.current!.connected).toBe(false);
+  expect(inFlight).toEqual(["uncertain"]);
+  expect(socket.current!.sendMutation(createCard("meanwhile"))).toBe(false);
+  // Detached: its late 1006, or a stale frame, can no longer reach the board.
+  expect(ws.onclose).toBeNull();
+  expect(ws.onmessage).toBeNull();
+
+  await wait(600);
+  const reconnected = FakeSocket.last!;
+  expect(reconnected).not.toBe(ws);
+
+  // The resync was free: two transport failures in a row still retry (the third would stop).
+  await act(async () => reconnected.onclose?.({ code: 1006 }));
+  await wait(600);
+  const again = FakeSocket.last!;
+  expect(again).not.toBe(reconnected);
+  await act(async () => again.onclose?.({ code: 1006 }));
+  await wait(1_100);
+  expect(FakeSocket.last).not.toBe(again);
+  expect(socket.current!.handshakeFailed).toBe(false);
   await unmount();
 });

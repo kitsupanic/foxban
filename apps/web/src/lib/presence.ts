@@ -8,7 +8,7 @@ import {
 } from "@foxban/shared";
 import { leaveRevokedSession, type User } from "./auth";
 import { requestAppUpdateCheck } from "./app-update";
-import { planBoardReconnect, STABLE_CONNECTION_MS } from "./access-attempt";
+import { BOARD_AUTHORED_RESYNC_CLOSE, planBoardReconnect, RESUME_RESYNC_HIDDEN_MS, STABLE_CONNECTION_MS } from "./access-attempt";
 import { invalidateWorkspaceContext } from "./workspaces";
 
 export const presenceQueryKey = ["presence"] as const;
@@ -160,19 +160,47 @@ export function usePresenceSocket(user: User | null | undefined): void {
         // onclose will follow and handle reconnection
       };
     };
-    // A short network drop can exhaust the failure budget; coming back online
-    // or visible starts a fresh loop.
-    const restartIfStopped = () => {
-      if (!stopped || unmounted) return;
+    // A fresh loop now, with a fresh failure budget.
+    const restart = () => {
       stopped = false;
       attempt = 0;
       consecutiveFailures = 0;
+      clearTimeout(stableTimer);
       connect();
     };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") restartIfStopped();
+    // A short network drop can exhaust the failure budget; coming back online
+    // or visible starts a fresh loop.
+    const restartIfStopped = () => {
+      if (stopped && !unmounted) restart();
     };
-    window.addEventListener("online", restartIfStopped);
+    // After a sleep or a network change the socket can still report OPEN while dead, and this client
+    // never sends on it to find out. Drop it without waiting for a close event that may come only much
+    // later (RFC 6455 §7.1.5): detached, nothing from it can run again.
+    const resyncIfOpen = (reason: string) => {
+      const ws = socketRef.current;
+      if (unmounted || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
+      restart();
+    };
+    let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") {
+        hiddenAt ??= Date.now();
+        return;
+      }
+      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resyncIfOpen("resume resync");
+      hiddenAt = null;
+      restartIfStopped();
+    };
+    const onOnline = () => {
+      resyncIfOpen("online resync");
+      restartIfStopped();
+    };
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
     retryTimer = window.setTimeout(connect, 0);
 
@@ -180,7 +208,7 @@ export function usePresenceSocket(user: User | null | undefined): void {
       unmounted = true;
       clearTimeout(retryTimer);
       clearTimeout(stableTimer);
-      window.removeEventListener("online", restartIfStopped);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       const ws = socketRef.current;
       socketRef.current = null;

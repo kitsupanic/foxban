@@ -69,6 +69,7 @@ import {
   exceedsBoardDescriptionBound,
   exceedsBoardRowBound,
   isCardLocked,
+  ROW_LIMIT_REFUSALS,
   type MutationContext,
 } from "./mutation-gate";
 import {
@@ -133,7 +134,7 @@ const CardPullRequestRowSchema = z.strictObject({
   number: z.number().int().positive(),
   revision: z.uuid(),
 });
-export class ImportConflictError extends Error {
+class ImportConflictError extends Error {
   constructor(
     public readonly status: number,
     message: string,
@@ -740,6 +741,11 @@ const MIGRATIONS: MigrationStep[][] = [
     `CREATE INDEX IF NOT EXISTS card_relations_source ON card_relations(source_card_id)`,
     `CREATE INDEX IF NOT EXISTS card_relations_target ON card_relations(target_card_id)`,
   ],
+  [
+    // What the upload route measured, held with the staging lease so `attachment.create` records those (null on older leases).
+    addColumnIfNotExists("attachment_cleanup", "content_type", "TEXT"),
+    addColumnIfNotExists("attachment_cleanup", "size", "INTEGER"),
+  ],
 ];
 
 type McpMutationRequest = {
@@ -1112,7 +1118,12 @@ export class BoardDO extends DurableObject<Env> {
     mcpBoard: (_, input) => this.mcpResponse(() => this.readMcpBoard(input)),
     mcpTasks: (_, input) => this.mcpResponse(() => this.readMcpTasks(input)),
     mcpTask: (_, input) => this.mcpResponse(() => this.readMcpTask(input)),
-    mcpCommand: (ctx, input) => this.mcpResponse(() => this.executeMcpRequest(ctx, input)),
+    mcpCommand: async (ctx, input) => {
+      // The receipt the call writes expires on its own: wake the board then, scheduled before the write so a
+      // commit can never be left without its alarm. A replay schedules an alarm it did not need, which is harmless.
+      await this.scheduleAlarmAt(Date.now() + MCP_RECEIPT_RETENTION_MS);
+      return this.mcpResponse(() => this.executeMcpRequest(ctx, input));
+    },
     pullRequestLink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
     pullRequestUnlink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
     branchUnlink: ({ boardId, params }, input) => this.unlinkBranch(boardId, params.cardId, input),
@@ -1519,11 +1530,13 @@ export class BoardDO extends DurableObject<Env> {
       return Response.json({ objectKey: row.object_key });
     }
     const now = Date.now();
-    const staged = sql
+    const queued = sql
       .exec<{ objectKey: string }>("SELECT object_key AS objectKey FROM attachment_cleanup WHERE attachment_id = ?", attId)
-      .toArray()
-      .find((lease) => isStagedLease(sql, lease.objectKey, now));
+      .toArray();
+    const staged = queued.find((lease) => isStagedLease(sql, lease.objectKey, now));
     if (staged) return Response.json({ objectKey: staged.objectKey });
+    // Deleted (or an expired lease) and waiting for the collector: its bytes may still be in R2, but nobody reads them.
+    if (queued.length > 0) return new Response("attachment deleted", { status: 410 });
     return new Response("not found", { status: 404 });
   }
 
@@ -1555,6 +1568,11 @@ export class BoardDO extends DurableObject<Env> {
         { status: 409 },
       );
     }
+    // A full board would refuse the `attachment.create`, so an upload is refused before its bytes reach R2.
+    // A transfer's stage (it names its object key) is not: the import checks the whole bundle against the bound.
+    if (input.objectKey === undefined && exceedsBoardRowBound(this.ctx.storage.sql, "attachments")) {
+      return Response.json({ error: ROW_LIMIT_REFUSALS.attachments }, { status: 409 });
+    }
 
     const deleteAfter = Date.now() + STAGED_ATTACHMENT_TTL_MS;
     // Schedule before persisting the lease. If the event dies between these
@@ -1562,18 +1580,22 @@ export class BoardDO extends DurableObject<Env> {
     // a lease forever.
     await this.scheduleAlarmAt(deleteAfter);
     this.ctx.storage.sql.exec(
-      `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after)
-       VALUES (?, ?, 'staged', ?)
+      `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after, content_type, size)
+       VALUES (?, ?, 'staged', ?, ?, ?)
        ON CONFLICT(object_key) DO UPDATE SET
          attachment_id = excluded.attachment_id,
          reason = excluded.reason,
-         delete_after = excluded.delete_after
+         delete_after = excluded.delete_after,
+         content_type = excluded.content_type,
+         size = excluded.size
        WHERE attachment_cleanup.claim_token IS NULL
          AND attachment_cleanup.deleted_at IS NULL
          AND attachment_cleanup.reason = 'staged'`,
       objectKey,
       attachmentId,
       deleteAfter,
+      input.contentType ?? null,
+      input.size ?? null,
     );
     return new Response(null, { status: 204 });
   }
@@ -2056,6 +2078,7 @@ export class BoardDO extends DurableObject<Env> {
           exceedsBoardRowBound(sql, "cards") ||
           exceedsBoardRowBound(sql, "checklist_items", bundle.checklistItems.length) ||
           exceedsBoardRowBound(sql, "card_labels", bundle.labels.length) ||
+          exceedsBoardRowBound(sql, "attachments", bundle.attachments.length) ||
           exceedsBoardRowBound(sql, "labels", new Set(bundle.labels.map(labelKey).filter((key) => !knownLabels.has(key))).size)
         ) {
           throw new ImportConflictError(409, "The destination board is at its size limit. Delete archived tasks there first.");
@@ -2076,13 +2099,13 @@ export class BoardDO extends DurableObject<Env> {
             }
           }
         }
-        const destinationCards = sql
-          .exec<{ position: string }>(
-            "SELECT position FROM cards WHERE column_id = ? AND archived_at IS NULL ORDER BY position, id",
-            destinationColumnId,
-          )
-          .toArray();
-        const lastPosition = destinationCards.at(-1)?.position ?? null;
+        const lastPosition =
+          sql
+            .exec<{ position: string }>(
+              "SELECT position FROM cards WHERE column_id = ? AND archived_at IS NULL ORDER BY position DESC, id DESC LIMIT 1",
+              destinationColumnId,
+            )
+            .toArray()[0]?.position ?? null;
         const position = generateKeyBetween(lastPosition, null);
 
         const taskNumber = allocateTaskNumber(sql);
@@ -2254,6 +2277,9 @@ export class BoardDO extends DurableObject<Env> {
 
   private async finalizeTransfer(input: RouteInput<"transferFinalize">): Promise<Response> {
     const { transferId, cardId, destinationBoardId } = input;
+    // Before the write, as the socket path does: the delete queues R2 keys, and if this event died after the
+    // commit with only the `waitUntil` drain below, nothing would wake to collect them.
+    this.ctx.storage.setAlarm(Date.now());
     try {
       const outcome = this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
@@ -2652,6 +2678,8 @@ export class BoardDO extends DurableObject<Env> {
     const answer = (done: boolean) => ({ status: done ? 200 : 409, body: {} });
     return {
       finalize: async () => {
+        // Before the write, for the R2 keys the delete queues (see `finalizeTransfer`).
+        this.ctx.storage.setAlarm(Date.now());
         const done = settleLock("finalized");
         if (done) {
           if (broadcast) this.broadcast({ type: "archive.purged", cardIds: [cardId] });
@@ -2973,9 +3001,6 @@ export class BoardDO extends DurableObject<Env> {
         "SELECT id, title FROM columns WHERE id = ?",
         read.columnId,
       ).toArray()[0] ?? null;
-    if (descriptionByteLength(read.description) > 100_000) {
-      throw new MutationRefusal("result_too_large", "Stored task description exceeds the response limit.");
-    }
     return TaskRecordSchema.parse({ ...read.fields, description: read.description, column });
   }
 
@@ -3117,9 +3142,9 @@ export class BoardDO extends DurableObject<Env> {
     const hierarchy = loadFamily(sql, "retained");
     const parentId = hierarchy.parentByChild.get(cardId);
     const parentSummary = parentId ? this.taskSummary(parentId, input.board) : null;
-    const commentsLimit = Math.min(input.comments?.limit ?? 10, 50);
+    const commentsLimit = input.comments?.limit ?? 10;
     const checklistLimit = input.checklist?.limit ?? 50;
-    const subtasksLimit = Math.min(input.subtasks?.limit ?? 20, 50);
+    const subtasksLimit = input.subtasks?.limit ?? 20;
     const cursorAfter = (cursorValue: string | undefined, kind: string): { first: unknown; id: string } | null => {
       if (!cursorValue) return null;
       const cursor = decodeCursor(cursorValue);
@@ -3590,8 +3615,7 @@ export class BoardDO extends DurableObject<Env> {
       }
     });
     if (heldRoutes) this.settleHeldRoutes(heldRoutes);
-    // The new receipt expires on its own: wake the board then, even if no other work ever does.
-    if (!replayed) this.ctx.waitUntil(this.scheduleAlarmAt(now + MCP_RECEIPT_RETENTION_MS));
+    // The receipt's expiry alarm was scheduled before this command ran (the `mcpCommand` route).
     if (!replayed && message !== null) {
       this.fanOutMutation(JSON.stringify(message), message, activities, [], [], numberedCard, rebalanced);
     }

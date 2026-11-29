@@ -487,6 +487,43 @@ describe("an expired session", () => {
   });
 });
 
+describe("one cron sweep", () => {
+  it("never makes more revocation calls than one fan-out's cap across users, and leaves the other users' rows for the next run", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Three users' expired rows, oldest first, each user able to open 600 boards: one fan-out alone reaches the 500-call cap.
+    const expired = ["user-1", "user-2", "user-3"].map((userId, index) => ({ id: String(index).repeat(64), userId }));
+    let calls = 0;
+    const respond = async () => ((calls += 1), new Response(null, { status: 200 }));
+    const fake = {
+      DB: {
+        prepare: (sql: string) => ({
+          bind: (...values: unknown[]) => ({
+            first: async () => ({ email: "someone@example.test" }),
+            all: async () => sql.includes("DELETE FROM sessions")
+              ? { results: expired.splice(0, values[1] as number) }
+              : { results: Array.from({ length: 600 }, (_, index) => ({ id: `b-${index}` })) },
+          }),
+        }),
+      },
+      ADMIN_EMAILS: "",
+      PRESENCE_DO: { idFromName: () => "global", get: () => ({ fetch: respond }) },
+      BOARD_DO: { idFromName: (name: string) => name, get: () => ({ fetch: respond }) },
+    } as unknown as Env;
+    const sweep = async () => {
+      const scheduled: Promise<unknown>[] = [];
+      await sweepExpiredSessions(fake, { waitUntil: (work) => void scheduled.push(work) });
+      await Promise.all(scheduled);
+    };
+
+    await sweep();
+    expect(calls).toBe(500);
+    expect(expired.map(({ userId }) => userId)).toEqual(["user-2", "user-3"]);
+    await sweep();
+    expect(calls).toBe(1000);
+    expect(expired.map(({ userId }) => userId)).toEqual(["user-3"]);
+  });
+});
+
 describe("what the Durable Objects are given of the upgrade request", () => {
   it("upgradeHeaders drops the cookie, authorization and every x-foxban-* header, and keeps the handshake", () => {
     const request = new Request(`${ORIGIN}/boards/x/ws`, {

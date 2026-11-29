@@ -1,5 +1,3 @@
-import { Identifier } from "@foxban/shared";
-
 export const ATTACHMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const ATTACHMENT_BOARD_ID = /^[0-9A-Za-z][0-9A-Za-z_-]{0,63}$/;
 export const ATTACHMENT_TRANSFER_ID = /^[0-9A-Za-z_-]{1,64}$/;
@@ -32,7 +30,6 @@ export function parseAttachmentObjectKey(
     if (!boardId || !transferId || !attachmentId) return null;
     if (
       !ATTACHMENT_BOARD_ID.test(boardId) ||
-      !Identifier.safeParse(transferId).success ||
       !ATTACHMENT_TRANSFER_ID.test(transferId) ||
       !ATTACHMENT_ID.test(attachmentId)
     ) {

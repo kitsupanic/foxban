@@ -7,6 +7,7 @@ import { meQuery } from "../lib/auth";
 import { AppShell } from "./AppShell";
 import { Button, buttonVariants } from "./ui/button";
 import { Input } from "./ui/input";
+import { Textarea } from "./ui/textarea";
 
 const routeApi = getRouteApi("/account-github");
 const gitHubAppKey = ["github-app"];
@@ -64,6 +65,25 @@ export function AccountGitHubPage() {
       return response.json();
     },
     onSuccess: ({ url, manifest }) => postManifestToGitHub(url, manifest),
+  });
+
+  // A webhook secret or private key regenerated on GitHub; the manifest flow handed them out only once.
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [privateKey, setPrivateKey] = useState("");
+  const replaceSecrets = useMutation({
+    mutationFn: async () => {
+      const json = { ...(webhookSecret ? { webhookSecret } : {}), ...(privateKey.trim() ? { privateKey } : {}) };
+      if (!json.webhookSecret && !json.privateKey) throw new Error("Paste a new webhook secret, a new private key, or both.");
+      const response = await api["github-app"].$patch({ json });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(response.status === 400 && body?.error ? `${body.error}.` : "Could not save the new secrets.");
+      }
+    },
+    onSuccess: () => {
+      setWebhookSecret("");
+      setPrivateKey("");
+    },
   });
 
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -141,6 +161,17 @@ export function AccountGitHubPage() {
               </div>
             </div>
           )}
+          <section aria-labelledby="github-secrets-heading" className="github-app-danger github-app-secrets">
+            <h3 id="github-secrets-heading">Replace the App's secrets</h3>
+            <p>After you regenerate the webhook secret or a private key in the App's settings on GitHub, paste the new one here. A new key is checked with GitHub before it is saved.</p>
+            <form onSubmit={(event) => { event.preventDefault(); replaceSecrets.mutate(); }}>
+              <label>New webhook secret<Input type="password" value={webhookSecret} onChange={(event) => { setWebhookSecret(event.target.value); replaceSecrets.reset(); }} autoComplete="off" aria-describedby="github-webhook-secret-hint" /><span id="github-webhook-secret-hint" className="boards-dialog-hint">It must match the secret on GitHub exactly; spaces at either end are dropped.</span></label>
+              <label>New private key<Textarea value={privateKey} onChange={(event) => { setPrivateKey(event.target.value); replaceSecrets.reset(); }} placeholder="-----BEGIN RSA PRIVATE KEY-----" autoComplete="off" spellCheck={false} rows={4} /></label>
+              <Button type="submit" variant="outline" disabled={replaceSecrets.isPending}>{replaceSecrets.isPending ? "Saving…" : "Save new secrets"}</Button>
+            </form>
+            {replaceSecrets.isSuccess && <p role="status" className="boards-dialog-success">New secrets saved.</p>}
+            {replaceSecrets.error && <p role="alert" className="boards-dialog-error">{replaceSecrets.error.message}</p>}
+          </section>
           <section aria-labelledby="github-remove-heading" className="github-app-danger">
             {confirmingRemove ? (
               <div role="alert">

@@ -692,6 +692,19 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       if (!isStagedLease(sql, expectedKey, now)) {
         throw new Error("attachment staging lease is expired, claimed, or missing");
       }
+      // The upload's measured type and size, when the lease holds them (older leases do not): the frame must match.
+      const measured = sql
+        .exec<{ contentType: string | null; size: number | null }>(
+          "SELECT content_type AS contentType, size FROM attachment_cleanup WHERE object_key = ?",
+          expectedKey,
+        )
+        .toArray()[0];
+      if (
+        (measured?.contentType != null && measured.contentType !== message.contentType) ||
+        (measured?.size != null && measured.size !== message.size)
+      ) {
+        throw new Error("attachment type or size does not match the upload");
+      }
 
       // A purged or archived card cannot own a new attachment: refusing here rolls
       // the whole mutation back, so the lease survives and expires into the collector.

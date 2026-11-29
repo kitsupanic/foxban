@@ -19,6 +19,7 @@ import { commentCursorParam, mergeComments, pageCursor, readCommentPages, type C
 import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
+  RESUME_RESYNC_HIDDEN_MS,
   STABLE_CONNECTION_MS,
   type AccessProbe,
 } from "./access-attempt";
@@ -27,8 +28,6 @@ import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } fr
 
 /** An optimistic mutation is rolled back if neither its echo nor an error arrives in time. */
 const PENDING_TIMEOUT_MS = 5_000;
-// Hidden longer than this (a phone asleep, a laptop lid shut), a socket that still reports OPEN is resynced on return.
-const RESUME_RESYNC_HIDDEN_MS = 30_000;
 
 /** Returns false when the mutation was dropped (no open socket, or no snapshot yet). */
 export type SendMutation = (msg: ClientMessage) => boolean;
@@ -134,6 +133,8 @@ export function useBoardSocket(
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
+  // Set by the connect loop: drops an OPEN socket and reconnects at once, free.
+  const resyncRef = useRef<((reason: string) => void) | null>(null);
   // Built once by the lazy initializer; like the ref it replaces, it keeps the first boardId's reconciler.
   const [reconcilerRef] = useState(() => ({ current: new BoardReconciler(boardId) }));
   // False from connect() until this socket's snapshot lands: before it, the base is the previous socket's.
@@ -281,7 +282,7 @@ export function useBoardSocket(
         if (!subscribed) silentTimeoutsRef.current += 1;
         if (ws && ws.readyState === WebSocket.OPEN && (subscribed || silentTimeoutsRef.current >= 2)) {
           silentTimeoutsRef.current = 0;
-          ws.close(BOARD_AUTHORED_RESYNC_CLOSE, subscribed ? "authored operation timeout resync" : "silent socket resync");
+          resyncRef.current?.(subscribed ? "authored operation timeout resync" : "silent socket resync");
         }
       }
     },
@@ -466,6 +467,64 @@ export function useBoardSocket(
       }
     };
 
+    const handleClose = (code: number) => {
+      setConnected(false);
+      clearTimeout(stableTimer);
+      discardPending();
+      if (unmounted) return;
+      if (code === SESSION_REVOKED_CLOSE) {
+        // Terminal before the redirect: the browser's leave prompt (an unsent draft) can cancel it, and the board must not say "reconnecting…" forever.
+        setSignedOut(true);
+        eventsRef.current?.halted?.();
+        leaveRevokedSession();
+        return;
+      }
+      const accessProbe = accessProbeRef.current;
+      const probe: AccessProbe = accessProbe.pending
+        ? "pending"
+        : accessProbe.checkedAt > transitionStartedAt
+          ? "ready"
+          : "unknown";
+      const plan = planBoardReconnect({
+        code,
+        attempt,
+        failures: consecutiveFailures,
+        inTransition,
+        probe,
+      });
+      attempt = plan.attempt;
+      consecutiveFailures = plan.failures;
+      if (plan.mode === "transition") {
+        if (!inTransition) {
+          inTransition = true;
+          transitionStartedAt = Date.now();
+        }
+        setAccessState("transitioning");
+        setHandshakeFailed(false);
+        // The authoritative read decides whether access survived; the socket
+        // itself cannot see the status code of a rejected upgrade.
+        void queryClient.invalidateQueries({ queryKey: ["board-meta-by-key"] });
+        void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+        retryTimer = window.setTimeout(connect, plan.delayMs ?? 0);
+        return;
+      }
+      inTransition = false;
+      if (plan.mode === "stopped" || plan.delayMs === null) {
+        console.warn("board socket: stopped reconnecting after unsynchronized failures");
+        stopped = true;
+        // Nothing will resend or resync mutations dropped by this or an earlier close: show only confirmed state. Not on a quick reconnect, whose snapshot replaces the cache anyway.
+        const confirmed = reconcilerRef.current.getCacheState();
+        if (confirmed) queryClient.setQueryData<BoardState>(boardQueryKey(boardId), confirmed);
+        setHandshakeFailed(true);
+        eventsRef.current?.halted?.();
+        return;
+      }
+      retryTimer = window.setTimeout(() => {
+        requestAppUpdateCheck();
+        connect();
+      }, plan.delayMs);
+    };
+
     const connect = () => {
       const scheme = location.protocol === "https:" ? "wss" : "ws";
       const url = new URL(`${scheme}://${location.host}/boards/${boardId}/ws`);
@@ -480,64 +539,26 @@ export function useBoardSocket(
         silentTimeoutsRef.current = 0;
         if (typeof event.data === "string") handleMessage(ws, event.data);
       };
-      ws.onclose = (event) => {
-        setConnected(false);
-        clearTimeout(stableTimer);
-        discardPending();
-        if (unmounted) return;
-        if (event.code === SESSION_REVOKED_CLOSE) {
-          // Terminal before the redirect: the browser's leave prompt (an unsent draft) can cancel it, and the board must not say "reconnecting…" forever.
-          setSignedOut(true);
-          eventsRef.current?.halted?.();
-          leaveRevokedSession();
-          return;
-        }
-        const accessProbe = accessProbeRef.current;
-        const probe: AccessProbe = accessProbe.pending
-          ? "pending"
-          : accessProbe.checkedAt > transitionStartedAt
-            ? "ready"
-            : "unknown";
-        const plan = planBoardReconnect({
-          code: event.code,
-          attempt,
-          failures: consecutiveFailures,
-          inTransition,
-          probe,
-        });
-        attempt = plan.attempt;
-        consecutiveFailures = plan.failures;
-        if (plan.mode === "transition") {
-          if (!inTransition) {
-            inTransition = true;
-            transitionStartedAt = Date.now();
-          }
-          setAccessState("transitioning");
-          setHandshakeFailed(false);
-          // The authoritative read decides whether access survived; the socket
-          // itself cannot see the status code of a rejected upgrade.
-          void queryClient.invalidateQueries({ queryKey: ["board-meta-by-key"] });
-          void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-          retryTimer = window.setTimeout(connect, plan.delayMs ?? 0);
-          return;
-        }
-        inTransition = false;
-        if (plan.mode === "stopped" || plan.delayMs === null) {
-          console.warn("board socket: stopped reconnecting after unsynchronized failures");
-          stopped = true;
-          // Nothing will resend or resync mutations dropped by this or an earlier close: show only confirmed state. Not on a quick reconnect, whose snapshot replaces the cache anyway.
-          const confirmed = reconcilerRef.current.getCacheState();
-          if (confirmed) queryClient.setQueryData<BoardState>(boardQueryKey(boardId), confirmed);
-          setHandshakeFailed(true);
-          eventsRef.current?.halted?.();
-          return;
-        }
-        retryTimer = window.setTimeout(() => {
-          requestAppUpdateCheck();
-          connect();
-        }, plan.delayMs);
-      };
+      ws.onclose = (event) => handleClose(event.code);
     };
+
+    /**
+     * A deliberate resync (ADR 0069, 0096) usually targets a socket that is already dead (sleep, network
+     * change). Its close handshake never completes, so the browser fires onclose only much later, as a
+     * 1006 charged to the budget, while edits keep failing on a CLOSING socket. Detach it and run the close
+     * path now: an immediate free reconnect. Nothing from the old socket can run again.
+     */
+    const resync = (reason: string) => {
+      const ws = socketRef.current;
+      if (unmounted || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
+      handleClose(BOARD_AUTHORED_RESYNC_CLOSE);
+    };
+    resyncRef.current = resync;
     // teardown cancels cleanly without establishing a spurious unmounted connection.
     retryTimer = window.setTimeout(connect, 0);
 
@@ -547,22 +568,18 @@ export function useBoardSocket(
     };
     // After a sleep or a network change a socket can still report OPEN while dead, and a viewer who
     // does not edit would never notice: resync it (an immediate free reconnect and a fresh snapshot).
-    const resyncIfOpen = (reason: string) => {
-      const ws = socketRef.current;
-      if (!unmounted && ws && ws.readyState === WebSocket.OPEN) ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
-    };
     let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
     const onVisible = () => {
       if (document.visibilityState !== "visible") {
         hiddenAt ??= Date.now();
         return;
       }
-      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resyncIfOpen("resume resync");
+      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resync("resume resync");
       hiddenAt = null;
       retryIfStopped();
     };
     const onOnline = () => {
-      resyncIfOpen("online resync");
+      resync("online resync");
       retryIfStopped();
     };
     window.addEventListener("online", onOnline);
@@ -570,6 +587,7 @@ export function useBoardSocket(
 
     return () => {
       unmounted = true;
+      resyncRef.current = null;
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       clearTimeout(retryTimer);

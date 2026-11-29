@@ -159,13 +159,19 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
     .all<{ number: number }>();
   budget.ops += 1;
   const routed = new Set(routes.map((route) => route.number));
-  let keyed = 0;
   // A resumed run skips the lists and pages an earlier run finished (MAX_KEYED then counts from this run).
   const states = from?.list === "closed" ? (["closed"] as const) : (["open", "closed"] as const);
+  // Routed PRs (repair targets) and key-named ones share MAX_KEYED half and half across both lists: key-named ones
+  // cannot crowd routed ones out, and the run reads no more PRs in all than one cap, so it still fits OPS_CEILING.
+  let keyed = 0;
+  let routedRead = 0;
   for (const state of states) {
     let pastWindow = false;
-    for (let page = from?.list === state ? from.page : 1; page <= MAX_PR_PAGES && !pastWindow; page++) {
-      checkBytes(budget, { list: state, page });
+    // A resumed list starts one page early: PRs that closed (or, on the closed list, were updated) since shift the
+    // rest up a place, and writes are idempotent. The resume page itself is read whatever the bytes, so every run moves on.
+    const resumeAt = from?.list === state ? from.page : 0;
+    for (let page = Math.max(1, resumeAt - 1); page <= MAX_PR_PAGES && !pastWindow; page++) {
+      if (page !== resumeAt) checkBytes(budget, { list: state, page });
       reserve(budget, 1);
       const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE, budget);
       budget.ops += 1;
@@ -183,8 +189,8 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
         }
         // A fork's PR names no card by key (ADR 0088), so only a routed one is worth the write. Key-shaped noise (UTF-8, SHA-256) names no board and does not count.
         const namesKey = pr.head.repo?.id === repo.id && extractTaskKeys([pr.head.ref, pr.title, pr.body], boardKeys).length > 0;
-        if (!routed.has(pr.number) && !namesKey) continue;
-        if (++keyed > MAX_KEYED) return;
+        // A routed PR is a repair target, counted apart from those found by key.
+        if (routed.has(pr.number) ? ++routedRead > MAX_KEYED / 2 : !namesKey || ++keyed > MAX_KEYED / 2) continue;
         reserve(budget, MAX_PR_COST);
         try {
           await handlePullRequestEvent(env, { repository: { id: repo.id, full_name: repo.fullName }, pull_request: item }, budget);
@@ -221,13 +227,16 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
   for (const { name, boardId } of routes) routed.set(name, [...(routed.get(name) ?? []), boardId]);
   // Names are matched against the run's board keys, not one D1 read per branch.
   // A routed branch GitHub no longer lists is still read: a lost delete webhook leaves it on the card, and the 404 clears it.
-  const mentions = [...new Set([...names, ...routed.keys()])].map((name) => ({ name, keys: extractTaskKeys([name], boardKeys) })).filter(({ name, keys }) => branchNameFits(name) && (keys.length > 0 || routed.has(name)));
+  // Routed ones are repair targets: read first and under a cap of their own, so many key-named branches cannot crowd them out
+  // and hundreds of stale routes (archived cards keep theirs) cannot push the run past OPS_CEILING (100 PRs and 200 branches fit).
+  const mentions = [...new Set([...routed.keys(), ...names])].map((name) => ({ name, keys: extractTaskKeys([name], boardKeys) })).filter(({ name, keys }) => branchNameFits(name) && (keys.length > 0 || routed.has(name)));
   let read = 0;
+  let routedRead = 0;
   for (const { name, keys } of mentions) {
     const named = namedBoards(boards.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
     for (const boardId of routed.get(name) ?? []) if (!named.has(boardId)) named.set(boardId, []);
     if (named.size === 0) continue;
-    if (++read > MAX_KEYED) return;
+    if (routed.has(name) ? ++routedRead > MAX_KEYED : ++read > MAX_KEYED) continue;
     // One read of the branch, then one call to each board.
     reserve(budget, 1 + named.size);
     budget.ops += 1 + named.size;
