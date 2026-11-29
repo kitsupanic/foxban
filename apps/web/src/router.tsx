@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Link, Outlet, createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { Link, Outlet, createRootRoute, createRoute, createRouter, redirect, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BoardListPage } from "./components/BoardListPage";
 import { HomePage } from "./components/HomePage";
@@ -13,11 +13,11 @@ import { LoginPage, type GitHubLoginProblem } from "./components/LoginPage";
 import { SignupPage } from "./components/SignupPage";
 import { JoinWorkspacePage, WorkspaceMembersPage, WorkspaceSettingsPage } from "./components/WorkspacePages";
 import { meQuery } from "./lib/auth";
-import { AccessChangePendingError, isAccessChangePending } from "./lib/access-attempt";
+import { isAccessChangePending } from "./lib/access-attempt";
 import { clearBoardAccessCaches } from "./lib/board-cache";
 import { usePresenceSocket } from "./lib/presence";
 import { queryClient } from "./lib/query-client";
-import { type Board } from "./lib/boards";
+import { loadBoardMetaByKey, rekeyTaskKey } from "./lib/boards";
 import { workspaceQuery } from "./lib/workspaces";
 import { buttonVariants, Button } from "./components/ui/button";
 
@@ -54,36 +54,54 @@ const signupRoute = createRoute({ getParentRoute: () => rootRoute, path: "/signu
 function SignupRoute() { const continuation = workspaceContinuation(); return <SignupPage invite={signupRoute.useSearch().invite ?? null} workspaceContinuation={continuation} />; }
 
 const boardRoute = createRoute({ getParentRoute: () => rootRoute, path: "/board/$boardKey", validateSearch: (search: Record<string, unknown>): { card?: string; view?: "full"; attachment?: string; labels?: string; assignees?: string; q?: string } => { const out: { card?: string; view?: "full"; attachment?: string; labels?: string; assignees?: string; q?: string } = {}; if (typeof search.card === "string" && search.card) out.card = search.card; if (out.card && search.view === "full") out.view = "full"; if (out.card && typeof search.attachment === "string" && search.attachment) out.attachment = search.attachment; for (const key of ["labels", "assignees", "q"] as const) if (typeof search[key] === "string" && search[key]) out[key] = search[key]; return out; }, component: BoardRoute });
-function BoardRoute() { const { boardKey } = boardRoute.useParams(); return <BoardRouteShell key={boardKey} boardKey={boardKey} />; }
+// The shell is not keyed by the key: a renamed board's route moves to its new key
+// with the board still mounted (and its drafts kept); `BoardView` is keyed by id.
+function BoardRoute() { const { boardKey } = boardRoute.useParams(); return <BoardRouteShell boardKey={boardKey} />; }
 function BoardRouteShell({ boardKey }: { boardKey: string }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  // The denial state has no board identity left in the response, so the last
+  // readable board is remembered to key the removal of its private caches, and
+  // to tell a renamed key from lost access.
+  const identityRef = useRef<{ boardId: string; boardKey: string } | null>(null);
+  const identity = () => (identityRef.current?.boardKey === boardKey.toUpperCase() ? identityRef.current : null);
   const meta = useQuery({
     queryKey: ["board-meta-by-key", boardKey],
-    queryFn: async (): Promise<Board | null> => {
-      const response = await fetch(`/boards/by-key/${encodeURIComponent(boardKey)}`);
-      if (response.status === 403 || response.status === 404) return null;
-      if (response.status === 503) throw new AccessChangePendingError();
-      if (!response.ok) throw new Error("board_load_failed");
-      return response.json() as Promise<Board>;
-    },
+    queryFn: () => loadBoardMetaByKey(boardKey, identity()?.boardId ?? null),
     // A pending access change is a wait for the server, not a failed read: it is
     // polled until the operation is released instead of giving up on a budget.
     retry: (_count, error) => isAccessChangePending(error),
     retryDelay: 2_000,
   });
   const accessChangePending = isAccessChangePending(meta.failureReason) || isAccessChangePending(meta.error);
-  // The denial state has no board identity left in the response, so the last
-  // readable board is remembered to key the removal of its private caches.
-  const identityRef = useRef<{ boardId: string; boardKey: string } | null>(null);
+  const renamedTo = meta.data && meta.data.key !== boardKey.toUpperCase() ? meta.data : null;
   useEffect(() => {
-    if (meta.data) identityRef.current = { boardId: meta.data.id, boardKey: meta.data.key };
-  }, [meta.data]);
+    if (meta.data && !renamedTo) identityRef.current = { boardId: meta.data.id, boardKey: meta.data.key };
+  }, [meta.data, renamedTo]);
+  // The board's key was renamed: follow it, seeding the new key's read so the
+  // board stays mounted, instead of treating the old key's 403 as lost access.
+  // The open card's task key moves with the board key in the same navigation,
+  // which skips the unsaved-draft blocker: the card (and its draft) stays open.
+  // The old key's entry is dropped once left, so a later read of that key (a
+  // denial, or another board that takes it) is not answered by this board.
+  useEffect(() => {
+    if (!renamedTo) return;
+    const fromKey = boardKey.toUpperCase();
+    queryClient.setQueryData(["board-meta-by-key", renamedTo.key], renamedTo);
+    void navigate({
+      to: "/board/$boardKey",
+      params: { boardKey: renamedTo.key },
+      search: (prev: Record<string, unknown>) => (typeof prev.card === "string" ? { ...prev, card: rekeyTaskKey(prev.card, fromKey, renamedTo.key) } : prev),
+      replace: true,
+      ignoreBlocker: true,
+    }).then(() => queryClient.removeQueries({ queryKey: ["board-meta-by-key", boardKey], exact: true }));
+  }, [renamedTo, boardKey, navigate, queryClient]);
   const denied = meta.data === null;
   useEffect(() => {
     if (!denied) return;
-    const identity = identityRef.current;
+    const known = identityRef.current?.boardKey === boardKey.toUpperCase() ? identityRef.current : null;
     identityRef.current = null;
-    clearBoardAccessCaches(queryClient, identity ?? { boardKey });
+    clearBoardAccessCaches(queryClient, known ?? { boardKey });
   }, [denied, boardKey, queryClient]);
   // A pending read is not a denial: a board that already loaded stays mounted
   // with its drafts and hides its stale content until the server releases it,
@@ -96,7 +114,10 @@ function BoardRouteShell({ boardKey }: { boardKey: string }) {
     if (denied) return <div className="route-state"><p>You no longer have access to this board.</p><Link to="/" className={buttonVariants({ variant: "link" })}>Back to Home</Link></div>;
     return <div className="route-state"><p role="alert">Could not load board.</p><Button onClick={() => void meta.refetch()}>Retry</Button></div>;
   }
-  return <BoardView boardId={meta.data.id} boardMeta={meta.data} accessChangePending={accessChangePending} accessCheckedAt={meta.dataUpdatedAt} />;
+  // Until the follow lands, the board keeps the URL's key so the open card's
+  // task key still resolves (an unresolved card closes and loses its draft).
+  const boardMeta = renamedTo ? { ...renamedTo, key: boardKey.toUpperCase() } : meta.data;
+  return <BoardView key={meta.data.id} boardId={meta.data.id} boardMeta={boardMeta} accessChangePending={accessChangePending} accessCheckedAt={meta.dataUpdatedAt} />;
 }
 
 export const router = createRouter({ routeTree: rootRoute.addChildren([indexRoute, workspaceRoute, membersRoute, settingsRoute, joinRoute, profileRoute, mcpServerRoute, accountInvitesRoute, accountGitHubRoute, allWorkspacesRoute, loginRoute, signupRoute, boardRoute]) });

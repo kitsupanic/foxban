@@ -71,8 +71,6 @@ test.describe("subtask hierarchy", () => {
     expect(hierarchy.parentByChild.get("C")).toBe("B");
     expect(hierarchy.childrenByParent.get("A")).toEqual(["B"]);
     expect(hierarchy.childrenByParent.get("B")).toEqual(["C"]);
-    expect(hierarchy.rootByCard.get("C")).toBe("A");
-    expect(hierarchy.rootByCard.get("root")).toBe("root");
   });
 
   test("siblings sort by position then id, matching byPosition", () => {
@@ -109,9 +107,6 @@ test.describe("subtask hierarchy", () => {
 
     // Every member of the cycle is its own root; nothing is hidden or lost.
     expect(hierarchy.parentByChild.size).toBe(0);
-    for (const id of ["A", "B", "C", "orphan"]) {
-      expect(hierarchy.rootByCard.get(id)).toBe(id);
-    }
     expect(hierarchy.childrenByParent.size).toBe(0);
   });
 
@@ -122,7 +117,6 @@ test.describe("subtask hierarchy", () => {
     );
 
     expect(hierarchy.parentByChild.has("child")).toBe(false);
-    expect(hierarchy.rootByCard.get("child")).toBe("child");
     expect(hierarchy.childrenByParent.size).toBe(0);
   });
 
@@ -131,7 +125,6 @@ test.describe("subtask hierarchy", () => {
     const hierarchy = buildSubtaskHierarchy([card("child")], [subtask("r1", "parent", "child")]);
 
     expect(hierarchy.parentByChild.size).toBe(0);
-    expect(hierarchy.rootByCard.get("child")).toBe("child");
   });
 });
 

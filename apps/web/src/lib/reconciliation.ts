@@ -329,9 +329,21 @@ export function isMutationPresentInBoardState(state: BoardState, msg: ClientMess
  * send, maybe over this very update, so resending it would replace newer text. `sentOver` is recorded
  * only while the base card still holds the last snapshot's server stamp (frames are restamped with this
  * client's clock, ADR 0092), so both sides of the comparison come from the server.
+ *
+ * Checklist items carry no stamp, so a `checklist.update`'s `sentOver.text` is the item's base text at
+ * send: a snapshot text that is neither that nor the sent text was written by someone else since.
  */
-export function isWrittenSinceSent(state: BoardState, msg: ClientMessage, sentOver: Pick<Card, "updatedAt"> | undefined): boolean {
-  if (msg.type !== "card.update" || sentOver === undefined) return false;
+export function isWrittenSinceSent(
+  state: BoardState,
+  msg: ClientMessage,
+  sentOver: { updatedAt?: Card["updatedAt"]; text?: string } | undefined,
+): boolean {
+  if (msg.type === "checklist.update") {
+    if (msg.text === undefined || sentOver?.text === undefined) return false;
+    const item = state.checklistItems.find((candidate) => candidate.id === msg.id);
+    return item !== undefined && item.text !== sentOver.text && item.text !== msg.text;
+  }
+  if (msg.type !== "card.update" || sentOver?.updatedAt === undefined) return false;
   const card = state.cards.find((candidate) => candidate.id === msg.id);
   return card !== undefined && card.updatedAt !== sentOver.updatedAt;
 }

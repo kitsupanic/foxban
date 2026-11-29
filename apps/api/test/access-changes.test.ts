@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
 import { ACCESS_CHANGE_ABORT, AccessChangeConflict, pruneAccessChanges, pruneWorkspaceInvites, recoverAccessChanges, runAccessChange } from "../src/access-changes";
-import type { SessionUser } from "../src/auth";
+import { sha256Hex, type SessionUser } from "../src/auth";
 import type { BoardDO } from "../src/board-do";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 
@@ -2227,5 +2227,55 @@ describe("access change journal", () => {
     expect(await detail.json()).toMatchObject({
       workspace: { id: workspace, role: null, access: "operator" },
     });
+  });
+
+  it("tells the account that accepts an invite about the workspace it joined", async () => {
+    const admin = await signupAdmin();
+    const joiner = await signupMember(admin);
+    const joinerId = (await me(joiner)).id;
+    const workspace = await createWorkspace(admin, "Invite notice");
+    // Another tab of the joining account: neither the workspace's scope nor the invite names it before the accept.
+    const presence = await connectPresence(joiner);
+    const created = await post(`/workspaces/${workspace}/invites`, { role: "member" }, admin);
+    expect(created.status).toBe(201);
+    const { token } = await created.json<{ token: string }>();
+    const operationId = crypto.randomUUID();
+
+    expect((await post(`/workspaces/${workspace}/invites/accept`, { token, operationId }, joiner)).status).toBe(200);
+
+    expect(JSON.parse((await readOperation(operationId))!.notifyUserIds)).toContainEqual(
+      expect.objectContaining({ id: joinerId }),
+    );
+    const frames = await presence.nextInvalidation();
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.workspaceIds).toEqual([workspace]);
+  });
+
+  it("replays an invite accept that aborted as forbidden with the 403 the first attempt answered", async () => {
+    const admin = await signupAdmin();
+    const joiner = await signupMember(admin);
+    const joinerId = (await me(joiner)).id;
+    const workspace = await createWorkspace(admin, "Invite replay");
+    const token = "A".repeat(43);
+    const operationId = crypto.randomUUID();
+    const now = Date.now();
+    // The attempt lost its authority between the route's read and the commit: the journal holds a settled abort.
+    await env.DB.prepare(
+      `INSERT INTO access_change_operations(id,actor_id,kind,payload_json,payload_hash,phase,outcome,result_json,notify_user_ids_json,notified,created_at,updated_at)
+       VALUES(?,?,'workspace-invite-accept',?,'hash','completed','aborted',?,'[]',1,?,?)`,
+    )
+      .bind(
+        operationId,
+        joinerId,
+        JSON.stringify({ workspaceId: workspace, inviteId: crypto.randomUUID(), inviteHash: await sha256Hex(token) }),
+        JSON.stringify(ACCESS_CHANGE_ABORT.forbidden),
+        now,
+        now,
+      )
+      .run();
+
+    const replay = await post(`/workspaces/${workspace}/invites/accept`, { token, operationId }, joiner);
+    expect(replay.status).toBe(403);
+    expect(await replay.json()).toEqual({ error: "forbidden" });
   });
 });

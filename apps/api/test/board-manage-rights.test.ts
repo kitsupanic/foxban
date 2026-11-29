@@ -82,6 +82,10 @@ async function createBoard(by: Person, workspaceId: string, accessMode: "workspa
   return response.json<Board>();
 }
 
+/** `who`'s `board_members` role on the board, or null without a row. */
+const seat = async (boardId: string, who: Person) =>
+  (await env.DB.prepare("SELECT role FROM board_members WHERE board_id=? AND user_id=?").bind(boardId, who.id).first<{ role: string }>())?.role ?? null;
+
 const sessionUser = async (who: Person) =>
   (await env.DB.prepare(`SELECT id,email,name,github_login AS githubLogin,avatar_version AS avatarVersion,timezone FROM users WHERE id=?`).bind(who.id).first<SessionUser>())!;
 
@@ -142,7 +146,7 @@ describe("a creator who is no longer in the workspace", () => {
 });
 
 describe("a board manager who is no longer in the workspace", () => {
-  it("keeps the open right but loses every manage right once removed from it", async () => {
+  it("loses the seat, and with it the Private board, once removed from it", async () => {
     const admin = await person();
     const owner = await person();
     const manager = await person();
@@ -152,12 +156,13 @@ describe("a board manager who is no longer in the workspace", () => {
     const board = await createBoard(owner, workspace, "restricted");
     expect((await post(`/boards/${board.id}/members`, { userId: manager.id }, owner.cookie)).status).toBe(200);
     await env.DB.prepare("UPDATE board_members SET role='manager' WHERE board_id=? AND user_id=?").bind(board.id, manager.id).run();
-    const rights = async () => (await get(`/boards/${board.id}`, manager.cookie).then((r) => r.json<Board>())).capabilities;
-    expect(await rights()).toMatchObject({ canManageBoard: true });
+    expect((await get(`/boards/${board.id}`, manager.cookie).then((r) => r.json<Board>())).capabilities).toMatchObject({ canManageBoard: true });
 
     expect((await removeFromWorkspace(admin, workspace, manager)).status).toBe(200);
 
-    expect(await rights()).toMatchObject({ canManageBoard: false });
+    // The seat goes with the membership, as the creator's own row does: it would keep the board open to them as a guest.
+    expect(await seat(board.id, manager)).toBeNull();
+    expect((await get(`/boards/${board.id}`, manager.cookie)).status).toBe(403);
     const own = await firstWorkspaceId(manager.cookie);
     expect((await patch(`/boards/${board.id}`, { name: "Renamed", key: "RNMD" }, manager.cookie)).status).toBe(403);
     expect((await post(`/boards/${board.id}/move-workspace`, {
@@ -166,9 +171,79 @@ describe("a board manager who is no longer in the workspace", () => {
     expect((await request(`/boards/${board.id}?operationId=${crypto.randomUUID()}`, "DELETE", undefined, manager.cookie)).status).toBe(403);
     expect(await env.DB.prepare("SELECT name,workspace_id AS workspaceId FROM boards WHERE id=?").bind(board.id).first()).toEqual({ name: "Rights board", workspaceId: workspace });
 
-    // Joining again gives the manager their grant's right back.
+    // Joining again does not bring the seat back: someone who manages the board grants it again.
     await add(admin, workspace, manager);
-    expect(await rights()).toMatchObject({ canManageBoard: true });
+    expect((await get(`/boards/${board.id}`, manager.cookie)).status).toBe(403);
+  });
+});
+
+describe("the manager seat a board move gives its mover", () => {
+  const move = async (by: Person, boardId: string, from: string, to: string) => {
+    const version = (await env.DB.prepare("SELECT access_version AS v FROM boards WHERE id=?").bind(boardId).first<{ v: number }>())!.v;
+    const response = await post(`/boards/${boardId}/move-workspace`, {
+      operationId: crypto.randomUUID(), destinationWorkspaceId: to, expectedWorkspaceId: from, expectedAccessVersion: version,
+    }, by.cookie);
+    expect(response.status).toBe(200);
+  };
+
+  /**
+   * `mover` administers `home` and is a plain member of `away`, which `other` (home's second admin) runs. Moving
+   * `owner`'s Private board away and back gives `mover` a manager seat on it at home; `keeper`, a plain member of home,
+   * holds one too.
+   */
+  async function roundTrip() {
+    const [mover, other, owner, keeper] = [await person(), await person(), await person(), await person()];
+    const home = await createWorkspace(mover, "Home");
+    await add(mover, home, other, "admin");
+    await add(mover, home, owner);
+    await add(mover, home, keeper);
+    const away = await createWorkspace(other, "Away");
+    await add(other, away, mover);
+    const board = await createBoard(owner, home, "restricted");
+    await move(mover, board.id, home, away);
+    await move(mover, board.id, away, home);
+    expect(await seat(board.id, mover)).toBe("manager");
+    expect((await post(`/boards/${board.id}/members`, { userId: keeper.id }, owner.cookie)).status).toBe(200);
+    await env.DB.prepare("UPDATE board_members SET role='manager' WHERE board_id=? AND user_id=?").bind(board.id, keeper.id).run();
+    return { mover, other, owner, keeper, home, board };
+  }
+  const rights = async (boardId: string, who: Person) => (await get(`/boards/${boardId}`, who.cookie).then((r) => r.json<Board>())).capabilities;
+
+  it("goes when its holder is demoted, and nobody else's does", async () => {
+    const { mover, other, keeper, home, board } = await roundTrip();
+    expect(await rights(board.id, mover)).toMatchObject({ canManageBoard: true });
+
+    expect((await patch(`/workspaces/${home}/members/${mover.id}`, { role: "member", operationId: crypto.randomUUID() }, other.cookie)).status).toBe(200);
+
+    expect(await seat(board.id, mover)).toBeNull();
+    expect((await get(`/boards/${board.id}`, mover.cookie)).status).toBe(403);
+    // A member who keeps their place keeps their seat.
+    expect(await seat(board.id, keeper)).toBe("manager");
+    expect(await rights(board.id, keeper)).toMatchObject({ canManageBoard: true });
+  });
+
+  for (const leave of ["removed", "left"] as const) {
+    it(`goes when its holder is ${leave}`, async () => {
+      const { mover, other, keeper, home, board } = await roundTrip();
+      expect((await removeFromWorkspace(leave === "removed" ? other : mover, home, mover)).status).toBe(200);
+
+      expect(await seat(board.id, mover)).toBeNull();
+      expect((await get(`/boards/${board.id}`, mover.cookie)).status).toBe(403);
+      expect(await seat(board.id, keeper)).toBe("manager");
+    });
+  }
+
+  it("is not given to a mover who administers the destination, who manages the board there through that role", async () => {
+    const [mover, owner] = [await person(), await person()];
+    const home = await createWorkspace(mover, "Home");
+    const away = await createWorkspace(mover, "Away");
+    await add(mover, home, owner);
+    const board = await createBoard(owner, home, "restricted");
+    await move(mover, board.id, home, away);
+    await move(mover, board.id, away, home);
+
+    expect(await seat(board.id, mover)).toBeNull();
+    expect(await rights(board.id, mover)).toMatchObject({ canManageBoard: true });
   });
 });
 

@@ -662,6 +662,27 @@ test("a card save the snapshot does not show is lost only if nothing wrote the c
   expect(isWrittenSinceSent(overwritten, { type: "card.move", mutationId: "mut-move", id: "card-1", columnId: "col-2", position: "a5" }, sentOver)).toBe(false);
 });
 
+test("a checklist edit the snapshot does not show is lost only if nobody else rewrote the item since it was sent", () => {
+  const base = createInitialState().checklistItems[0]!;
+  const edit: ClientMessage = { type: "checklist.update", mutationId: "mut-check", id: base.id, text: "Mine" };
+  const withItem = (fields: Partial<ChecklistItem>): BoardState => ({ ...createInitialState(), checklistItems: [{ ...base, ...fields }] });
+  const sentOver = { text: base.text };
+
+  // Still the base text: the edit never landed, and a retry overwrites nothing newer.
+  expect(isMutationPresentInBoardState(withItem({}), edit)).toBe(false);
+  expect(isWrittenSinceSent(withItem({}), edit, sentOver)).toBe(false);
+
+  // A peer's text: not offered as a plain retry, which would replace it.
+  expect(isMutationPresentInBoardState(withItem({ text: "Peer" }), edit)).toBe(false);
+  expect(isWrittenSinceSent(withItem({ text: "Peer" }), edit, sentOver)).toBe(true);
+
+  // The sent text with another `done`, no base text, a deleted item, or a done-only edit: the plain verdict stands.
+  expect(isWrittenSinceSent(withItem({ text: "Mine", done: !base.done }), { ...edit, done: base.done }, sentOver)).toBe(false);
+  expect(isWrittenSinceSent(withItem({ text: "Peer" }), edit, undefined)).toBe(false);
+  expect(isWrittenSinceSent({ ...createInitialState(), checklistItems: [] }, edit, sentOver)).toBe(false);
+  expect(isWrittenSinceSent(withItem({ text: "Peer" }), { type: "checklist.update", mutationId: "mut-done", id: base.id, done: true }, sentOver)).toBe(false);
+});
+
 test("a card keeps its server stamp only until a frame touches it, so a second save is not misread as overwritten", () => {
   const session = createBoardReconciler("board-1", null);
   session.applySnapshot(createInitialState());

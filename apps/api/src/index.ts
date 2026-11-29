@@ -35,6 +35,7 @@ import {
   boardOpenSql,
   toBoardRow,
   underAccessChangeLimit,
+  underAccountLimit,
   type AppEnv,
   type BoardRow,
   type RawBoardRecord,
@@ -477,6 +478,13 @@ function isCrossOriginBrowserRequest(c: Context<AppEnv>): boolean {
 }
 const CROSS_ORIGIN_REFUSED = { error: "cross-origin request refused" } as const;
 
+/** A board deletion or membership change that aborted, answered the same whether it ran now or replays from the journal. */
+function boardChangeRefused(c: Context<AppEnv>, reason: unknown) {
+  return reason === ACCESS_CHANGE_ABORT.boardNotFound
+    ? c.json({ error: "board not found" } as const, 404)
+    : c.json({ error: "forbidden" } as const, 403);
+}
+
 // Every other body is JSON and small: 1 MiB is far past any of them, and a larger one is refused before it is buffered.
 const bodyLimited = bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "payload too large" } as const, 413) });
 /** The routes that read their body against their own bound: the attachment and avatar uploads, MCP and GitHub's webhook. */
@@ -511,8 +519,12 @@ const app = new Hono<AppEnv>()
   .patch("/me", requireAuth, zValidator("json", ProfileSchema), async (c) => {
     const { name, githubLogin, timezone } = c.req.valid("json");
     const user = c.get("user");
+    // The schema only admits null, so a githubLogin is the disconnect.
+    const disconnect = githubLogin !== undefined;
     // Disconnecting would leave no way to sign in (ADR 0065).
-    if (githubLogin !== undefined && !user.hasPassword) return c.json(passwordRequired("set a password before disconnecting GitHub"), 403);
+    if (disconnect && !user.hasPassword) return c.json(passwordRequired("set a password before disconnecting GitHub"), 403);
+    // A real one ends the other sessions and closes their sockets on every board the account opens: capped per account.
+    if (disconnect && !(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
     const updates: string[] = [];
     const bindings: (string | null)[] = [];
 
@@ -520,8 +532,6 @@ const app = new Hono<AppEnv>()
       updates.push("name = ?");
       bindings.push(name);
     }
-    // The schema only admits null, so this is the disconnect: drop the id with the login.
-    if (githubLogin !== undefined) updates.push("github_login = NULL", "github_user_id = NULL");
     if (timezone !== undefined) {
       updates.push("timezone = ?");
       bindings.push(timezone);
@@ -534,15 +544,20 @@ const app = new Hono<AppEnv>()
     }
     // A linked GitHub id is a sign-in credential (ADR 0065): dropping it ends the other sessions and every agent
     // credential (ADR 0090), as a password change does, in the same batch so an unlinked account never keeps them.
+    // Only a real unlink does: those two run first, while the id is still there to see, so with nothing linked the
+    // batch changes nothing and no socket is closed.
     const sessionHash = await requestSessionHash(c);
-    if (githubLogin !== undefined) {
+    const linked = "EXISTS (SELECT 1 FROM users WHERE id = ? AND github_user_id IS NOT NULL)";
+    if (disconnect) {
       statements.push(
-        c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(user.id, sessionHash),
-        c.env.DB.prepare("UPDATE agent_credentials SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?").bind(Date.now(), user.id),
+        c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id != ? AND ${linked}`).bind(user.id, sessionHash, user.id),
+        c.env.DB.prepare(`UPDATE agent_credentials SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND ${linked}`).bind(Date.now(), user.id, user.id),
+        c.env.DB.prepare("UPDATE users SET github_login = NULL, github_user_id = NULL WHERE id = ? AND github_user_id IS NOT NULL").bind(user.id),
       );
     }
-    if (statements.length > 0) await c.env.DB.batch(statements);
-    if (githubLogin !== undefined) {
+    const results = statements.length > 0 ? await c.env.DB.batch(statements) : [];
+    // The unlink is the batch's last statement.
+    if (disconnect && (results.at(-1)?.meta.changes ?? 0) > 0) {
       revokeRealtimeSessions(c.env, c.executionCtx, user.id, { exceptSessionHash: sessionHash });
     }
 
@@ -891,10 +906,7 @@ const app = new Hono<AppEnv>()
       });
       if (resumed) {
         if (resumed.state !== "completed") return c.json(resumed, 202);
-        if (resumed.outcome === "aborted") {
-          const missing = resumed.result === ACCESS_CHANGE_ABORT.boardNotFound;
-          return c.json({ error: missing ? "board not found" : "forbidden" } as const, missing ? 404 : 403);
-        }
+        if (resumed.outcome === "aborted") return boardChangeRefused(c, resumed.result);
         return c.json({ ok: true as const });
       }
       const board = await findAccessibleBoard(c.env,user,boardId);
@@ -912,10 +924,7 @@ const app = new Hono<AppEnv>()
         boards: [{ boardId: board.id, workspaceId: board.workspaceId }],
       });
       if (result.state !== "completed") return c.json(result, 202);
-      if (result.outcome === "aborted") {
-        const missing = result.result === ACCESS_CHANGE_ABORT.boardNotFound;
-        return c.json({ error: missing ? "board not found" : "forbidden" } as const, missing ? 404 : 403);
-      }
+      if (result.outcome === "aborted") return boardChangeRefused(c, result.result);
       return c.json({ ok: true as const });
     } catch (error) {
       if (error instanceof AccessChangeConflict)
@@ -930,7 +939,8 @@ const app = new Hono<AppEnv>()
       // granted it, so a retry must be answered from the journal rather than from a
       // recomputed payload: an inherited mover's exact replay stays exact.
       const resumed=await resolveAccessChangeAttempt(c.env,actor,input.operationId,"board-move",{boardId,destinationWorkspaceId:input.destinationWorkspaceId,expectedWorkspaceId:input.expectedWorkspaceId,expectedAccessVersion:input.expectedAccessVersion});
-      if(resumed)return resumed.state!=="completed"?c.json(resumed,202):(resumed.outcome==="aborted"?c.json({error:resumed.result===ACCESS_CHANGE_ABORT.forbidden?"forbidden":"stale board context"} as const,resumed.result===ACCESS_CHANGE_ABORT.forbidden?403:409):c.json(resumed));
+      const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json({error:"stale board context"} as const,409);
+      if(resumed)return resumed.state!=="completed"?c.json(resumed,202):(resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed));
       const board=await findAccessibleBoard(c.env,actor,boardId);
       if(!board||!board.capabilities.canManageBoard)return c.json({error:"forbidden"} as const,403);
       // Placing a board where it already is would only collide with its own scope lock (a retryable 409).
@@ -940,7 +950,7 @@ const app = new Hono<AppEnv>()
       const explicit=await c.env.DB.prepare(`SELECT role FROM board_members WHERE board_id=? AND user_id=?`).bind(board.id,actor.id).first<{role:"member"|"manager"}>();
       const result=await runAccessChange(c.env,actor,{operationId:input.operationId,kind:"board-move",payload:{boardId:board.id,destinationWorkspaceId:input.destinationWorkspaceId,expectedWorkspaceId:input.expectedWorkspaceId,expectedAccessVersion:input.expectedAccessVersion,ownerId:board.ownerId,grantManager:!isAdminEmail(c.env,actor.email)&&board.ownerId!==actor.id&&explicit?.role!=="manager"},workspaceIds:[board.workspaceId,input.destinationWorkspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
       if(result.state!=="completed")return c.json(result,202);
-      if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.forbidden?"forbidden":"stale board context"} as const,result.result===ACCESS_CHANGE_ABORT.forbidden?403:409);
+      if(result.outcome==="aborted")return refused(result.result);
       return c.json(result);
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
@@ -976,7 +986,7 @@ const app = new Hono<AppEnv>()
       const attemptId=operationId??crypto.randomUUID();
       try{
         const resumed=await resolveAccessChangeAttempt(c.env,actor,attemptId,"board-member-add",{boardId:board.id,userId});
-        if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?c.json({error:resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403):c.json({ok:true} as const);}
+        if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?boardChangeRefused(c,resumed.result):c.json({ok:true} as const);}
         // A row someone grants themselves would outlive the workspace access that let them open the board (the reservation and the commit assert it again).
         if(userId===actor.id)return c.json({error:"cannot add self to board"} as const,403);
         const invitee=await c.env.DB.prepare("SELECT id FROM users WHERE id=?").bind(userId).first<{id:string}>();
@@ -986,7 +996,7 @@ const app = new Hono<AppEnv>()
         if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
         const result=await runAccessChange(c.env,actor,{operationId:attemptId,kind:"board-member-add",payload:{boardId:board.id,userId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
         if(result.state!=="completed")return c.json(result,202);
-        if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403);
+        if(result.outcome==="aborted")return boardChangeRefused(c,result.result);
         return c.json({ok:true} as const);
       }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
     },
@@ -999,7 +1009,7 @@ const app = new Hono<AppEnv>()
     const operationId=typeof body.operationId==="string"&&z.string().uuid().safeParse(body.operationId).success?body.operationId:crypto.randomUUID();
     try{
       const resumed=await resolveAccessChangeAttempt(c.env,actor,operationId,"board-member-remove",{boardId:board.id,userId:targetUserId});
-      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?c.json({error:resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403):c.json({ok:true} as const);}
+      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?boardChangeRefused(c,resumed.result):c.json({ok:true} as const);}
       // The owner's row goes only once they are out of the board's workspace (ADR 0087); the reservation and the commit assert it again.
       if(targetUserId===board.ownerId&&await c.env.DB.prepare("SELECT 1 AS present FROM workspace_members WHERE workspace_id=? AND user_id=?").bind(board.workspaceId,targetUserId).first())return c.json({error:"board owner cannot be removed"} as const,403);
       if(targetUserId===actor.id)return c.json({error:"cannot remove self from board"} as const,403);
@@ -1009,7 +1019,7 @@ const app = new Hono<AppEnv>()
       if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId,kind:"board-member-remove",payload:{boardId:board.id,userId:targetUserId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
       if(result.state!=="completed")return c.json(result,202);
-      if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403);
+      if(result.outcome==="aborted")return boardChangeRefused(c,result.result);
       return c.json({ok:true} as const);
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })

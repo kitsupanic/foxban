@@ -12,8 +12,6 @@ export interface SubtaskHierarchy {
   parentByChild: ReadonlyMap<string, string>;
   /** Parent card id → its direct children, in `byPosition` order. */
   childrenByParent: ReadonlyMap<string, readonly string[]>;
-  /** Any card id → the highest active ancestor of its chain (itself for roots). */
-  rootByCard: ReadonlyMap<string, string>;
 }
 
 /**
@@ -101,34 +99,7 @@ export function buildSubtaskHierarchy(
     childrenByParent.set(parent, children);
   }
 
-  // Memoized upward walks: each card is resolved once, so a deep family costs
-  // the same as a flat one and no row re-scans its ancestors.
-  const rootByCard = new Map<string, string>();
-  const rootOf = (cardId: string): string => {
-    const chain: string[] = [];
-    let node = cardId;
-    let root = cardId;
-    for (;;) {
-      const known = rootByCard.get(node);
-      if (known !== undefined) {
-        root = known;
-        break;
-      }
-      chain.push(node);
-      const parent = parentByChild.get(node);
-      if (parent === undefined) {
-        root = node;
-        break;
-      }
-      node = parent;
-    }
-    for (const member of chain) rootByCard.set(member, root);
-    return root;
-  };
-
-  for (const card of cards) rootOf(card.id);
-
-  return { parentByChild, childrenByParent, rootByCard };
+  return { parentByChild, childrenByParent };
 }
 
 /** Root plus every active descendant in deterministic hierarchy order. */

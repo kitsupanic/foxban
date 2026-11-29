@@ -1279,9 +1279,6 @@ export function BoardView({
     : accessState === "transitioning" ? "Updating access…" : connected ? "Live" : handshakeFailed ? "Could not connect." : "reconnecting…";
   const accessFenced = accessChangePending && state !== undefined;
   const accessChanging = accessFenced || (accessState === "transitioning" && state !== undefined);
-  if (accessState === "denied") {
-    return <div className="route-state"><p>You no longer have access to this board.</p><Link to="/" className={buttonVariants({ variant: "link" })}>Back to Home</Link></div>;
-  }
   // The session ended (ADR 0082) and the redirect to /login may have been cancelled by an unsent draft's leave prompt: say so rather than reconnect.
   if (signedOut && !state) {
     return <div className="route-state"><p>You were signed out.</p><a href="/login" className={buttonVariants({ variant: "link" })}>Sign in</a></div>;

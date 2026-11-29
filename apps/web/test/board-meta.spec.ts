@@ -1,0 +1,52 @@
+import { expect, test } from "@playwright/test";
+import { isAccessChangePending } from "../src/lib/access-attempt";
+import { loadBoardMetaByKey, rekeyTaskKey, type Board } from "../src/lib/boards";
+
+// Service-free: the board route's metadata read, with a scripted fetch.
+const board = { id: "board-1", key: "ABD", name: "Board" } as Board;
+const json = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
+
+function scripted(responses: Record<string, Response>) {
+  const paths: string[] = [];
+  const fetchBoard = async (path: string) => {
+    paths.push(path);
+    const response = responses[path];
+    if (!response) throw new Error(`unexpected ${path}`);
+    return response;
+  };
+  return { paths, fetchBoard };
+}
+
+test("a readable key returns its board without a second read", async () => {
+  const { paths, fetchBoard } = scripted({ "/boards/by-key/ABD": json(200, board) });
+  expect(await loadBoardMetaByKey("ABD", "board-1", fetchBoard)).toEqual(board);
+  expect(paths).toEqual(["/boards/by-key/ABD"]);
+});
+
+test("a renamed key resolves through the board this route last showed", async () => {
+  for (const status of [403, 404]) {
+    const { paths, fetchBoard } = scripted({ "/boards/by-key/ABC": json(status), "/boards/board-1": json(200, board) });
+    expect(await loadBoardMetaByKey("ABC", "board-1", fetchBoard)).toEqual(board);
+    expect(paths).toEqual(["/boards/by-key/ABC", "/boards/board-1"]);
+  }
+});
+
+test("a key that never loaded, or a board that is gone by id too, is a denial", async () => {
+  expect(await loadBoardMetaByKey("ABC", null, scripted({ "/boards/by-key/ABC": json(403) }).fetchBoard)).toBeNull();
+  expect(await loadBoardMetaByKey("ABC", "board-1", scripted({ "/boards/by-key/ABC": json(403), "/boards/board-1": json(403) }).fetchBoard)).toBeNull();
+  expect(await loadBoardMetaByKey("ABC", "board-1", scripted({ "/boards/by-key/ABC": json(404), "/boards/board-1": json(404) }).fetchBoard)).toBeNull();
+});
+
+test("a pending access change on either read stays a wait, not a denial", async () => {
+  const byKey = loadBoardMetaByKey("ABC", "board-1", scripted({ "/boards/by-key/ABC": json(503) }).fetchBoard);
+  expect(isAccessChangePending(await byKey.catch((error: unknown) => error))).toBe(true);
+  const byId = loadBoardMetaByKey("ABC", "board-1", scripted({ "/boards/by-key/ABC": json(403), "/boards/board-1": json(503) }).fetchBoard);
+  expect(isAccessChangePending(await byId.catch((error: unknown) => error))).toBe(true);
+});
+
+test("an open card's task key moves with a renamed board key", () => {
+  expect(rekeyTaskKey("OLD-12", "OLD", "NEW")).toBe("NEW-12");
+  expect(rekeyTaskKey("OLDER-3", "OLD", "NEW")).toBe("OLDER-3");
+  expect(rekeyTaskKey("OTHER-12", "OLD", "NEW")).toBe("OTHER-12");
+  expect(rekeyTaskKey("OLD-12", "OLD", "OLD2")).toBe("OLD2-12");
+});

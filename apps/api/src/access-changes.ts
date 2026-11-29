@@ -220,6 +220,33 @@ function operatorEmailClauses(env: Env, column: string): { sql: string; binds: u
 }
 
 /**
+ * The one visibility rule for notifications, as a JSON object per user `u`: which of the candidate workspaces and
+ * boards (each an `IN` operand with its binds) that user may know. A workspace is known to its members, to whoever
+ * opens one of its boards, and to an operator while it holds a board, as the workspace list counts an operator's
+ * entries; a board to whoever opens it and to an operator. The reservation's capture and the notification's re-read
+ * both build it here, so the two cannot drift apart.
+ */
+function recipientVisibilitySql(
+  env: Env,
+  workspaces: { sql: string; binds: unknown[] },
+  boards: { sql: string; binds: unknown[] },
+): { sql: string; binds: unknown[] } {
+  const operators = operatorEmailClauses(env, "u.email");
+  return {
+    sql: `json_object('id',u.id,
+      'workspaces',json(COALESCE((SELECT json_group_array(w.id) FROM workspaces w
+               WHERE w.id IN (${workspaces.sql})
+                 AND (EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=w.id AND wm.user_id=u.id)
+                      OR EXISTS(SELECT 1 FROM boards b WHERE b.workspace_id=w.id AND ${RECIPIENT_BOARD_ACCESS})
+                      OR (${operators.sql} AND EXISTS(SELECT 1 FROM boards wb WHERE wb.workspace_id=w.id)))),'[]')),
+      'boards',json(COALESCE((SELECT json_group_array(b.id) FROM boards b
+               WHERE b.id IN (${boards.sql})
+                 AND (${RECIPIENT_BOARD_ACCESS} OR ${operators.sql})),'[]')))`,
+    binds: [...workspaces.binds, ...operators.binds, ...boards.binds, ...operators.binds],
+  };
+}
+
+/**
  * The one management predicate for board-scoped attempts: operator, owner, board
  * member, workspace access, or an admin of the board's workspace (whatever its
  * access mode, since an admin opens a Private board too).
@@ -696,12 +723,14 @@ function commitStatements(
           destination,
           payload.ownerId as string,
         ),
+        // Not for an admin of the destination, who manages the board there through that role: a seat would outlive it.
         ...(payload.grantManager
           ? [
               env.DB.prepare(
-                `INSERT INTO board_members(board_id,user_id,role) VALUES(?,?,'manager')
+                `INSERT INTO board_members(board_id,user_id,role)
+                 SELECT ?,?,'manager' WHERE NOT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')
                  ON CONFLICT(board_id,user_id) DO UPDATE SET role='manager'`,
-              ).bind(boardId, op.actorId),
+              ).bind(boardId, op.actorId, destination, op.actorId),
             ]
           : []),
         env.DB.prepare(
@@ -792,6 +821,13 @@ function commitStatements(
                   WHERE workspace_id=? AND role='admin' AND revoked_at IS NULL
                     AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')`,
               ).bind(now, workspaceId, workspaceId, userId),
+              // And the board manager seats they hold on this workspace's boards: a board move grants one to the
+              // source workspace's admin who moved it, and it would keep a Private board open and managed after the role is gone.
+              env.DB.prepare(
+                `DELETE FROM board_members WHERE user_id=? AND role='manager'
+                    AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
+                    AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')`,
+              ).bind(userId, workspaceId, workspaceId, userId),
             ]
           : []),
         // The database refuses to leave the workspace without an admin even if the
@@ -823,9 +859,11 @@ function commitStatements(
           userId,
         ),
         // The creator's own row, written when they made the board, is no guest grant: it goes with the
-        // membership, or they would keep every board they created (ADR 0087). Other grants stay.
+        // membership, or they would keep every board they created (ADR 0087). So does a board manager seat, which a
+        // board move grants the mover: it would keep the board open to them as a guest. Other grants stay.
         env.DB.prepare(
-          `DELETE FROM board_members WHERE user_id=? AND board_id IN (SELECT id FROM boards WHERE workspace_id=? AND owner_id=?)`,
+          `DELETE FROM board_members WHERE user_id=? AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
+              AND (role='manager' OR board_id IN (SELECT id FROM boards WHERE owner_id=?))`,
         ).bind(userId, workspaceId, userId),
         // A removal (not a self-leave) retires the workspace's invite links (ADR 0079): they are
         // multi-use, so the removed member could rejoin with the one they already used.
@@ -1127,42 +1165,25 @@ async function currentRecipientVisibility(
 ): Promise<Map<string, CapturedRecipient>> {
   const visible = new Map<string, CapturedRecipient>();
   if (userIds.length === 0) return visible;
-  const operators = operatorEmailClauses(env, "u.email");
-  const operatorWorkspaceArm = `(${operators.sql} AND EXISTS(SELECT 1 FROM boards wb WHERE wb.workspace_id=w.id))`;
-  const workspaceList = contexts.workspaceIds.length > 0 ? placeholders(contexts.workspaceIds.length) : "NULL";
-  const boardList = contexts.boardIds.length > 0 ? placeholders(contexts.boardIds.length) : "NULL";
+  const visibility = recipientVisibilitySql(
+    env,
+    {
+      sql: contexts.workspaceIds.length > 0 ? placeholders(contexts.workspaceIds.length) : "NULL",
+      binds: contexts.workspaceIds,
+    },
+    { sql: contexts.boardIds.length > 0 ? placeholders(contexts.boardIds.length) : "NULL", binds: contexts.boardIds },
+  );
   // D1 caps bound parameters per statement, and a board that has been shared for a
   // while can name far more recipients than that. The recipients are therefore read
-  // in bounded chunks — never truncated — and merged into one view. The operator
-  // clause is bound once per context subquery, so it is budgeted twice.
-  const chunkSize = Math.max(
-    1,
-    RECIPIENT_PARAMETER_BUDGET -
-      contexts.workspaceIds.length -
-      contexts.boardIds.length -
-      operators.binds.length * 2,
-  );
+  // in bounded chunks — never truncated — and merged into one view.
+  const chunkSize = Math.max(1, RECIPIENT_PARAMETER_BUDGET - visibility.binds.length);
   for (let index = 0; index < userIds.length; index += chunkSize) {
     const chunk = userIds.slice(index, index + chunkSize);
     const row = await env.DB.prepare(
-      `SELECT COALESCE(json_group_array(json_object('id',u.id,
-                'workspaces',json(COALESCE((SELECT json_group_array(w.id) FROM workspaces w
-                         WHERE w.id IN (${workspaceList})
-                           AND (EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=w.id AND wm.user_id=u.id)
-                                OR EXISTS(SELECT 1 FROM boards b WHERE b.workspace_id=w.id AND ${RECIPIENT_BOARD_ACCESS})
-                                OR ${operatorWorkspaceArm})),'[]')),
-                'boards',json(COALESCE((SELECT json_group_array(b.id) FROM boards b
-                         WHERE b.id IN (${boardList})
-                           AND (${RECIPIENT_BOARD_ACCESS} OR ${operators.sql})),'[]')))),'[]') AS recipients
+      `SELECT COALESCE(json_group_array(${visibility.sql}),'[]') AS recipients
          FROM users u WHERE u.id IN (${placeholders(chunk.length)})`,
     )
-      .bind(
-        ...contexts.workspaceIds,
-        ...operators.binds,
-        ...contexts.boardIds,
-        ...operators.binds,
-        ...chunk,
-      )
+      .bind(...visibility.binds, ...chunk)
       .first<{ recipients: string }>();
     for (const recipient of parseCapturedRecipients(row?.recipients ?? "[]")) {
       visible.set(recipient.id, recipient);
@@ -1367,26 +1388,19 @@ function journalOperationWithCapture(
     clauseBinds.push(...explicitUserIds);
   }
   const operators = operatorEmailClauses(env, "u.email");
-  const operatorWorkspaceArm = `(${operators.sql} AND EXISTS(SELECT 1 FROM boards wb WHERE wb.workspace_id=w.id))`;
   if (operators.sql !== "0") {
     clauses.push(operators.sql);
     clauseBinds.push(...operators.binds);
   }
+  const visibility = recipientVisibilitySql(
+    env,
+    { sql: "SELECT workspace_id FROM access_change_scopes WHERE operation_id=?", binds: [operationId] },
+    { sql: "SELECT board_id FROM access_change_boards WHERE operation_id=?", binds: [operationId] },
+  );
   const sql = `INSERT INTO access_change_operations
       (id,actor_id,kind,payload_json,payload_hash,notify_user_ids_json,phase,created_at,updated_at)
     SELECT ?,?,?,?,?,
-      COALESCE((SELECT json_group_array(json_object('id',r.id,
-                 'workspaces',json(r.workspaces),'boards',json(r.boards)))
-                  FROM (SELECT u.id AS id,
-                          COALESCE((SELECT json_group_array(w.id) FROM workspaces w
-                                     WHERE w.id IN (SELECT workspace_id FROM access_change_scopes WHERE operation_id=?)
-                                       AND (EXISTS(SELECT 1 FROM workspace_members wmv WHERE wmv.workspace_id=w.id AND wmv.user_id=u.id)
-                                            OR EXISTS(SELECT 1 FROM boards b WHERE b.workspace_id=w.id AND ${RECIPIENT_BOARD_ACCESS})
-                                            OR ${operatorWorkspaceArm})),'[]') AS workspaces,
-                          COALESCE((SELECT json_group_array(b.id) FROM boards b
-                                     WHERE b.id IN (SELECT board_id FROM access_change_boards WHERE operation_id=?)
-                                       AND (${RECIPIENT_BOARD_ACCESS} OR ${operators.sql})),'[]') AS boards
-                         FROM users u WHERE ${clauses.join(" OR ")}) r),'[]'),
+      COALESCE((SELECT json_group_array(${visibility.sql}) FROM users u WHERE ${clauses.join(" OR ")}),'[]'),
       'preparing',?,?`;
   return env.DB.prepare(sql).bind(
     operationId,
@@ -1394,10 +1408,7 @@ function journalOperationWithCapture(
     kind,
     payloadJson,
     payloadHash,
-    operationId,
-    ...operators.binds,
-    operationId,
-    ...operators.binds,
+    ...visibility.binds,
     ...clauseBinds,
     now,
     now,
@@ -1515,7 +1526,9 @@ async function reserveOperation(
   payloadHash: string,
 ): Promise<void> {
   const now = Date.now();
-  const explicitUserIds = [payload.userId].filter(
+  // The payload's target, and the actor: no scope or payload names whoever accepts an invite, and their other tabs
+  // must hear about the workspace they joined. Every other kind's actor already reaches what it acts on, so is captured anyway.
+  const explicitUserIds = [...new Set([payload.userId, actor.id])].filter(
     (id): id is string => typeof id === "string" && id.length > 0,
   );
   const boards = input.boards ?? [];

@@ -12,7 +12,7 @@ import {
 import { api } from "./api";
 import { requestAppUpdateCheck } from "./app-update";
 import { leaveRevokedSession } from "./auth";
-import { boardQueryKey, clearBoardAccessCaches } from "./board-cache";
+import { boardQueryKey } from "./board-cache";
 import { invalidateCardActivity, recordActivities } from "./activity";
 import { invalidateDevelopmentQueries } from "./card-development";
 import {
@@ -63,7 +63,7 @@ export type BoardEventObserver = {
   sent?(msg: ClientMessage, before: BoardState, after: BoardState): void;
   /** An own pending mutation left the pending set: acked, rejected, timed out or rolled back. A transport close is not one. */
   resolved?(mutationId: string): void;
-  /** The socket stopped reconnecting (access denied, the reconnect budget ran out, or the session ended); nothing settles until a manual retry. */
+  /** The socket stopped reconnecting (the reconnect budget ran out, or the session ended); nothing settles until a manual retry. */
   halted?(): void;
 };
 
@@ -101,7 +101,7 @@ export function useBoardSocket(
   } = {},
 ): {
   connected: boolean;
-  accessState: "ready" | "transitioning" | "denied";
+  accessState: "ready" | "transitioning";
   handshakeFailed: boolean;
   /** The server ended this session (close `SESSION_REVOKED_CLOSE`, ADR 0082): terminal, nothing reconnects. */
   signedOut: boolean;
@@ -125,7 +125,7 @@ export function useBoardSocket(
   const [connected, setConnected] = useState(false);
   const [handshakeFailed, setHandshakeFailed] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
-  const [accessState, setAccessState] = useState<"ready" | "transitioning" | "denied">("transitioning");
+  const [accessState, setAccessState] = useState<"ready" | "transitioning">("transitioning");
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
@@ -135,8 +135,8 @@ export function useBoardSocket(
   const snapshotSeenRef = useRef(false);
   const pendingTimersRef = useRef(new Map<string, number>());
   const mutationSubscribersRef = useRef(new Map<string, Set<MutationSettledCallback>>());
-  // `sentOver`: a `card.update`'s card as last confirmed when it was sent, so a snapshot can tell lost from written over.
-  const pendingSentMutationsRef = useRef(new Map<string, { msg: ClientMessage; sentOver?: Card }>());
+  // `sentOver`: a `card.update`'s card as last confirmed when it was sent (or a `checklist.update`'s base text), so a snapshot can tell lost from written over.
+  const pendingSentMutationsRef = useRef(new Map<string, { msg: ClientMessage; sentOver?: { updatedAt?: Card["updatedAt"]; text?: string } }>());
   // Bumped by every comment frame for a card and by every snapshot: a comment read that saw either land mid-flight is retried.
   const commentReadsRef = useRef({ snapshots: 0, byCard: new Map<string, number>() });
 
@@ -205,13 +205,6 @@ export function useBoardSocket(
     [],
   );
 
-  useEffect(() => {
-    return () => {
-      for (const timer of pendingTimersRef.current.values()) clearTimeout(timer);
-      pendingTimersRef.current.clear();
-    };
-  }, [boardId]);
-
   const rollback = useCallback(
     (mutationId: string, reason: "timeout" | "rejected" = "timeout", error?: string) => {
       eventsRef.current?.resolved?.(mutationId);
@@ -246,7 +239,7 @@ export function useBoardSocket(
     let unmounted = false;
     let attempt = 0;
     let consecutiveFailures = 0;
-    // True once the failure budget ran out (not on a denial): only a manual or network-return retry restarts.
+    // True once the failure budget ran out: only a manual or network-return retry restarts.
     let stopped = false;
     // Set by the server's 4010 and cleared by a snapshot or a fresh metadata read.
     let inTransition = false;
@@ -344,8 +337,6 @@ export function useBoardSocket(
             attempt = 0;
             consecutiveFailures = 0;
           }, STABLE_CONNECTION_MS);
-          for (const timer of pendingTimersRef.current.values()) clearTimeout(timer);
-          pendingTimersRef.current.clear();
         }
         eventsRef.current?.snapshot?.(msg, firstOnSocket);
         const reconciler = reconcilerRef.current;
@@ -364,7 +355,13 @@ export function useBoardSocket(
             notifyMutation(mutationId, "accepted");
           } else if (isWrittenSinceSent(base, sentMsg, sentOver)) {
             // Maybe accepted and then overwritten: not offered as a plain "retry", which would replace the newer text.
-            notifyMutation(mutationId, "rejected", "The card changed after this save was sent, so it could not be verified. Retrying replaces the card's current text.");
+            notifyMutation(
+              mutationId,
+              "rejected",
+              sentMsg.type === "checklist.update"
+                ? "The checklist item changed after this edit was sent, so it could not be verified. Retrying replaces the item's current text."
+                : "The card changed after this save was sent, so it could not be verified. Retrying replaces the card's current text.",
+            );
           } else {
             notifyMutation(mutationId, "verified-retry");
           }
@@ -453,13 +450,6 @@ export function useBoardSocket(
         });
         attempt = plan.attempt;
         consecutiveFailures = plan.failures;
-        if (plan.mode === "denied") {
-          setAccessState("denied");
-          setHandshakeFailed(true);
-          eventsRef.current?.halted?.();
-          clearBoardAccessCaches(queryClient, { boardId });
-          return;
-        }
         if (plan.mode === "transition") {
           if (!inTransition) {
             inTransition = true;
@@ -544,7 +534,8 @@ export function useBoardSocket(
       eventsRef.current?.sent?.(msg, current, outcome.cacheState);
       // Only a server stamp can be compared with the next snapshot's; a card a frame touched since has none.
       const baseCard = msg.type === "card.update" ? baseState.cards.find((card) => card.id === msg.id) : undefined;
-      const sentOver = baseCard && reconcilerRef.current.isUnchangedSinceSnapshot(baseCard) ? baseCard : undefined;
+      const baseItem = msg.type === "checklist.update" ? baseState.checklistItems.find((item) => item.id === msg.id) : undefined;
+      const sentOver = baseCard && reconcilerRef.current.isUnchangedSinceSnapshot(baseCard) ? baseCard : baseItem && { text: baseItem.text };
       pendingSentMutationsRef.current.set(msg.mutationId, { msg, sentOver });
       queryClient.setQueryData<BoardState>(boardQueryKey(boardId), outcome.cacheState);
       const timer = window.setTimeout(() => rollback(msg.mutationId), PENDING_TIMEOUT_MS);

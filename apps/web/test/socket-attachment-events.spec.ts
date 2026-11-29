@@ -158,14 +158,6 @@ test("a rejected delete is resolved by the rollback and clears the gate without 
   await unmount();
 });
 
-test("a denied close halts the attachments module", async () => {
-  const { BOARD_ACCESS_DENIED_CLOSE } = await import("../src/lib/access-attempt");
-  const { calls, ws, unmount } = await mount();
-  await act(async () => ws.onclose?.({ code: BOARD_ACCESS_DENIED_CLOSE }));
-  expect(calls).toEqual(["halted"]);
-  await unmount();
-});
-
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
 test("an instant mutation a reconnect leaves uncertain is forgotten once its snapshot verifies it absent", async () => {
@@ -183,6 +175,22 @@ test("an instant mutation a reconnect leaves uncertain is forgotten once its sna
   calls.length = 0;
   await act(async () => reconnected.receive({ type: "attachment.delete", mutationId, id: attachmentId } as ServerMessage));
   expect(calls).toContain("message attachment.delete own=false");
+  await unmount();
+});
+
+test("a spent reconnect budget halts the attachments module", async () => {
+  const { calls, ws, unmount } = await mount();
+  let current = ws;
+  // Three transport failures: retries after 500 ms and 1 s, then the loop stops.
+  for (const delay of [600, 1100]) {
+    await act(async () => current.onclose?.({ code: 1006 }));
+    await wait(delay);
+    expect(FakeSocket.last).not.toBe(current);
+    current = FakeSocket.last!;
+  }
+  expect(calls).not.toContain("halted");
+  await act(async () => current.onclose?.({ code: 1006 }));
+  expect(calls).toContain("halted");
   await unmount();
 });
 

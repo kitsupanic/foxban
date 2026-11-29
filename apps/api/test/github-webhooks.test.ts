@@ -24,6 +24,23 @@ async function adminView(admin: string, { listingDown = true } = {}) {
 async function connectedRepos(admin: string, options?: { listingDown?: boolean }): Promise<string[]> {
   return (await adminView(admin, options)).app.repos.map((repo) => repo.fullName).sort();
 }
+/**
+ * Makes the fake GitHub check a scoped token's repos as GitHub does: it is refused (422) unless the installation,
+ * per `github.installations`, can reach every repo it names.
+ */
+function honorTokenScopes(): void {
+  const kitFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const mint = init?.method === "POST" ? /\/app\/installations\/(\d+)\/access_tokens$/.exec(url) : null;
+    const ids = mint && typeof init?.body === "string" ? (JSON.parse(init.body) as { repository_ids?: number[] }).repository_ids : undefined;
+    if (mint && ids) {
+      const reachable = github.installations.find((i) => i.id === Number(mint[1]))?.repos.map((r) => r.id) ?? [];
+      if (!ids.every((id) => reachable.includes(id))) return Response.json({ message: "Unprocessable Entity" }, { status: 422 });
+    }
+    return kitFetch(input, init);
+  }) as typeof fetch;
+}
 
 
 describe("the webhook endpoint's signature check", () => {
@@ -202,15 +219,19 @@ describe("installing the App", () => {
     expect(added.status).toBe(200);
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`, `${OWNER}/other`, `${OWNER}/web`]);
 
-    // Removing is keyed by the installation too: installation 7 cannot drop installation 9's repo.
+    // GitHub's truth after the removal: installation 7 no longer reaches api. Removing needs no proof of ownership.
+    github.installations = [
+      { id: 7, account: OWNER, repos: [{ id: 102, full_name: `${OWNER}/web` }] },
+      { id: 9, account: OWNER, repos: [{ id: 301, full_name: `${OWNER}/other` }] },
+    ];
+    honorTokenScopes();
     github.owner = null;
-    await deliver("installation_repositories", {
-      action: "removed",
-      installation: installation(7),
-      repository_selection: "selected",
-      repositories_added: [],
-      repositories_removed: [repo(101, `${OWNER}/api`), repo(301, `${OWNER}/other`)],
-    });
+    const removed = (repos: ReturnType<typeof repo>[]) =>
+      deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: repos });
+    // Removing is keyed by the installation too: installation 7 cannot drop installation 9's repo.
+    await removed([repo(301, `${OWNER}/other`)]);
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`, `${OWNER}/other`, `${OWNER}/web`]);
+    await removed([repo(101, `${OWNER}/api`)]);
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/other`, `${OWNER}/web`]);
   });
 
@@ -220,12 +241,7 @@ describe("installing the App", () => {
     await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
     // GitHub's truth: web was added, then removed again. The installation can no longer reach it.
     github.installations = [{ id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }] }];
-    const kitFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      const scoped = init?.method === "POST" && url.includes("/access_tokens") && typeof init.body === "string" && init.body.includes("repository_ids");
-      return scoped ? Response.json({ message: "Unprocessable Entity" }, { status: 422 }) : kitFetch(input, init);
-    }) as typeof fetch;
+    honorTokenScopes();
 
     const added = await deliver("installation_repositories", {
       action: "added",
@@ -236,6 +252,71 @@ describe("installing the App", () => {
     });
     expect(added.status).toBe(200);
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`]);
+  });
+
+  // The mirror case: the admin deselected web and reselected it, and the "removed" arrived after the "added".
+  it("removed after added: repo stays connected when still reachable", async () => {
+    const admin = await adminSession();
+    const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
+    await deliver("installation", { action: "created", installation: installation(7), repositories: repos });
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }, { id: 102, full_name: `${OWNER}/web` }] }];
+    honorTokenScopes();
+    await deliver("installation_repositories", { action: "added", installation: installation(7), repository_selection: "selected", repositories_added: [repos[1]!], repositories_removed: [] });
+
+    const late = await deliver("installation_repositories", {
+      action: "removed",
+      installation: installation(7),
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [repos[1]!],
+    });
+    expect(late.status).toBe(200);
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`, `${OWNER}/web`]);
+  });
+
+  // GitHub refuses a scoped token when any one repo is gone, so all are dropped and the re-read reconnects the reachable ones.
+  it("on a late 'removed' naming several repos, drops only the ones GitHub no longer lets the installation reach", async () => {
+    const admin = await adminSession();
+    const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
+    await deliver("installation", { action: "created", installation: installation(7), repositories: repos });
+    // web was reselected since; api is really gone.
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 102, full_name: `${OWNER}/web` }] }];
+    honorTokenScopes();
+
+    const late = await deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: repos });
+    expect(late.status).toBe(200);
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/web`]);
+  });
+
+  // GitHub does not redeliver a failed delivery, so a removal it cannot check is applied rather than lost.
+  it("applies a 'removed' as delivered when GitHub cannot answer the reachability check", async () => {
+    const admin = await adminSession();
+    const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
+    await deliver("installation", { action: "created", installation: installation(7), repositories: repos });
+    const kitFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const mint = init?.method === "POST" && url.endsWith("/app/installations/7/access_tokens");
+      return mint ? Response.json({ message: "Server Error" }, { status: 500 }) : kitFetch(input, init);
+    }) as typeof fetch;
+
+    const late = await deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: [repos[1]!] });
+    expect(late.status).toBe(200);
+    expect(await connectedRepos(admin, { listingDown: true })).toEqual([`${OWNER}/api`]);
+  });
+
+  it("asks GitHub nothing for a 'removed' naming no repo this installation connected", async () => {
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+    const kitFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls++;
+      return kitFetch(input, init);
+    }) as typeof fetch;
+
+    const stranger = await deliver("installation_repositories", { action: "removed", installation: installation(8), repository_selection: "selected", repositories_added: [], repositories_removed: [repo(101, `${OWNER}/api`)] });
+    expect(stranger.status).toBe(200);
+    expect(calls).toBe(0);
   });
 
   // The same check for `installation` events: a late "created" for an installation since deleted must not move repos onto it.
