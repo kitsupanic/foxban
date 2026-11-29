@@ -17,13 +17,16 @@ export async function routedBoardIds(env: Env, repoId: number, prNumber: number)
   return results.map((row) => row.boardId);
 }
 
-/** Records that `boardId` links the pull request (`linked`), or that it no longer does. */
-export async function syncPullRequestRoute(env: Env, boardId: string, repoId: number, prNumber: number, linked: boolean): Promise<void> {
-  await env.DB.prepare(
+/** The statement that records that `boardId` links the pull request (`linked`), or that it no longer does; for a batch. */
+export function pullRequestRouteStatement(env: Env, boardId: string, repoId: number, prNumber: number, linked: boolean): D1PreparedStatement {
+  return env.DB.prepare(
     linked
       ? "INSERT OR IGNORE INTO github_pr_routes (repo_id, pr_number, board_id) VALUES (?1, ?2, ?3)"
       : "DELETE FROM github_pr_routes WHERE repo_id = ?1 AND pr_number = ?2 AND board_id = ?3",
-  )
-    .bind(repoId, prNumber, boardId)
-    .run();
+  ).bind(repoId, prNumber, boardId);
+}
+
+/** Records that `boardId` links the pull request (`linked`), or that it no longer does. */
+export async function syncPullRequestRoute(env: Env, boardId: string, repoId: number, prNumber: number, linked: boolean): Promise<void> {
+  await pullRequestRouteStatement(env, boardId, repoId, prNumber, linked).run();
 }

@@ -6,7 +6,8 @@ const ORIGIN = "https://foxban.test";
 describe("GitHub link migration 0016", () => {
   it("clears links made under the old OAuth App, so people link again once", async () => {
     // The database as it was before the instance GitHub App: a user with a link and no GitHub id.
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name < "0016"));
+    // Plus 0033: today's signup, which this old database is signed up through, reads `released_emails`.
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name < "0016" || m.name.startsWith("0033_")));
     const signup = await SELF.fetch(`${ORIGIN}/auth/signup`, {
       method: "POST",
       headers: { "content-type": "application/json" },

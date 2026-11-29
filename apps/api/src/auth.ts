@@ -549,9 +549,9 @@ export async function startSession(
         .bind(rowId, userId, now + SESSION_TTL_MS, userId, "passwordHash" in guard ? guard.passwordHash : guard.githubUserId)
         .run();
   if (inserted.meta.changes !== 1) return false;
-  // Expired rows are already rejected on read; sweeping them here keeps the table
-  // from growing forever without a cron trigger. Cheap, and only on login.
-  await c.env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now).run();
+  // Expired rows are already rejected on read; sweeping them here keeps the table from growing forever, and closes
+  // the sockets they still hold. Each sign-in sweeps more rows than it adds. Lazy: only a sweep that ends a row touches the context.
+  await sweepExpiredSessions(c.env, { waitUntil: (work) => c.executionCtx.waitUntil(work) }, now, SWEEP_BATCH.signIn);
   setCookie(c, SESSION_COOKIE, id, {
     httpOnly: true,
     sameSite: "Lax",
@@ -561,6 +561,34 @@ export async function startSession(
     maxAge: SESSION_TTL_MS / 1000,
   });
   return true;
+}
+
+/**
+ * The most expired rows one sweep ends: each user among them costs a revocation fan-out (up to `REVOKE_CALL_CAP` calls)
+ * in the same invocation, and a row is gone even when its fan-out runs out of subrequests. A sign-in, which adds one
+ * row, ends one; the minute cron ends the rest.
+ */
+const SWEEP_BATCH = { signIn: 1, cron: 5 } as const;
+
+/**
+ * Deletes up to `limit` expired session rows, oldest first, and closes the sockets they still hold (ADR 0082):
+ * a socket is checked once at upgrade, so an expired row alone would leave it open past the 30 days. Sign-in calls
+ * it; a cron may too. Housekeeping, so it never throws: a failure is logged and the caller carries on.
+ */
+export async function sweepExpiredSessions(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, now = Date.now(), limit: number = SWEEP_BATCH.cron): Promise<void> {
+  try {
+    const { results } = await env.DB.prepare(
+      `DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)
+       RETURNING id, user_id AS userId`,
+    )
+      .bind(now, limit)
+      .all<{ id: string; userId: string }>();
+    const byUser = new Map<string, string[]>();
+    for (const { id, userId } of results) byUser.set(userId, [...(byUser.get(userId) ?? []), id]);
+    for (const [userId, sessionHashes] of byUser) revokeRealtimeSessions(env, ctx, userId, { sessionHashes });
+  } catch (error) {
+    console.warn("[session] could not sweep expired sessions:", error instanceof Error ? error.message : error);
+  }
 }
 
 export async function endSession(c: Context<AppEnv>): Promise<void> {

@@ -26,13 +26,16 @@ const bundle = () =>
     attachments: [{ id: "a1", contentType: "image/png", size: 1, objectKey: "src/a1" }],
   }) as unknown as PreparedCardTransferBundle;
 
-type Step = "receipt" | "prepare" | "stage" | "copy" | "import" | "finalize" | "release" | "abort";
-type Answer = Reply<any> | "throw" | boolean;
+type Step =
+  | "receipt" | "prepare" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
+  | "sourceLinks" | "destinationLinks" | "writePullRequest" | "writeBranch";
+type Answer = Reply<any> | "throw" | boolean | object | null;
+const noLinks = { pullRequests: [], branches: [] };
 const r = (status: number, body: object = {}): Reply<any> => ({ status, body });
 
 function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
   const calls: Step[] = [];
-  const seen: { importInput?: Parameters<DestinationParticipant["import"]>[0] } = {};
+  const seen: { importInput?: Parameters<DestinationParticipant["import"]>[0]; writes: unknown[] } = { writes: [] };
   const answer = async (step: Step, fallback: Answer): Promise<any> => {
     calls.push(step);
     const a = step in overrides ? overrides[step]! : fallback;
@@ -43,8 +46,12 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
     prepare: () => answer("prepare", r(200, { bundle: bundle() })),
     finalize: () => answer("finalize", r(200)),
     release: () => answer("release", r(200)),
+    development: () => answer("sourceLinks", noLinks),
   };
   const destination: DestinationParticipant = {
+    development: () => answer("destinationLinks", noLinks),
+    writePullRequest: (write) => (seen.writes.push(write), answer("writePullRequest", true)),
+    writeBranch: (write) => (seen.writes.push(write), answer("writeBranch", true)),
     receipt: () => answer("receipt", r(404)),
     abort: () => answer("abort", r(200, { aborted: true, receipt: { ...receipt, taskNumber: -1 } })),
     stageAttachment: () => answer("stage", r(200)),
@@ -60,7 +67,9 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
 const moved: RunOutcome = { kind: "moved", receipt };
 const refused = (status: number, error: string, code?: string) => ({ kind: "refused", status, error, ...(code ? { code } : {}) });
 const compensationFailed = refused(500, "transfer compensation failed; retry required");
-const full: Step[] = ["receipt", "prepare", "stage", "copy", "import", "finalize"];
+/** What finishing a committed operation calls: the late-link reads, then finalize. */
+const finishing: Step[] = ["sourceLinks", "destinationLinks", "finalize"];
+const full: Step[] = ["receipt", "prepare", "stage", "copy", "import", ...finishing];
 const compensated = (failedAt: Step, ...after: Step[]): Step[] => [...full.slice(0, full.indexOf(failedAt) + 1), "abort", ...after];
 
 describe("CardTransfer.run", () => {
@@ -70,8 +79,8 @@ describe("CardTransfer.run", () => {
     // Receipt lookup
     { name: "receipt names another transfer", inject: { receipt: r(409) }, outcome: refused(409, "transfer id already used for another transfer", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },
     { name: "receipt is an abort tombstone", inject: { receipt: r(410) }, outcome: refused(410, "transfer operation was aborted", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },
-    { name: "receipt already committed: only finalizes", inject: { receipt: r(200, { receipt }) }, outcome: moved, calls: ["receipt", "finalize"] },
-    { name: "committed receipt, finalize fails", inject: { receipt: r(200, { receipt }), finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: ["receipt", "finalize"] },
+    { name: "receipt already committed: only finishes", inject: { receipt: r(200, { receipt }) }, outcome: moved, calls: ["receipt", ...finishing] },
+    { name: "committed receipt, finalize fails", inject: { receipt: r(200, { receipt }), finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: ["receipt", ...finishing] },
     { name: "receipt of another operation", inject: { receipt: r(200, { receipt: foreignReceipt }) }, outcome: refused(409, "transfer operation identity mismatch", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },
     { name: "receipt answer without a receipt: retryable", inject: { receipt: r(200) }, outcome: refused(500, "transfer needs retry"), calls: ["receipt"] },
     // Pinned as-is: any other lookup failure reads as "no receipt yet".
@@ -99,15 +108,18 @@ describe("CardTransfer.run", () => {
     { name: "import: other failure", inject: { import: r(500) }, outcome: refused(500, "could not import card", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
 
     // Compensation
-    { name: "import fails but the fence finds it committed: finalizes", inject: { import: r(500), abort: r(200, { committed: true, receipt }) }, outcome: moved, calls: compensated("import", "finalize") },
-    { name: "compensation finalize fails", inject: { import: r(500), abort: r(200, { committed: true, receipt }), finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: compensated("import", "finalize") },
+    { name: "import fails but the fence finds it committed: finishes", inject: { import: r(500), abort: r(200, { committed: true, receipt }) }, outcome: moved, calls: compensated("import", ...finishing) },
+    { name: "compensation finalize fails", inject: { import: r(500), abort: r(200, { committed: true, receipt }), finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: compensated("import", ...finishing) },
     { name: "fence unreachable: lock kept", inject: { import: r(500), abort: "throw" }, outcome: compensationFailed, calls: compensated("import") },
     { name: "fence refused: lock kept", inject: { import: r(500), abort: r(500) }, outcome: compensationFailed, calls: compensated("import") },
     { name: "fence answers another operation: lock kept", inject: { import: r(500), abort: r(200, { aborted: true, receipt: foreignReceipt }) }, outcome: compensationFailed, calls: compensated("import") },
     { name: "release fails after fence", inject: { stage: r(500), release: r(500) }, outcome: compensationFailed, calls: [...compensated("stage"), "release"] },
 
-    // Finalize
+    // Late links and finalize
     { name: "finalize fails after import", inject: { finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: full },
+    { name: "source links unreadable: lock kept for a retry", inject: { sourceLinks: "throw" }, outcome: refused(500, "transfer needs retry"), calls: full.slice(0, -1) },
+    { name: "destination links unreadable: lock kept for a retry", inject: { destinationLinks: "throw" }, outcome: refused(500, "transfer needs retry"), calls: full.slice(0, -1) },
+    { name: "source card already gone: finalizes", inject: { sourceLinks: null }, outcome: moved, calls: full },
   ];
 
   it.each(cases)("$name", async ({ inject, outcome, calls }) => {
@@ -122,6 +134,28 @@ describe("CardTransfer.run", () => {
     expect(f.seen.importInput?.assigneeId).toBe("u-member");
     expect(f.seen.importInput?.destinationColumnId).toBe("col");
     expect(f.seen.importInput?.bundle.card.description).toBe("![shot](/boards/dst/attachments/a1)");
+  });
+
+  it("links the destination card to what a webhook linked to the source card after prepare", async () => {
+    const pr = (number: number) => ({ repositoryId: 9, repository: "o/r", number, title: "t", state: "open", url: "https://github.example/o/r/pull/1", updatedAt: 5 });
+    const head = { url: "https://github.example/o/r/tree/b", sha: "a".repeat(40), message: "m", committedAt: 3 };
+    const f = fakes({
+      sourceLinks: { pullRequests: [pr(1), pr(2)], branches: [{ repositoryId: 9, repository: "o/r", name: "fox-5-fix", ...head }] },
+      destinationLinks: { pullRequests: [pr(1)], branches: [] },
+    });
+    expect(await run(ids, f.source, f.destination, "col", new Set())).toEqual(moved);
+    // Only what the bundle did not carry, keyed to the new task number; finalize waits for the writes.
+    expect(f.seen.writes).toEqual([
+      { pullRequest: pr(2), taskNumbers: [7] },
+      { repositoryId: 9, repository: "o/r", name: "fox-5-fix", head, observedAt: 1, taskNumbers: [7] },
+    ]);
+    expect(f.calls.slice(-3)).toEqual(["writePullRequest", "writeBranch", "finalize"]);
+  });
+
+  it("keeps the lock for a retry when a late link cannot be written", async () => {
+    const f = fakes({ sourceLinks: { pullRequests: [], branches: [{ repositoryId: 9, repository: "o/r", name: "b", url: "https://x.example/b", sha: "a".repeat(40), message: "m", committedAt: 3 }] }, writeBranch: "throw" });
+    expect(await run(ids, f.source, f.destination, "col", new Set())).toEqual(refused(500, "transfer needs retry"));
+    expect(f.calls).not.toContain("finalize");
   });
 
   it("drops an assignee the destination does not admit", async () => {
@@ -145,6 +179,7 @@ describe("CardTransfer.run", () => {
       const mine = (x: typeof receipt) => x.sourceBoardId === op.sourceBoardId && x.cardId === op.cardId;
       const card = { locked: false, gone: false };
       const source: SourceParticipant = {
+        ...fakes().source,
         prepare: async () => ((card.locked = true), r(200, { bundle: bundle() })),
         finalize: async () => ((card.locked = false), (card.gone = true), r(200)),
         release: async () => ((card.locked = false), r(200)),

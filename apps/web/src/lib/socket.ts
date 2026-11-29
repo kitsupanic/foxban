@@ -15,6 +15,7 @@ import { leaveRevokedSession } from "./auth";
 import { boardQueryKey } from "./board-cache";
 import { invalidateCardActivity, recordActivities } from "./activity";
 import { invalidateDevelopmentQueries } from "./card-development";
+import { mergeComments, pageCursor, readCommentPages, type CardCommentsLoaded, type CardCommentsPage, type CommentCursor } from "./comment-pages";
 import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
@@ -111,8 +112,10 @@ export function useBoardSocket(
   retireTrackedMutation: (mutationId: string) => void;
   cardCommentsQuery: (cardId: string) => {
     queryKey: readonly unknown[];
-    queryFn: (context: { signal: AbortSignal }) => Promise<true>;
+    queryFn: (context: { signal: AbortSignal }) => Promise<CardCommentsLoaded>;
   };
+  /** Loads the next older page of one card's comments into the board state; a no-op when all of them are loaded. */
+  loadOlderCardComments: (cardId: string) => Promise<void>;
 } {
   const queryClient = useQueryClient();
   const accessProbeRef = useRef({ pending: false, checkedAt: 0 });
@@ -134,11 +137,28 @@ export function useBoardSocket(
   // False from connect() until this socket's snapshot lands: before it, the base is the previous socket's.
   const snapshotSeenRef = useRef(false);
   const pendingTimersRef = useRef(new Map<string, number>());
+  // Instant-mutation timeouts in a row with no server frame between them.
+  const silentTimeoutsRef = useRef(0);
   const mutationSubscribersRef = useRef(new Map<string, Set<MutationSettledCallback>>());
   // `sentOver`: a `card.update`'s card as last confirmed when it was sent (or a `checklist.update`'s base text), so a snapshot can tell lost from written over.
   const pendingSentMutationsRef = useRef(new Map<string, { msg: ClientMessage; sentOver?: { updatedAt?: Card["updatedAt"]; text?: string } }>());
   // Bumped by every comment frame for a card and by every snapshot: a comment read that saw either land mid-flight is retried.
   const commentReadsRef = useRef({ snapshots: 0, byCard: new Map<string, number>() });
+  // Per card, how far its thread is loaded: the cursor after the last page read (null: all of it).
+  const commentCursorsRef = useRef(new Map<string, CommentCursor | null>());
+
+  const fetchCommentPage = useCallback(
+    async (cardId: string, before: string | null, signal?: AbortSignal): Promise<CardCommentsPage> => {
+      const response = await api.boards[":id"].cards[":cardId"].comments.$get(
+        { param: { id: boardId, cardId }, query: before === null ? {} : { before } },
+        { init: { signal } },
+      );
+      if (!response.ok) throw new Error("Could not load the card's comments.");
+      const page = (await response.json()) as { comments: Comment[]; nextBefore?: string | null };
+      return { comments: page.comments, nextBefore: page.nextBefore ?? null };
+    },
+    [boardId],
+  );
 
   /**
    * One card's comments (ADR 0078): the snapshot has only counts, so the open card
@@ -148,25 +168,54 @@ export function useBoardSocket(
   const cardCommentsQuery = useCallback(
     (cardId: string) => ({
       queryKey: ["card-comments", boardId, cardId] as const,
-      queryFn: async ({ signal }: { signal: AbortSignal }): Promise<true> => {
+      queryFn: async ({ signal }: { signal: AbortSignal }): Promise<CardCommentsLoaded> => {
         const reads = commentReadsRef.current;
         const generation = () => `${reads.snapshots}:${reads.byCard.get(cardId) ?? 0}`;
         for (let attempt = 0; attempt < 3; attempt++) {
           const before = generation();
-          const response = await api.boards[":id"].cards[":cardId"].comments.$get({ param: { id: boardId, cardId } }, { init: { signal } });
-          if (!response.ok) throw new Error("Could not load the card's comments.");
-          const { comments } = (await response.json()) as { comments: Comment[] };
+          // Down to where the thread was loaded, so every comment shown (and any write to it) is reread.
+          const { comments, cursor } = await readCommentPages(
+            (page) => fetchCommentPage(cardId, page, signal),
+            commentCursorsRef.current.get(cardId),
+          );
           // A frame or snapshot that landed mid-read may or may not be in it: read again.
           if (generation() !== before) continue;
           const cacheState = reconcilerRef.current.installCardComments(cardId, comments);
           if (!cacheState) throw new Error("The board is not loaded yet.");
+          commentCursorsRef.current.set(cardId, cursor);
           queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
-          return true;
+          return { hasMore: cursor !== null };
         }
         throw new Error("The card's comments kept changing while loading.");
       },
     }),
-    [boardId, queryClient],
+    [boardId, queryClient, fetchCommentPage],
+  );
+
+  const loadOlderCardComments = useCallback(
+    async (cardId: string): Promise<void> => {
+      const reads = commentReadsRef.current;
+      const generation = () => `${reads.snapshots}:${reads.byCard.get(cardId) ?? 0}`;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const cursor = commentCursorsRef.current.get(cardId);
+        if (!cursor) return;
+        const before = generation();
+        const page = await fetchCommentPage(cardId, cursor.id);
+        // A frame, snapshot or reread that landed mid-read may have moved past this page: read again.
+        if (generation() !== before || commentCursorsRef.current.get(cardId) !== cursor) continue;
+        const known = reconcilerRef.current.getBaseState()?.comments.filter((comment) => comment.cardId === cardId) ?? [];
+        // What is already loaded is as new as this page or newer, so it wins.
+        const cacheState = reconcilerRef.current.installCardComments(cardId, mergeComments(page.comments, known));
+        if (!cacheState) throw new Error("The board is not loaded yet.");
+        const next = pageCursor(page);
+        commentCursorsRef.current.set(cardId, next);
+        queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
+        queryClient.setQueryData<CardCommentsLoaded>(["card-comments", boardId, cardId], { hasMore: next !== null });
+        return;
+      }
+      throw new Error("The card's comments kept changing while loading.");
+    },
+    [boardId, queryClient, fetchCommentPage],
   );
 
   const subscribeMutation = useCallback((mutationId: string, callback: MutationSettledCallback) => {
@@ -221,11 +270,16 @@ export function useBoardSocket(
 
       // On live-socket timeout of an authored operation requiring authoritative settlement verification,
       // initiate resync by closing the transport so the subsequent reconnect snapshot resolves it.
-      // Unsubscribed instant mutations keep the socket open; subscribed ones, attachment uploads included, close it on purpose (ADR 0069).
-      if (reason === "timeout" && mutationSubscribersRef.current.has(mutationId)) {
+      // Subscribed mutations, attachment uploads included, close it on the first timeout (ADR 0069).
+      // An unsubscribed instant mutation's timeout only rolls back, but a second one in a row with no
+      // server frame between them means the socket is silently dead (sleep, network handover): close too.
+      if (reason === "timeout") {
         const ws = socketRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.close(BOARD_AUTHORED_RESYNC_CLOSE, "authored operation timeout resync");
+        const subscribed = mutationSubscribersRef.current.has(mutationId);
+        if (!subscribed) silentTimeoutsRef.current += 1;
+        if (ws && ws.readyState === WebSocket.OPEN && (subscribed || silentTimeoutsRef.current >= 2)) {
+          silentTimeoutsRef.current = 0;
+          ws.close(BOARD_AUTHORED_RESYNC_CLOSE, subscribed ? "authored operation timeout resync" : "silent socket resync");
         }
       }
     },
@@ -421,6 +475,7 @@ export function useBoardSocket(
         setConnected(true);
       };
       ws.onmessage = (event: MessageEvent) => {
+        silentTimeoutsRef.current = 0;
         if (typeof event.data === "string") handleMessage(ws, event.data);
       };
       ws.onclose = (event) => {
@@ -556,6 +611,7 @@ export function useBoardSocket(
     subscribeMutation,
     retireTrackedMutation,
     cardCommentsQuery,
+    loadOlderCardComments,
   };
 }
 

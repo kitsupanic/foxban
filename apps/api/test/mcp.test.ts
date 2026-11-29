@@ -924,6 +924,18 @@ describe("MCP transport", () => {
     const oversized = await SELF.fetch(`${ORIGIN}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "content-length": "1048577" }, body: "{}" });
     expect(oversized.status).toBe(413);
   });
+
+  it("refuses JSON-RPC batches before dispatch", async () => {
+    const { token } = await fixture();
+    const call = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "list_boards", arguments: {} } });
+    const batch = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+      body: JSON.stringify([call(1), call(2)]),
+    });
+    expect(batch.status).toBe(400);
+    expect(await batch.json()).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+  });
 });
 
 describe("MCP subtask completion", () => {

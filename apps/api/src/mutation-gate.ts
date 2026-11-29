@@ -218,6 +218,54 @@ function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): vo
   }
 }
 
+/**
+ * The most rows of each kind a board may hold. The snapshot carries every one of them, archived cards included,
+ * in the same WebSocket message as the descriptions, and a frame past 32 MiB closes every connect. With
+ * 36-character ids and full-length titles an archived card is about 0.8 KB of JSON, a checklist item 0.35 KB, a
+ * label 0.3 KB and a label join 0.15 KB, so the rows stay under about 14 MB next to the 16 MiB of descriptions.
+ */
+export const BOARD_ROW_LIMITS = { cards: 5_000, checklist_items: 20_000, labels: 500, card_labels: 20_000 } as const;
+export type BoundedRows = keyof typeof BOARD_ROW_LIMITS;
+
+const ROW_LIMIT_REFUSALS: Record<BoundedRows, string> = {
+  cards: "This board holds the most tasks it can (5,000, archived ones included). Delete archived tasks first.",
+  checklist_items: "This board holds the most checklist items it can (20,000). Delete some first.",
+  labels: "This board holds the most labels it can (500). Delete one first.",
+  card_labels: "This board's tasks hold the most labels they can (20,000 in all). Remove some first.",
+};
+
+/** Whether `added` more rows of `table` would take the board past its bound; adding none always passes. */
+export function exceedsBoardRowBound(sql: SqlStorage, table: BoundedRows, added = 1): boolean {
+  if (added <= 0) return false;
+  const count = sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).toArray()[0]?.count ?? 0;
+  return count + added > BOARD_ROW_LIMITS[table];
+}
+
+/** The rows a message adds to a bounded table (a converted checklist item still adds its card). */
+function addedRows(message: ClientMessage): BoundedRows | null {
+  switch (message.type) {
+    case "card.create":
+    case "subtask.create":
+      return "cards";
+    case "checklist.create":
+      return "checklist_items";
+    case "label.create":
+      return "labels";
+    case "label.assign":
+      return "card_labels";
+    default:
+      return null;
+  }
+}
+
+function checkBoardRowBounds(sql: SqlStorage, message: ClientMessage): void {
+  const table = addedRows(message);
+  if (table === null || !("id" in message)) return;
+  // A retry of a create that landed adds nothing: `apply` answers it.
+  if (sql.exec(`SELECT 1 FROM ${table} WHERE id = ?`, message.id).toArray().length > 0) return;
+  if (exceedsBoardRowBound(sql, table)) throw new MutationRefusal("forbidden", ROW_LIMIT_REFUSALS[table]);
+}
+
 /** Throws MutationRefusal when `message` must not reach `apply`. */
 export function checkMutation(sql: SqlStorage, message: ClientMessage, context: MutationContext, now = Date.now()): void {
   switch (message.type) {
@@ -255,6 +303,7 @@ export function checkMutation(sql: SqlStorage, message: ClientMessage, context: 
   }
   refuseIfBlocked(sql, touchedCards(sql, message));
   checkBoardDescriptionBytes(sql, message);
+  checkBoardRowBounds(sql, message);
   if (
     message.type === "attachment.delete" &&
     context.boardId === null &&

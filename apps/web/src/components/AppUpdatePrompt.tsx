@@ -8,6 +8,7 @@ import {
   fetchCurrentBuildId,
 } from "../lib/app-update";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -126,7 +127,7 @@ export function AppUpdatePrompt() {
     if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();

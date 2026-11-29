@@ -12,16 +12,18 @@ import {
   useAccessAttempts,
 } from "../lib/access-attempt";
 import { useDebounced } from "../lib/use-debounced";
+import { candidateProvenance } from "../lib/workspaces";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 /** A full email address; the server finds an exact match only, so this only decides when to ask. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ROW_CLASS =
-  "h-9 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
+  "min-h-9 py-1 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
 
 export interface BoardAddMemberDialogProps {
   board: { id: string; name: string; ownerId: string; capabilities: { canManageBoard: boolean } };
@@ -265,7 +267,7 @@ export function BoardAddMemberDialog({
   }, [isLoadingCandidates, shownCandidates, selectedId]);
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isBusy) return;
         event.preventDefault();
         event.stopPropagation();
@@ -312,7 +314,7 @@ export function BoardAddMemberDialog({
       firstOption?.focus();
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !isComposing(event)) {
       event.preventDefault();
       if (confirmingRemoveMemberId !== null) return;
       if (selectedCandidate) {
@@ -622,9 +624,12 @@ export function BoardAddMemberDialog({
                               avatarVersion={candidate.avatarVersion}
                               userId={candidate.id}
                             />
-                            <span className="min-w-0 flex-1 truncate text-left">
-                              <span className="text-foreground">{candidate.name}</span>{" "}
-                              <span className="text-xs text-muted-foreground">({candidate.email})</span>
+                            <span className="min-w-0 flex-1 text-left">
+                              <span className="block truncate">
+                                <span className="text-foreground">{candidate.name}</span>{" "}
+                                <span className="text-xs text-muted-foreground">({candidate.email})</span>
+                              </span>
+                              <span className="block truncate text-xs text-muted-foreground">{candidateProvenance(candidate)}</span>
                             </span>
                             {isSelected && (
                               <Check aria-hidden="true" className="size-3.5 shrink-0 text-foreground font-semibold" />

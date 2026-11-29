@@ -3607,12 +3607,12 @@ describe("BoardDO card details", () => {
     expect((await mcpCommand(board, { operation: "create_label", name: "bug", color: "red" })).ok).toBe(true);
     const day = 24 * 60 * 60 * 1000;
     const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-    expect(alarm).toBeGreaterThanOrEqual(before + 30 * day);
-    expect(alarm).toBeLessThanOrEqual(Date.now() + 30 * day);
+    expect(alarm).toBeGreaterThanOrEqual(before + day);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + day);
 
     // Age the receipt past retention and run the alarm: it prunes the receipt and leaves nothing scheduled.
     const after = await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec("UPDATE mcp_operation_receipts SET created_at = ?", Date.now() - 31 * day);
+      state.storage.sql.exec("UPDATE mcp_operation_receipts SET created_at = ?", Date.now() - day - 60_000);
       await state.storage.deleteAlarm(); // a firing alarm clears itself
       await instance.alarm();
       return {
@@ -3623,15 +3623,16 @@ describe("BoardDO card details", () => {
     expect(after).toEqual({ receipts: 0, alarm: null });
   });
 
-  it("prunes MCP receipts older than thirty days when the alarm runs, and re-arms it for the oldest one left", async () => {
+  it("prunes MCP receipts older than a day when the alarm runs, and re-arms it for the oldest one left", async () => {
     const board = "board-receipt-prune";
     await snapshotOf(await connect(board));
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
     const day = 24 * 60 * 60 * 1000;
-    const recentAt = Date.now() - 29 * day;
+    const hour = 60 * 60 * 1000;
+    const recentAt = Date.now() - 23 * hour;
     const { kept, alarm } = await runInDurableObject(stub, async (instance, state) => {
       const sql = state.storage.sql;
-      for (const [key, createdAt] of [["old", Date.now() - 31 * day], ["recent", recentAt]] as const) {
+      for (const [key, createdAt] of [["old", Date.now() - 25 * hour], ["recent", recentAt]] as const) {
         sql.exec(
           `INSERT INTO mcp_operation_receipts(credential_id, operation_key, actor_id, operation, input_hash, result_json, created_at)
            VALUES ('cred', ?, 'u', 'create_task', 'h', '{}', ?)`,
@@ -3647,7 +3648,7 @@ describe("BoardDO card details", () => {
       };
     });
     expect(kept).toEqual(["recent"]);
-    expect(alarm).toBe(recentAt + 30 * day);
+    expect(alarm).toBe(recentAt + day);
   });
 
   it("defaults the priority to medium and carries a card.prioritize in the snapshot", async () => {

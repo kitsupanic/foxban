@@ -27,7 +27,18 @@ export type WorkspaceMemberCandidate = {
   name: string;
   githubLogin: string | null;
   avatarVersion: string | null;
+  /** When the account's current address was set (its signup when never changed). */
+  emailSince: number;
 };
+
+const EMAIL_SINCE = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+
+/**
+ * The add-member pickers' line under a person found by address: an address changes without verification, so the
+ * account's GitHub login (if any) and when it took that address tell a newly renamed account from the colleague.
+ */
+export const candidateProvenance = ({ githubLogin, emailSince }: { githubLogin: string | null; emailSince: number }) =>
+  `${githubLogin ? `@${githubLogin} · ` : ""}email since ${EMAIL_SINCE.format(emailSince)}`;
 
 export type WorkspaceInvite = {
   id: string;

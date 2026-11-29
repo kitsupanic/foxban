@@ -27,7 +27,7 @@ import {
 import { useBoardCommands } from "../lib/board-commands";
 import { cardDropPeers, resolveCardDrop, type CardDrop } from "../lib/card-drop";
 import { Link, getRouteApi, useBlocker } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Member } from "../lib/api";
 import { meQuery } from "../lib/auth";
 import type { Board } from "../lib/boards";
@@ -75,6 +75,7 @@ import { cn } from "../lib/utils";
 import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { Button, buttonVariants } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 
 // Read through the route api rather than importing `boardRoute`: router.tsx
 // imports this file, and the reverse import would close the cycle.
@@ -139,6 +140,7 @@ export function BoardView({
     subscribeMutation,
     retireTrackedMutation,
     cardCommentsQuery,
+    loadOlderCardComments,
   } = useBoardSocket(boardId, {
     accessChangePending,
     accessCheckedAt,
@@ -372,6 +374,9 @@ export function BoardView({
       : undefined;
   // The open card's comments are read on open (ADR 0078); a reconnect snapshot invalidates and rereads them.
   const commentsQuery = useQuery({ ...cardCommentsQuery(openCard?.id ?? ""), enabled: openCard !== undefined });
+  // The thread is paged newest first; older pages load on demand.
+  const olderComments = useMutation({ mutationFn: (cardId: string) => loadOlderCardComments(cardId) });
+  const olderCommentsForOpenCard = olderComments.variables === openCard?.id;
   const columnToDelete =
     canManageColumns && columnDeleteId !== null && state
       ? state.columns.find((candidate) => candidate.id === columnDeleteId)
@@ -1025,7 +1030,7 @@ export function BoardView({
   useEffect(() => {
     if (!filterDialogOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         closeFilterDialog();
@@ -1050,7 +1055,7 @@ export function BoardView({
   useEffect(() => {
     if (!memberDrawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         closeMemberDrawer();
@@ -1486,7 +1491,7 @@ export function BoardView({
               });
             }}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !isComposing(event)) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (event.currentTarget.value !== "") {
@@ -2014,6 +2019,12 @@ export function BoardView({
             count: state.commentCounts[openCard.id] ?? 0,
             status: commentsQuery.status,
             retry: () => void commentsQuery.refetch(),
+            older: {
+              hasMore: commentsQuery.data?.hasMore === true,
+              loading: olderCommentsForOpenCard && olderComments.isPending,
+              failed: olderCommentsForOpenCard && olderComments.isError,
+              load: () => olderComments.mutate(openCard.id),
+            },
           }}
           relations={cardRelations(state, openCard.id, activeCardIds)}
           hierarchy={hierarchy}

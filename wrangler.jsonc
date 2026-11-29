@@ -42,7 +42,9 @@
   },
   // Safety-net collection for historical/unregistered R2 objects. Normal
   // attachment, card and column deletion is immediate through BoardDO alarms.
-  "triggers": { "crons": ["* * * * *", "17 3 * * *"] },
+  // "* * * * *" recovers access changes; "*/2 * * * *" drains the GitHub backfill
+  // in its own invocation (apps/api/src/index.ts `scheduled`).
+  "triggers": { "crons": ["* * * * *", "*/2 * * * *", "17 3 * * *"] },
   "vars": {
     // Everything GitHub (linking an account, signing in, connected repos and
     // development info) is off until an Admin has created the instance GitHub App

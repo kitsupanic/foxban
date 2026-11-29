@@ -30,6 +30,7 @@ import {
   recheckSessionAfterUpgrade,
   requestSessionHash,
   revokeRealtimeSessions,
+  sweepExpiredSessions,
   boardManageSql,
   boardMemberIdsSql,
   boardOpenSql,
@@ -929,7 +930,8 @@ const app = new Hono<AppEnv>()
     } catch (error) {
       if (error instanceof AccessChangeConflict)
         return c.json(ACCESS_CONFLICT, 409);
-      return c.json({ error: "could not delete board" } as const, 500);
+      // app.onError logs it and answers 500; the client reads that as an unknown outcome and keeps the attempt.
+      throw error;
     }
   })
   .post("/boards/:id/move-workspace", requireAuth, zValidator("json", BoardMoveSchema), async (c) => {
@@ -1032,7 +1034,8 @@ const app = new Hono<AppEnv>()
     const { results } = await c.env.DB.prepare(
       `SELECT b.pending_access_operation_id AS pendingAccessOperationId,
               users.id AS id, users.email AS email, users.name AS name,
-              users.github_login AS githubLogin, users.avatar_version AS avatarVersion
+              users.github_login AS githubLogin, users.avatar_version AS avatarVersion,
+              COALESCE(users.email_changed_at, users.created_at) AS emailSince
          FROM boards b
          LEFT JOIN users ON users.id NOT IN (
           SELECT board_members.user_id
@@ -1050,6 +1053,8 @@ const app = new Hono<AppEnv>()
         name: string;
         githubLogin: string | null;
         avatarVersion: string | null;
+        /** When the current address was set (signup when never changed): an address changes without verification, so the picker shows it. */
+        emailSince: number;
       }>();
     if (!results.length) return c.json({ error: "forbidden" } as const, 403);
     if (results[0]!.pendingAccessOperationId) {
@@ -1291,9 +1296,14 @@ const app = new Hono<AppEnv>()
     async (c) =>
       c.json(await boardClient(c.env, c.get("board").id).cardActivity(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )
-  // One card's comments (ADR 0078): the snapshot carries only per-card counts, so the card modal reads them here.
-  .get("/boards/:id/cards/:cardId/comments", requireAuth, requireMember, async (c) =>
-    c.json({ comments: await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId")) }),
+  // One card's comments (ADR 0078): the snapshot carries only per-card counts, so the card modal reads them here, newest page first.
+  .get(
+    "/boards/:id/cards/:cardId/comments",
+    requireAuth,
+    requireMember,
+    zValidator("query", z.object({ before: z.string().min(1).max(128).optional() })),
+    async (c) =>
+      c.json(await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )
   // The repos a card may create its branch or pull request in (ADR 0064): the instance's, read from D1 with no GitHub call.
   .get("/boards/:id/connected-repos", requireAuth, requireMember, async (c) => c.json({ repos: await listConnectedRepos(c.env) }))
@@ -1430,8 +1440,12 @@ const worker: ExportedHandler<Env> = {
     return app.fetch(request, env, ctx);
   },
   scheduled(controller, env, ctx) {
+    // Backfill has its own cron, so a drain the CPU limit kills never cuts off access-change recovery.
     if (controller.cron === "* * * * *") {
       ctx.waitUntil(recoverAccessChanges(env));
+      // Sign-ins sweep too, but a quiet instance must still close expired sessions' sockets.
+      ctx.waitUntil(sweepExpiredSessions(env, ctx));
+    } else if (controller.cron === "*/2 * * * *") {
       ctx.waitUntil(drainBackfill(env));
     } else if (controller.cron === "17 3 * * *") {
       ctx.waitUntil(reconcileAttachmentObjects(env));

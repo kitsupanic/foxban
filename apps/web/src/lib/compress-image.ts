@@ -3,6 +3,7 @@ import {
   isPreviewableImageContentType,
   normalizeAttachmentContentType,
 } from "@foxban/shared";
+import { skipXmlMarkup } from "./xml-scan";
 /**
  * Shrinks an image before it is uploaded: bandwidth on the way up, and R2 space
  * (and every later download) forever after.
@@ -264,14 +265,9 @@ function hasXmlDeclarationOrEntity(source: string): boolean {
   while (i < len) {
     const nextLt = source.indexOf("<", i);
     if (nextLt === -1) break;
-    if (source.startsWith("<!--", nextLt)) {
-      const commentEnd = source.indexOf("-->", nextLt + 4);
-      i = commentEnd === -1 ? len : commentEnd + 3;
-      continue;
-    }
-    if (source.startsWith("<![CDATA[", nextLt)) {
-      const cdataEnd = source.indexOf("]]>", nextLt + 9);
-      i = cdataEnd === -1 ? len : cdataEnd + 3;
+    const skipped = skipXmlMarkup(source, nextLt, ["comment", "cdata"]);
+    if (skipped !== -1) {
+      i = skipped;
       continue;
     }
     if (/^<!DOCTYPE[\s>]/i.test(source.slice(nextLt, nextLt + 11))) {
@@ -291,19 +287,9 @@ function insertSvgNamespaceIntoRootTag(source: string): string {
   while (i < len) {
     const nextLt = source.indexOf("<", i);
     if (nextLt === -1) break;
-    if (source.startsWith("<!--", nextLt)) {
-      const commentEnd = source.indexOf("-->", nextLt + 4);
-      i = commentEnd === -1 ? len : commentEnd + 3;
-      continue;
-    }
-    if (source.startsWith("<![CDATA[", nextLt)) {
-      const cdataEnd = source.indexOf("]]>", nextLt + 9);
-      i = cdataEnd === -1 ? len : cdataEnd + 3;
-      continue;
-    }
-    if (source.startsWith("<?", nextLt)) {
-      const piEnd = source.indexOf("?>", nextLt + 2);
-      i = piEnd === -1 ? len : piEnd + 2;
+    const skipped = skipXmlMarkup(source, nextLt, ["comment", "cdata", "pi"]);
+    if (skipped !== -1) {
+      i = skipped;
       continue;
     }
     if (source.startsWith("<!", nextLt)) {

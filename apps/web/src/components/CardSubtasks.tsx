@@ -1,6 +1,7 @@
 import { Network, Plus, X } from "lucide-react";
 import type { Card, CardRelation, Column, SubtaskHierarchy } from "@foxban/shared";
 import type { BoardCommands } from "../lib/board-commands";
+import { isComposing } from "../lib/keyboard";
 import { cardTitle } from "../lib/relations";
 import { buildSubtaskNodes, directSubtaskCounts } from "../lib/subtask-nodes";
 import type { SubtaskComposer } from "../lib/subtask-composer";
@@ -168,6 +169,7 @@ export function CardSubtasks({
             onKeyDown={(event) => {
               // The modal's Escape listener sits on `window`; stopping here keeps
               // a cancelled composer from also closing the card.
+              if (isComposing(event)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();

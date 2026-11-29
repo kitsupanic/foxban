@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { Button } from "./ui/button";
+import { isComposing } from "../lib/keyboard";
 
 export interface ColumnDeleteDialogProps {
   columnTitle: string;
@@ -24,7 +25,7 @@ export function ColumnDeleteDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         onCancel();

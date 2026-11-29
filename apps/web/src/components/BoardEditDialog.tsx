@@ -3,6 +3,7 @@ import type { BoardColor, BoardIcon } from "@foxban/shared";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { BoardAppearanceFields } from "./BoardAppearanceFields";
+import { isComposing } from "../lib/keyboard";
 
 export interface BoardEditDialogProps {
   board: { id: string; name: string; key: string; ownerId: string; icon: BoardIcon; color: BoardColor };
@@ -45,7 +46,7 @@ export function BoardEditDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         event.stopPropagation();

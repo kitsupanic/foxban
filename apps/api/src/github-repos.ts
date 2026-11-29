@@ -26,10 +26,6 @@ export function findConnectedRepo(env: Env, by: { id: number } | { fullName: str
     .first<{ id: number; fullName: string; installationId: number }>();
 }
 
-export async function isConnectedRepo(env: Env, repoId: number): Promise<boolean> {
-  return (await env.DB.prepare("SELECT 1 FROM github_repos WHERE repo_id = ?").bind(repoId).first()) !== null;
-}
-
 /** Keeps a connected repo's stored name current: a rename sends no installation event, only a name on its next webhook. */
 export async function renameRepo(env: Env, repoId: number, fullName: string): Promise<void> {
   await env.DB.prepare("UPDATE github_repos SET full_name = ?2 WHERE repo_id = ?1 AND full_name <> ?2").bind(repoId, fullName).run();
@@ -72,13 +68,13 @@ export async function connectRepos(env: Env, installationId: number, repos: Conn
  * branches onto cards. A repo already queued keeps its place and its hold-off; disconnecting a repo drops its row, so a reconnect starts over. Lives here,
  * next to `connectRepos`, which every caller pairs it with.
  * Every call moves `requested_at` forward (strictly, even within one millisecond), so a run that was already going
- * when this was asked does not delete the row when it finishes (github-backfill.ts `finish`): the repo runs again.
+ * when this was asked does not delete the row when it finishes (github-backfill.ts `finish`): the repo runs again. It also clears a saved resume point, so the repo is read from the start.
  */
 export async function enqueueBackfill(env: Env, repoIds: number[]): Promise<void> {
   if (repoIds.length === 0) return;
   await env.DB.prepare(
     `INSERT INTO github_backfill_queue (repo_id, queued_at, run_after, requested_at) SELECT value, ?1, 0, ?1 FROM json_each(?2) WHERE true
-     ON CONFLICT(repo_id) DO UPDATE SET requested_at = max(?1, requested_at + 1)`,
+     ON CONFLICT(repo_id) DO UPDATE SET requested_at = max(?1, requested_at + 1), cursor = NULL`,
   )
     .bind(Date.now(), JSON.stringify(repoIds))
     .run();
@@ -88,7 +84,7 @@ export async function enqueueBackfill(env: Env, repoIds: number[]): Promise<void
  * Re-reads the connected repos from GitHub and makes the table match: what GitHub
  * lists is added, what it no longer lists is dropped. This heals missed webhooks,
  * since GitHub does not retry them, so a repo that is new here is queued for backfill
- * as its missed `installation` event would have done (the minute cron drains it).
+ * as its missed `installation` event would have done (the two-minute backfill cron drains it).
  * Only the App owner's active installations count; the others are returned as `ignoredAccounts`
  * so the Admin page can say why their repos are missing.
  * Returns null (changing nothing) when GitHub cannot be asked, so a caller shows the last known list.

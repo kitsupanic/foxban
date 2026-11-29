@@ -12,6 +12,7 @@ import { cn } from "../lib/utils";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { NavigationHint } from "./NavigationHint";
+import { isComposing } from "../lib/keyboard";
 
 type HeaderMenu = { kind: "account"; surface: "mobile" | "sidebar" };
 
@@ -113,7 +114,7 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
   };
   const onKeyDown = (event: React.KeyboardEvent) => {
     if ((mobileNavigationOpen || openMenu) && ["n", "c", "m", "/"].includes(event.key)) event.stopPropagation();
-    if (event.key === "Escape" && (openMenu || mobileNavigationOpen)) {
+    if (event.key === "Escape" && !isComposing(event) && (openMenu || mobileNavigationOpen)) {
       event.preventDefault();
       event.stopPropagation();
       if (openMenu) closeMenu(true);

@@ -10,6 +10,8 @@ import remarkGfm from "remark-gfm";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import { isAttachmentImageSrc } from "../lib/markdown-image";
+import { isComposing } from "../lib/keyboard";
+import { skipXmlMarkup } from "../lib/xml-scan";
 import { parseYouTubeUrl, type YouTubeVideo } from "../lib/youtube";
 import { YouTubeEmbed } from "./YouTubeEmbed";
 
@@ -418,7 +420,7 @@ export function MarkdownEditor({
           onChange(next);
         }}
         onKeyDown={(event) => {
-          if (!activeRef.current) return;
+          if (!activeRef.current || isComposing(event)) return;
           if (event.key === "Escape") {
             if (readOnlyRef.current) {
               event.stopPropagation();
@@ -871,25 +873,8 @@ function isWholeSvgDocument(text: string): boolean {
       // Should not happen for well-formed document, but treat as candidate
       return true;
     }
-    const afterRoot = trimmed.slice(rootEndIndex).trim();
-    if (afterRoot === "") return true;
-
-    // Check if afterRoot is only XML comments
-    let rest = afterRoot;
-    let onlyComments = true;
-    while (rest.startsWith("<!--")) {
-      const cEnd = rest.indexOf("-->");
-      if (cEnd === -1) {
-        onlyComments = false;
-        break;
-      }
-      rest = rest.slice(cEnd + 3).trim();
-    }
-    if (onlyComments && rest === "") {
-      return true;
-    }
-    // There is non-comment trailing content (prose). Retain native paste!
-    return false;
+    // Non-comment trailing content (prose) retains native paste.
+    return isOnlyXmlComments(trimmed.slice(rootEndIndex).trim());
   }
 
   // If parser failed:
@@ -898,28 +883,24 @@ function isWholeSvgDocument(text: string): boolean {
   // intercept it and let conversion report the error."
   // "A complete SVG followed by prose, a prose prefix, and fenced code retain native paste byte-for-byte."
   const rootEndIndex = findRootElementEnd(trimmed);
-  if (rootEndIndex !== -1) {
-    const afterRoot = trimmed.slice(rootEndIndex).trim();
-    if (afterRoot !== "") {
-      let rest = afterRoot;
-      let onlyComments = true;
-      while (rest.startsWith("<!--")) {
-        const cEnd = rest.indexOf("-->");
-        if (cEnd === -1) {
-          onlyComments = false;
-          break;
-        }
-        rest = rest.slice(cEnd + 3).trim();
-      }
-      if (!onlyComments || rest !== "") {
-        // Completed root followed by trailing prose -> retain native paste!
-        return false;
-      }
-    }
+  if (rootEndIndex !== -1 && !isOnlyXmlComments(trimmed.slice(rootEndIndex).trim())) {
+    // Completed root followed by trailing prose -> retain native paste!
+    return false;
   }
 
   // Root-prefixed input without completed root followed by prose: intercept and report error
   return true;
+}
+
+/** True when trimmed `text` is empty or nothing but complete XML comments. */
+function isOnlyXmlComments(text: string): boolean {
+  let rest = text;
+  while (rest.startsWith("<!--")) {
+    const cEnd = rest.indexOf("-->");
+    if (cEnd === -1) return false;
+    rest = rest.slice(cEnd + 3).trim();
+  }
+  return rest === "";
 }
 
 /**
@@ -935,14 +916,9 @@ function findRootElementEnd(source: string): number {
   while (i < len) {
     const nextLt = source.indexOf("<", i);
     if (nextLt === -1) return -1;
-    if (source.startsWith("<!--", nextLt)) {
-      const cEnd = source.indexOf("-->", nextLt + 4);
-      i = cEnd === -1 ? len : cEnd + 3;
-      continue;
-    }
-    if (source.startsWith("<?", nextLt)) {
-      const piEnd = source.indexOf("?>", nextLt + 2);
-      i = piEnd === -1 ? len : piEnd + 2;
+    const skipped = skipXmlMarkup(source, nextLt, ["comment", "pi"]);
+    if (skipped !== -1) {
+      i = skipped;
       continue;
     }
     if (/^<svg(\s|>|\/)/i.test(source.slice(nextLt))) {
@@ -960,22 +936,10 @@ function findRootElementEnd(source: string): number {
     const nextLt = source.indexOf("<", i);
     if (nextLt === -1) return -1;
 
-    // Comment inside SVG
-    if (source.startsWith("<!--", nextLt)) {
-      const cEnd = source.indexOf("-->", nextLt + 4);
-      i = cEnd === -1 ? len : cEnd + 3;
-      continue;
-    }
-    // CDATA inside SVG
-    if (source.startsWith("<![CDATA[", nextLt)) {
-      const cdEnd = source.indexOf("]]>", nextLt + 9);
-      i = cdEnd === -1 ? len : cdEnd + 3;
-      continue;
-    }
-    // Processing instruction inside SVG
-    if (source.startsWith("<?", nextLt)) {
-      const piEnd = source.indexOf("?>", nextLt + 2);
-      i = piEnd === -1 ? len : piEnd + 2;
+    // Comment, CDATA or processing instruction inside SVG
+    const skippedInside = skipXmlMarkup(source, nextLt, ["comment", "cdata", "pi"]);
+    if (skippedInside !== -1) {
+      i = skippedInside;
       continue;
     }
     // Tag scanning: could be opening, self-closing, or closing tag

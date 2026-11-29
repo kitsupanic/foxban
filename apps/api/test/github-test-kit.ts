@@ -60,6 +60,10 @@ async function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     }
     // `listingDown` fails the listings only: an installation event still mints its token to check what it can reach.
     const mint = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+    // GitHub refuses a suspended installation's token with a 403.
+    if (method === "POST" && mint && github.installations.some((i) => i.id === Number(mint[1]) && i.suspended)) {
+      return Response.json({ message: "This installation has been suspended" }, { status: 403 });
+    }
     if (method === "POST" && mint) return Response.json({ token: `ghs_installation_${mint[1]}` }, { status: 201 });
     if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });
     if (method === "GET" && url.pathname === "/app/installations") {
@@ -118,9 +122,14 @@ export async function signature(body: string, secret = WEBHOOK_SECRET): Promise<
   return `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** Delivers an event the way GitHub does: the raw JSON body, signed with the webhook secret. */
+/**
+ * Delivers an event the way GitHub does: the raw JSON body, signed with the webhook secret. GitHub names the
+ * installation on every App delivery, so a repo payload without one gets `installation()`'s id, the suites' default.
+ */
 export async function deliver(event: string, payload: unknown, secret = WEBHOOK_SECRET): Promise<Response> {
-  const body = JSON.stringify(payload);
+  const withInstallation =
+    payload !== null && typeof payload === "object" && "repository" in payload && !("installation" in payload) ? { ...payload, installation: { id: installation().id } } : payload;
+  const body = JSON.stringify(withInstallation);
   return request("POST", "/webhooks/github", {
     body,
     headers: {

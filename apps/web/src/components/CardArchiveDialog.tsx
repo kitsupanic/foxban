@@ -5,6 +5,7 @@ import { byPosition } from "../lib/apply-mutation";
 import { taskKey } from "../lib/task-key";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 export interface CardArchiveDialogProps {
   archivedCards: ArchivedCard[];
   columns: Column[];
@@ -70,7 +71,7 @@ export function CardArchiveDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         if (confirmingPurgeId !== null) {

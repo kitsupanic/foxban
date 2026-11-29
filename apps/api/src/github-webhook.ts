@@ -5,7 +5,7 @@ import { GitHubApiError, createInstallationToken, getAppOwner } from "./github";
 import { drainBackfill } from "./github-backfill";
 import { handleBranchEvent } from "./github-branches";
 import { handlePullRequestEvent } from "./github-development";
-import { connectRepos, disconnectInstallation, disconnectRepos, enqueueBackfill, isConnectedRepo, refreshConnectedRepos, renameRepo } from "./github-repos";
+import { connectRepos, disconnectInstallation, disconnectRepos, enqueueBackfill, findConnectedRepo, refreshConnectedRepos, renameRepo } from "./github-repos";
 
 type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
 
@@ -79,7 +79,19 @@ async function handleInstallation(
 ): Promise<WebhookResult> {
   const { action, installation, repositories, repositories_added, repositories_removed } = InstallationEventSchema.parse(payload);
   // Only an owned installation was ever connected, so removing needs no ownership proof (and an uninstall no GitHub call).
-  if (event === "installation" && (action === "deleted" || action === "suspend")) {
+  if (event === "installation" && action === "deleted") {
+    await disconnectInstallation(env, installation.id);
+    return "applied";
+  }
+  if (event === "installation" && action === "suspend") {
+    // A late "suspend" (delivered after the "unsuspend") would disconnect a live installation: GitHub refuses a suspended
+    // one's token (403), so a token that mints means the event is stale. A rate limit or outage fails the delivery instead.
+    try {
+      await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installation.id);
+      return "ignored";
+    } catch (error) {
+      if (!(error instanceof GitHubApiError && (error.status === 404 || (error.status === 403 && !error.isRateLimited)))) throw error;
+    }
     await disconnectInstallation(env, installation.id);
     return "applied";
   }
@@ -105,16 +117,20 @@ async function handleInstallation(
 }
 
 /**
- * Branch, tag and pull request events name one repo; only a connected repo's are kept.
- * Pull request and branch events (push, create, delete) become development info on
- * the boards that hold them.
+ * Branch, tag and pull request events name one repo; only a connected repo's are kept, and only when they come from the
+ * installation that connected it: after a repo moves to another account, a stale row would otherwise put that account's
+ * PR text on private cards (and branch events would mint for the old installation, read a 404 and drop the branch).
+ * Pull request and branch events (push, create, delete) become development info on the boards that hold them.
  */
 async function handleRepositoryEvent(env: Env, app: InstanceApp, event: string, payload: unknown): Promise<WebhookResult> {
-  const { repository } = z.object({ repository: z.object({ id: z.number().int(), full_name: z.string().min(1) }) }).parse(payload);
-  if (!(await isConnectedRepo(env, repository.id))) return "dropped";
+  const { repository, installation } = z
+    .object({ repository: z.object({ id: z.number().int(), full_name: z.string().min(1) }), installation: z.object({ id: z.number().int() }).optional() })
+    .parse(payload);
+  const connected = await findConnectedRepo(env, { id: repository.id });
+  if (!connected || connected.installationId !== installation?.id) return "dropped";
   await renameRepo(env, repository.id, repository.full_name);
   if (event === "pull_request") return (await handlePullRequestEvent(env, payload)) ? "applied" : "dropped";
-  return (await handleBranchEvent(env, app, event, payload)) ? "applied" : "dropped";
+  return (await handleBranchEvent(env, app, event, payload, connected.installationId)) ? "applied" : "dropped";
 }
 
 function dispatch(env: Env, app: InstanceApp, event: string | null, payload: unknown): Promise<WebhookResult> | WebhookResult {
@@ -134,7 +150,7 @@ function dispatch(env: Env, app: InstanceApp, event: string | null, payload: unk
 
 /**
  * GitHub does not retry a failed delivery, so when a repo event fails mid-way its card
- * would stay stale. Queue the repo for a backfill instead: the minute cron re-reads it
+ * would stay stale. Queue the repo for a backfill instead: the two-minute backfill cron re-reads it
  * (writes are idempotent). Only a connected repo is queued, and a failure here never
  * hides the original error.
  */
@@ -144,7 +160,7 @@ async function repairLater(env: Env, event: string | null, payload: unknown): Pr
   if (!parsed.success) return;
   const repoId = parsed.data.repository.id;
   try {
-    if (await isConnectedRepo(env, repoId)) await enqueueBackfill(env, [repoId]);
+    if (await findConnectedRepo(env, { id: repoId })) await enqueueBackfill(env, [repoId]);
   } catch (error) {
     console.warn("[github-webhook] could not queue a repair backfill:", error instanceof Error ? error.message : error);
   }

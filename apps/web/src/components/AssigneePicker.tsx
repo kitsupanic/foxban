@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { Member } from "../lib/api";
+import { isComposing } from "../lib/keyboard";
 import { usePickerMenuStyle } from "../lib/picker-menu";
 import { Avatar, AVATAR_CLASS } from "./Avatar";
 import { Button } from "./ui/button";
@@ -58,11 +59,8 @@ export function AssigneePicker({
     close();
   };
 
-  const onKeyDown = (event: {
-    key: string;
-    preventDefault: () => void;
-    stopPropagation: () => void;
-  }) => {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       if (!open) return;
       // The modal's Escape listener sits on `window`: one rung of the ladder,
@@ -155,6 +153,7 @@ export function AssigneePicker({
             // Runs before the root handler, so the two-stage Escape lives here:
             // clear the query first, close only once it is empty.
             onKeyDown={(event) => {
+              if (isComposing(event)) return;
               if (event.key === "Enter" && matches.length > 0) pick(matches[0].id);
               if (event.key === "Escape") {
                 event.stopPropagation();

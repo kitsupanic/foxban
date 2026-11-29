@@ -31,6 +31,7 @@ import { WorkspaceAddMemberDialog } from "./WorkspaceAddMemberDialog";
 import { AppShell } from "./AppShell";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 
 function canManage(role: WorkspaceRole | null): boolean {
   return role === "admin";
@@ -339,7 +340,7 @@ function DeleteWorkspaceDialog({ workspaceName, isPending, error, onCancel, onCo
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => { cancelRef.current?.focus(); }, []);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key !== "Escape" || isPending) return; event.preventDefault(); event.stopPropagation(); onCancel(); };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key !== "Escape" || isComposing(event) || isPending) return; event.preventDefault(); event.stopPropagation(); onCancel(); };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isPending, onCancel]);

@@ -54,6 +54,7 @@ import {
   isStagedLease,
   markRolesExplicit,
   readCardComments,
+  readCardCommentsPage,
   rolesExplicit,
   runMutation,
   setWorkflowRoles,
@@ -65,6 +66,7 @@ import {
   checkCardWritable,
   checkMutation,
   exceedsBoardDescriptionBound,
+  exceedsBoardRowBound,
   isCardLocked,
   type MutationContext,
 } from "./mutation-gate";
@@ -84,8 +86,8 @@ import {
   writeBranch,
   writePullRequest,
 } from "./development-info";
-import { syncBranchRoute } from "./github-branch-routes";
-import { syncPullRequestRoute } from "./github-pr-routes";
+import { branchRouteStatement } from "./github-branch-routes";
+import { pullRequestRouteStatement, syncPullRequestRoute } from "./github-pr-routes";
 import { boardMemberSql, canManageBoard, canOpenBoard, isAdminEmail } from "./auth";
 import { closeRevokedSockets, sessionHashOf } from "./session-revocation";
 import { generateKeyBetween } from "fractional-indexing";
@@ -145,8 +147,12 @@ const ATTACHMENT_CLEANUP_RETRY_MS = 60_000;
 const TRANSFER_LOCK_TTL_MS = 5 * 60 * 1000;
 const TRANSFER_RETRY_DELAY_MS = 60_000;
 const ATTACHMENT_KEYS_BACKFILLED_KEY = "attachment_keys_backfilled";
-/** An MCP operation receipt answers a retry of its operation key for this long; the alarm prunes older ones. */
-const MCP_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * An MCP operation receipt answers a retry of its operation key for this long; the alarm prunes older ones.
+ * A day covers any retry of an ambiguous failure, and bounds how long a receipt keeps a copy of the task's
+ * description (replay answers the committed result verbatim, so it cannot drop the text and re-read it).
+ */
+const MCP_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** Outbound transfer locks an access fence settles in one prepare pass. */
 const FENCE_TRANSFER_SETTLE_LIMIT = 50;
 type TransferLock = { cardId: string; transferId: string; destinationBoardId: string };
@@ -796,6 +802,14 @@ function readReceipt(sql: SqlStorage, transferId: string): CardTransferReceipt |
 }
 
 /**
+ * Writes routing pointers in one D1 batch. A batch counts as one query against the per-invocation
+ * limit (50 on the free plan), so a card linking many pull requests and branches still moves.
+ */
+async function batchRoutes(env: Env, statements: D1PreparedStatement[]): Promise<void> {
+  if (statements.length > 0) await env.DB.batch(statements);
+}
+
+/**
  * One instance per board. Owns the board's state (SQLite-backed DO storage —
  * board state never lives in D1) and every live connection to that board.
  *
@@ -1080,7 +1094,8 @@ export class BoardDO extends DurableObject<Env> {
       if (before !== null && !Number.isSafeInteger(before)) return new Response("invalid activity cursor", { status: 400 });
       return Response.json(readCardActivityPage(this.ctx.storage.sql, params.cardId, before));
     },
-    cardComments: ({ params }) => Response.json({ comments: readCardComments(this.ctx.storage.sql, params.cardId) }),
+    cardComments: ({ request, params }) =>
+      Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, new URL(request.url).searchParams.get("before"))),
     pullRequestWrite: ({ boardId }, input) => this.acceptPullRequestWrite(boardId, input),
     branchWrite: ({ boardId }, input) => this.acceptBranchWrite(boardId, input),
     attachmentKey: ({ params }) => this.readAttachmentKey(params.attachmentId),
@@ -1969,9 +1984,9 @@ export class BoardDO extends DurableObject<Env> {
     // commits is harmless, the next event for that PR or branch drops it. Before admission, which
     // must stay right against the transaction.
     try {
-      await Promise.all([
-        ...bundle.developmentPullRequests.map((pr) => syncPullRequestRoute(this.env, boardId, pr.repositoryId, pr.number, true)),
-        ...bundle.developmentBranches.map((branch) => syncBranchRoute(this.env, boardId, branch.repositoryId, branch.name, true)),
+      await batchRoutes(this.env, [
+        ...bundle.developmentPullRequests.map((pr) => pullRequestRouteStatement(this.env, boardId, pr.repositoryId, pr.number, true)),
+        ...bundle.developmentBranches.map((branch) => branchRouteStatement(this.env, boardId, branch.repositoryId, branch.name, true)),
       ]);
     } catch (err) {
       return Response.json({ error: err instanceof Error ? err.message : "could not route pull requests and branches" }, { status: 500 });
@@ -2024,6 +2039,17 @@ export class BoardDO extends DurableObject<Env> {
         // Not terminal: the saga fences this operation and releases the source, so the card stays where it was.
         if (exceedsBoardDescriptionBound(sql, descriptionByteLength(bundle.card.description))) {
           throw new ImportConflictError(409, "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.");
+        }
+        // The row bounds the gate holds creates to (`BOARD_ROW_LIMITS`), for everything the card brings; same answer as above.
+        const labelKey = (label: { name: string; color: string }) => `${label.color}:${label.name}`;
+        const knownLabels = new Set(sql.exec<{ name: string; color: string }>("SELECT name, color FROM labels").toArray().map(labelKey));
+        if (
+          exceedsBoardRowBound(sql, "cards") ||
+          exceedsBoardRowBound(sql, "checklist_items", bundle.checklistItems.length) ||
+          exceedsBoardRowBound(sql, "card_labels", bundle.labels.length) ||
+          exceedsBoardRowBound(sql, "labels", new Set(bundle.labels.map(labelKey).filter((key) => !knownLabels.has(key))).size)
+        ) {
+          throw new ImportConflictError(409, "The destination board is at its size limit. Delete archived tasks there first.");
         }
 
         const nowMs = Date.now();
@@ -2084,12 +2110,9 @@ export class BoardDO extends DurableObject<Env> {
           );
         }
 
+        // Each insert consumes its lease: trigger `attachments_preserve_imported_object` deletes the staged row.
         for (const att of bundle.attachments) {
           const destObjectKey = resolvedDestKeys.get(att.id)!;
-          sql.exec(
-            "DELETE FROM attachment_cleanup WHERE object_key = ? AND reason = 'staged' AND claim_token IS NULL AND deleted_at IS NULL",
-            destObjectKey,
-          );
           sql.exec(
             `INSERT INTO attachments(id, card_id, file_name, content_type, size, object_key)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -2674,7 +2697,8 @@ export class BoardDO extends DurableObject<Env> {
    * branches: a pointer while any card links one, none otherwise. It reads the rows after the
    * caller's transaction has settled, so a rolled-back change leaves the pointer alone, and once
    * more after its write lands: a link or unlink of the same one that committed meanwhile may have
-   * landed its own write first, so a pointer that no longer matches is written again.
+   * landed its own write first, so a pointer that no longer matches is written again. Each pass is one
+   * D1 batch, however many refs it holds (a purge can hold hundreds).
    * Best effort, and logged: a stale pointer is dropped by the next event for its PR or branch, and
    * a missing one is re-added by the next event that names one of its cards' keys.
    */
@@ -2689,24 +2713,24 @@ export class BoardDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const boardId = knownBoardId ?? sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'").toArray()[0]?.value;
     if (!boardId) return;
-    const settle = async (table: string, column: string, repositoryId: number, ref: number | string, sync: (linked: boolean) => Promise<void>) => {
-      const holds = () => sql.exec(`SELECT 1 FROM ${table} WHERE repository_id = ? AND ${column} = ? LIMIT 1`, repositoryId, ref).toArray().length > 0;
-      const linked = holds();
-      await sync(linked);
-      if (holds() !== linked) await sync(!linked);
-    };
-    const results = await Promise.allSettled([
-      ...held.pullRequests.map(({ repositoryId, number }) =>
-        settle("card_development_pull_requests", "number", repositoryId, number, (linked) => syncPullRequestRoute(this.env, boardId, repositoryId, number, linked)),
-      ),
-      ...held.branches.map(({ repositoryId, name }) =>
-        settle("card_development_branches", "name", repositoryId, name, (linked) => syncBranchRoute(this.env, boardId, repositoryId, name, linked)),
-      ),
-    ]);
-    for (const result of results) {
-      if (result.status === "rejected") {
-        console.warn("[board] could not sync a routing pointer:", result.reason instanceof Error ? result.reason.message : result.reason);
-      }
+    const holder = (table: string, column: string, repositoryId: number, ref: number | string) => () =>
+      sql.exec(`SELECT 1 FROM ${table} WHERE repository_id = ? AND ${column} = ? LIMIT 1`, repositoryId, ref).toArray().length > 0;
+    const refs = [
+      ...held.pullRequests.map(({ repositoryId, number }) => ({
+        holds: holder("card_development_pull_requests", "number", repositoryId, number),
+        statement: (linked: boolean) => pullRequestRouteStatement(this.env, boardId, repositoryId, number, linked),
+      })),
+      ...held.branches.map(({ repositoryId, name }) => ({
+        holds: holder("card_development_branches", "name", repositoryId, name),
+        statement: (linked: boolean) => branchRouteStatement(this.env, boardId, repositoryId, name, linked),
+      })),
+    ];
+    try {
+      const linked = refs.map((ref) => ref.holds());
+      await batchRoutes(this.env, refs.map((ref, i) => ref.statement(linked[i]!)));
+      await batchRoutes(this.env, refs.flatMap((ref, i) => (ref.holds() === linked[i] ? [] : [ref.statement(!linked[i])])));
+    } catch (err) {
+      console.warn("[board] could not sync routing pointers:", err instanceof Error ? err.message : err);
     }
   }
 

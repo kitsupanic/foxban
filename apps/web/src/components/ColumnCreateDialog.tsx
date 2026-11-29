@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 export interface ColumnCreateDialogProps {
   /**
@@ -49,7 +50,7 @@ export function ColumnCreateDialog({
   // while nothing has been sent, and the trap keeps focus inside the panel.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         onCancel();

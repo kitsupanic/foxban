@@ -1,20 +1,10 @@
+import { COMMON_PASSWORDS } from "./common-passwords";
+
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 256;
 
-const DENYLIST = new Set([
-  "password",
-  "password1",
-  "password123",
-  "12345678",
-  "123456789",
-  "1234567890",
-  "qwertyui",
-  "qwerty123",
-  "letmein!",
-  "welcome1",
-  "admin123",
-  "iloveyou",
-]);
+/** A common word and then at most six digits or symbols (`password1!`, `summer2024`): the word is group 1. */
+const WORD_WITH_SUFFIX = /^(.*[a-z])[^a-z]{1,6}$/;
 
 const DIGITS = "0123456789";
 const DIGITS_REV = "9876543210";
@@ -51,7 +41,9 @@ export function newPasswordProblem(password: string): string | null {
 
   const lower = password.toLowerCase();
 
-  if (DENYLIST.has(lower)) {
+  // Only the whole password, or the whole of it but a short trailing suffix, is compared, so a longer passphrase that
+  // merely contains a common word is never refused.
+  if (COMMON_PASSWORDS.has(lower) || COMMON_PASSWORDS.has(WORD_WITH_SUFFIX.exec(lower)?.[1] ?? "")) {
     return "Choose a less predictable password.";
   }
 

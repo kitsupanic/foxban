@@ -133,7 +133,7 @@ describe("member directory current access", () => {
       // Both are members of the board's workspace and hold no board row; each is offered the other, never themselves.
       expect(body.candidates.map((candidate) => candidate.id)).toEqual([other.id]);
       for (const candidate of body.candidates) {
-        expect(Object.keys(candidate).sort()).toEqual(["avatarVersion", "email", "githubLogin", "id", "name"]);
+        expect(Object.keys(candidate).sort()).toEqual(["avatarVersion", "email", "emailSince", "githubLogin", "id", "name"]);
       }
     }
     const client = new Client({ name: "directory-owner", version: "1.0.0" });

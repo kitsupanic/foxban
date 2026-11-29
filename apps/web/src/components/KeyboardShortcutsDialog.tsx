@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 export interface KeyboardShortcutsDialogProps {
   /** The Add column row exists only for a reader who can create one. */
@@ -25,7 +26,7 @@ export function KeyboardShortcutsDialog({ canManageColumns, onClose }: KeyboardS
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         onClose();
         return;

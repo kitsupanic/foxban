@@ -1,7 +1,8 @@
-import { TRANSFER_TERMINAL_CODE, rewriteAttachmentUrls } from "@foxban/shared";
+import { TRANSFER_TERMINAL_CODE, rewriteAttachmentUrls, type CardDevelopment } from "@foxban/shared";
 import { attachmentTransferObjectKey } from "./attachment-lifecycle";
 import type { CardTransferReceipt, PreparedCardTransferBundle } from "./board-api";
 import { boardClient, type Reply } from "./board-client";
+import type { BranchWrite, PullRequestWrite } from "./development-info";
 
 /**
  * The card transfer coordinator (ADRs 0038, 0048, 0061): the one place that knows
@@ -25,6 +26,8 @@ export interface SourceParticipant {
   finalize(): Promise<Reply>;
   /** 2xx: the lock was cleared. 409 from a local adapter: the lock moved on. */
   release(): Promise<Reply>;
+  /** The card's pull requests and branches now; null when the card is gone. Throws when the board cannot answer. */
+  development(): Promise<CardDevelopment | null>;
 }
 
 export interface DestinationParticipant {
@@ -39,6 +42,11 @@ export interface DestinationParticipant {
     assigneeId: string | null;
     bundle: PreparedCardTransferBundle;
   }): Promise<Reply<ErrorBody & { receipt?: CardTransferReceipt }>>;
+  /** The imported card's pull requests and branches; null when it is missing or archived. Throws when the board cannot answer. */
+  development(): Promise<CardDevelopment | null>;
+  /** A webhook-shaped write to the destination board. Throws when the board refuses it. */
+  writePullRequest(write: PullRequestWrite): Promise<unknown>;
+  writeBranch(write: BranchWrite): Promise<unknown>;
 }
 
 export type RunOutcome =
@@ -107,8 +115,33 @@ function importRefusal({ status, body }: Reply): Refused {
 }
 
 /**
+ * Webhooks keep linking the locked source card after prepare took the bundle (a push to
+ * `fox-5-fix` names the old key), and finalize deletes those rows. So before finalize every pull
+ * request and branch the source card holds that the destination card lacks is written to the
+ * destination like a webhook naming its new task number. Updates of links the destination already
+ * holds are left to the next event, which reaches it through the pointer the import wrote.
+ * A link that lands after these reads and before finalize is still lost.
+ */
+async function carryLateLinks(source: SourceParticipant, destination: DestinationParticipant, taskNumber: number): Promise<void> {
+  const [held, landed] = await Promise.all([source.development(), destination.development()]);
+  if (!held || !landed) return;
+  const pullRequests = new Set(landed.pullRequests.map((pr) => `${pr.repositoryId}#${pr.number}`));
+  const branches = new Set(landed.branches.map((branch) => `${branch.repositoryId}:${branch.name}`));
+  for (const pullRequest of held.pullRequests) {
+    if (pullRequests.has(`${pullRequest.repositoryId}#${pullRequest.number}`)) continue;
+    await destination.writePullRequest({ pullRequest, taskNumbers: [taskNumber] });
+  }
+  for (const { repositoryId, repository, name, ...head } of held.branches) {
+    if (branches.has(`${repositoryId}:${name}`)) continue;
+    // The source's `observedAt` is not on the read. 1 orders this copy before every real read: it
+    // overwrites no row another destination card holds, and the next event for the branch replaces it.
+    await destination.writeBranch({ repositoryId, repository, name, head, observedAt: 1, taskNumbers: [taskNumber] });
+  }
+}
+
+/**
  * Run one transfer: receipt lookup → prepare → stage and copy attachments →
- * import → finalize. A failure after prepare compensates: fence the destination,
+ * import → carry late links → finalize. A failure after prepare compensates: fence the destination,
  * then finalize the source if the destination had committed after all, or release
  * the source lock if it is now aborted. `destinationMembers` decides whether the
  * assignee survives the move.
@@ -120,8 +153,15 @@ export async function run(
   destinationColumnId: string,
   destinationMembers: ReadonlySet<string>,
 ): Promise<RunOutcome> {
-  const finish = async (receipt: CardTransferReceipt): Promise<RunOutcome> =>
-    ok(await source.finalize()) ? { kind: "moved", receipt } : failed("transfer needs retry");
+  const finish = async (receipt: CardTransferReceipt): Promise<RunOutcome> => {
+    // Like a failed finalize: the lock stays, and a retry (or the lock's settlement, which carries nothing) finishes.
+    try {
+      await carryLateLinks(source, destination, receipt.taskNumber);
+    } catch {
+      return failed("transfer needs retry");
+    }
+    return ok(await source.finalize()) ? { kind: "moved", receipt } : failed("transfer needs retry");
+  };
 
   const compensate = async (refusal: Refused): Promise<RunOutcome> => {
     const answer = await fence(destination, ids);
@@ -219,14 +259,19 @@ export function boardSource(env: Env, ids: TransferIds, userId: string): SourceP
     prepare: () => board.prepare(userId, body),
     finalize: () => board.finalize(body),
     release: () => board.release(body),
+    development: () => boardClient(env, ids.sourceBoardId).cardDevelopment(ids.cardId),
   };
 }
 
 /** The destination board over its internal endpoints, plus the R2 copy into it. `userId` is needed only to stage and import. */
 export function boardDestination(env: Env, ids: TransferIds, userId?: string): DestinationParticipant {
-  const board = boardClient(env, ids.destinationBoardId).transfer;
+  const client = boardClient(env, ids.destinationBoardId);
+  const board = client.transfer;
   const operation = { transferId: ids.transferId, sourceBoardId: ids.sourceBoardId, cardId: ids.cardId };
   return {
+    development: () => client.cardDevelopment(ids.cardId),
+    writePullRequest: (write) => client.writePullRequest(write),
+    writeBranch: (write) => client.writeBranch(write),
     receipt: () => board.receipt(operation),
     abort: () => board.abort(operation),
     stageAttachment: (attachment) => board.stage(userId, attachment),

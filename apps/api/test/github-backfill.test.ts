@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { drainBackfill } from "../src/github-backfill";
+import { OPS_CEILING, drainBackfill } from "../src/github-backfill";
 import { connectRepos, disconnectRepos, enqueueBackfill } from "../src/github-repos";
 import { API, ORIGIN, OWNER, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
 
@@ -505,6 +505,60 @@ describe("a repo too big for one drain's subrequests", () => {
 
     await drainBackfill(env, 8);
     expect(await queue()).toEqual([expect.objectContaining({ id: REPO_ID, attempts: 0 })]);
+  });
+});
+
+describe("the drain's byte budget (the free plan's CPU limit)", () => {
+  const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at, cursor FROM github_backfill_queue ORDER BY repo_id").all()).results;
+
+  it("stops after a page once the cap is reached, resumes at the next page without counting an attempt, and finishes", async () => {
+    const board = await newBoard(1);
+    // 35 open PRs (two pages of 30); the oldest one, on page 2, names the card. A one-byte cap allows one page per drain.
+    fake.pulls = Array.from({ length: 35 }, (_, index): FakePull => ({
+      number: index + 1,
+      title: index === 34 ? `${board.key}-1 oldest` : "open",
+      state: "open",
+      updated: daysAgo(1 + index),
+      repo: REPO_NAME,
+    }));
+    fake.branches = [{ name: `${board.key}-1-work`, sha: "a".repeat(40) }];
+    const SMALL_ID = 102;
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: SMALL_ID, fullName: `${OWNER}/small`, private: false },
+    ]);
+    await enqueueBackfill(env, [REPO_ID, SMALL_ID]);
+    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = CASE repo_id WHEN ${REPO_ID} THEN 1 ELSE 2 END`);
+
+    // A single page bigger than the cap is still read; then the drain stops and claims nothing more.
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(fake.pullRequests).toEqual(["open page 1 updated desc"]);
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" },
+      { id: SMALL_ID, attempts: 0, at: 0, cursor: null },
+    ]);
+
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(fake.pullRequests.slice(1)).toEqual(["open page 2 updated desc"]);
+    expect(await prNumbers(board)).toEqual([35]);
+    expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "closed:1" });
+
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "branches:1" });
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(await branchNames(board)).toEqual([`${board.key}-1-work`]);
+    // The repo finished; no page was read twice.
+    expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 updated desc", "open page 2 updated desc"]);
+    expect((await queue()).map((row) => row.id)).toEqual([SMALL_ID]);
+  });
+
+  it("starts over when the repo is queued again while it waits to resume", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await env.DB.exec(`INSERT INTO github_backfill_queue(repo_id, queued_at, run_after, attempts, cursor) VALUES (${REPO_ID}, 1, 0, 0, 'closed:3')`);
+    await enqueueBackfill(env, [REPO_ID]);
+    expect((await queue())[0]).toMatchObject({ cursor: null });
   });
 });
 
