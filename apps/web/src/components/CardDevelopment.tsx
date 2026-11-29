@@ -13,6 +13,7 @@ import {
 } from "../lib/card-development";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 
 /**
  * A card's Development section (ADR 0064): the pull requests and branches webhooks
@@ -270,7 +271,7 @@ export function CardDevelopment({
                 link.change(event.target.value);
               }}
               onKeyDown={(event) => {
-                if (event.key !== "Enter") return;
+                if (event.key !== "Enter" || isComposing(event)) return;
                 event.preventDefault();
                 link.submit(repo?.id ?? null);
               }}

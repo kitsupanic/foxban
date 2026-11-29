@@ -5,6 +5,7 @@ import { DESCRIPTION_MAX_BYTES, descriptionByteLength } from "@foxban/shared";
 import { MarkdownContent, MarkdownEditor, ToolbarButton } from "./MarkdownEditor";
 import { Button } from "./ui/button";
 import { APP_UPDATE_PROMPT_ACTIVE_ATTR } from "../lib/app-update";
+import { isComposing } from "../lib/keyboard";
 import { trapTab } from "../lib/focus";
 const numberFormat = new Intl.NumberFormat("en-US");
 export const SKIP_DESCRIPTION_EDIT_CONFIRMATION_KEY =
@@ -66,7 +67,7 @@ export function DescriptionEditor({
   const priorInertRef = useRef(false);
   const pressedBackdropRef = useRef(false);
 
-  const restoreParentInertAndFocus = () => {
+  const restoreParentInert = () => {
     if (parentCardDialogRef.current) {
       if (priorInertRef.current) {
         parentCardDialogRef.current.setAttribute("inert", "");
@@ -75,6 +76,10 @@ export function DescriptionEditor({
       }
       parentCardDialogRef.current = null;
     }
+  };
+
+  const restoreParentInertAndFocus = () => {
+    restoreParentInert();
     editButtonTriggerRef.current?.focus();
   };
 
@@ -94,14 +99,7 @@ export function DescriptionEditor({
     }
     setSkipFutureConfirmation(false);
     setConfirmingEdit(false);
-    if (parentCardDialogRef.current) {
-      if (priorInertRef.current) {
-        parentCardDialogRef.current.setAttribute("inert", "");
-      } else {
-        parentCardDialogRef.current.removeAttribute("inert");
-      }
-      parentCardDialogRef.current = null;
-    }
+    restoreParentInert();
     setHasEverEdited(true);
     setEditing(true);
   };
@@ -119,16 +117,7 @@ export function DescriptionEditor({
 
     cancelButtonRef.current?.focus();
 
-    return () => {
-      if (parentCardDialogRef.current) {
-        if (priorInertRef.current) {
-          parentCardDialogRef.current.setAttribute("inert", "");
-        } else {
-          parentCardDialogRef.current.removeAttribute("inert");
-        }
-        parentCardDialogRef.current = null;
-      }
-    };
+    return restoreParentInert;
   }, [confirmingEdit]);
 
   useEffect(() => {
@@ -138,7 +127,7 @@ export function DescriptionEditor({
       if (document.documentElement.hasAttribute(APP_UPDATE_PROMPT_ACTIVE_ATTR)) {
         return;
       }
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         event.stopPropagation();
         closeConfirmation();

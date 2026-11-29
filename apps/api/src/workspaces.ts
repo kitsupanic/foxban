@@ -197,9 +197,11 @@ export const workspacesRouter = new Hono<AppEnv>()
     // nothing instead of what their old role allowed. This is no directory (ADR 0072):
     // it answers only for one exact address, and never for an account that already
     // holds a membership, so the list cannot offer someone the member list already shows.
-    // Only public identity columns leave the server.
+    // Only public identity columns leave the server, and since an address is changed without verification, when
+    // the account's current one was set (`emailSince`, its signup when never changed) so a picker can show it.
     const {results}=email===""?{results:[]}:await c.env.DB.prepare(
-      `SELECT u.id,u.email,u.name,u.github_login AS githubLogin,u.avatar_version AS avatarVersion
+      `SELECT u.id,u.email,u.name,u.github_login AS githubLogin,u.avatar_version AS avatarVersion,
+              COALESCE(u.email_changed_at,u.created_at) AS emailSince
          FROM workspace_members viewer
          JOIN users u ON u.id<>viewer.user_id AND u.email=?
         WHERE viewer.workspace_id=? AND viewer.user_id=? AND viewer.role='admin'

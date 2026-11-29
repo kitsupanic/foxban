@@ -3,6 +3,7 @@ import { Check, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type { AccessAttempt } from "../lib/access-attempt";
 import {
+  candidateProvenance,
   workspaceMembershipCandidatesQuery,
   type WorkspaceMemberCandidate,
 } from "../lib/workspaces";
@@ -11,12 +12,13 @@ import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 /** A full email address; the server finds an exact match only, so this only decides when to ask. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ROW_CLASS =
-  "h-9 w-full justify-start gap-2 rounded-sm px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
+  "min-h-9 py-1 w-full justify-start gap-2 rounded-sm px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
 
 export type WorkspaceMemberDraft = { userId: string; name: string; role: "member" | "admin" };
 
@@ -104,7 +106,7 @@ export function WorkspaceAddMemberDialog({
   // panel: the same contract the other workspace dialogs use.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         onClose();
@@ -123,7 +125,7 @@ export function WorkspaceAddMemberDialog({
       listboxRef.current?.querySelector<HTMLElement>('[role="option"]')?.focus();
       return;
     }
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     if (selected) {
       submit();
@@ -247,9 +249,12 @@ export function WorkspaceAddMemberDialog({
                           avatarVersion={candidate.avatarVersion}
                           userId={candidate.id}
                         />
-                        <span className="min-w-0 flex-1 truncate text-left">
-                          <span className="text-foreground">{candidate.name}</span>{" "}
-                          <span className="text-xs text-muted-foreground">({candidate.email})</span>
+                        <span className="min-w-0 flex-1 text-left">
+                          <span className="block truncate">
+                            <span className="text-foreground">{candidate.name}</span>{" "}
+                            <span className="text-xs text-muted-foreground">({candidate.email})</span>
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">{candidateProvenance(candidate)}</span>
                         </span>
                         {attempt && <span className="shrink-0 text-xs text-muted-foreground">Adding…</span>}
                         {isSelected && <Check aria-hidden="true" className="size-3.5 shrink-0" />}

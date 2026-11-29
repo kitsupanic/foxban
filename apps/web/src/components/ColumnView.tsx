@@ -5,6 +5,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, Column, SubtaskHierarchy } from "@foxban/shared";
 import type { Member } from "../lib/api";
+import { isComposing } from "../lib/keyboard";
 import { boardAncestors, type BoardIndex, type BoardState } from "../lib/apply-mutation";
 import type { BoardCommands } from "../lib/board-commands";
 import { CardView, getCardFaceProps } from "./CardView";
@@ -207,6 +208,7 @@ export function ColumnView({
                 }
               }}
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   commitTitle();

@@ -14,8 +14,11 @@ import { Textarea } from "./ui/textarea";
 
 export type ActivityView = "all" | "comments" | "history";
 
-/** The card's comments read (ADR 0078): the live count, and whether `comments` is this card's whole thread yet. */
-export type CommentsRead = { count: number; status: "pending" | "error" | "success"; retry: () => void };
+/**
+ * The card's comments read (ADR 0078): the live count, whether its newest page has landed yet, and
+ * `older`, which loads the next older page of the thread.
+ */
+export type CommentsRead = { count: number; status: "pending" | "error" | "success"; retry: () => void; older?: OlderCardActivity };
 
 /**
  * What the panel says about the comments read, outside the history tab: "loading" in place
@@ -149,8 +152,9 @@ export function CardActivity({
     comments: `${activeCommentCount}`,
     history: `${activities.length}${moreHistory ? "+" : ""}`,
   };
-  // Comments are read whole; only the history pages, so the control sits where its older rows would land.
-  const olderControl = olderActivity && moreHistory && activityView !== "comments" && (
+  // Both the history and the comments are paged, so the controls sit where their older rows would land.
+  const olderComments = commentsRead.older;
+  const olderHistoryControl = olderActivity && moreHistory && activityView !== "comments" && (
     <div className="flex items-center gap-2">
       <Button type="button" variant="outline" size="xs" disabled={olderActivity.loading} onClick={olderActivity.load}>
         {olderActivity.loading ? "Loading older activity…" : "Show older activity"}
@@ -158,6 +162,22 @@ export function CardActivity({
       {olderActivity.failed && !olderActivity.loading && (
         <span role="alert" className="text-xs text-destructive">Could not load older activity.</span>
       )}
+    </div>
+  );
+  const olderCommentsControl = olderComments?.hasMore === true && activityView !== "history" && (
+    <div className="flex items-center gap-2">
+      <Button type="button" variant="outline" size="xs" disabled={olderComments.loading} onClick={olderComments.load}>
+        {olderComments.loading ? "Loading older comments…" : "Show older comments"}
+      </Button>
+      {olderComments.failed && !olderComments.loading && (
+        <span role="alert" className="text-xs text-destructive">Could not load older comments.</span>
+      )}
+    </div>
+  );
+  const olderControl = (olderHistoryControl || olderCommentsControl) && (
+    <div className="flex flex-wrap items-center gap-2">
+      {olderHistoryControl}
+      {olderCommentsControl}
     </div>
   );
   const notice = commentsReadNotice(commentsRead.status, activityView);

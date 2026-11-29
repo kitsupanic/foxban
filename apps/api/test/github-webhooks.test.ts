@@ -138,6 +138,19 @@ describe("repository events", () => {
     }
   });
 
+  // A repo transferred to another account keeps its row until a re-read: that account's events must not reach the cards.
+  it("drops events for a connected repo that come from another installation, changing nothing", async () => {
+    await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api`)] });
+    github.calls.length = 0;
+    for (const [event, payload] of REPO_EVENTS) {
+      const response = await deliver(event, { ...payload, installation: { id: 8 }, repository: repo(101, `Stranger/api-${event}`) });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ result: "dropped" });
+    }
+    expect(github.calls).toEqual([]);
+    expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api`]);
+  });
+
   it("answers 2xx to events it has no use for", async () => {
     const response = await deliver("star", { action: "created", repository: repo(101, `${OWNER}/api`) });
     expect(response.status).toBe(200);
@@ -192,16 +205,42 @@ describe("installing the App", () => {
 
     // Removing needs no proof of ownership, so GitHub being down doesn't stop it.
     github.owner = null;
+    github.installations = [{ id: 7, account: OWNER, repos: repositories, suspended: true }];
     expect((await deliver("installation", { action: "suspend", installation: installation(7) })).status).toBe(200);
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/other`]);
 
     github.owner = OWNER;
+    github.installations = [];
     await deliver("installation", { action: "unsuspend", installation: installation(7), repositories });
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`, `${OWNER}/other`, `${OWNER}/web`]);
 
     github.owner = null;
     await deliver("installation", { action: "deleted", installation: installation(7), repositories });
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/other`]);
+  });
+
+  it("ignores a late suspend for an installation GitHub still serves, and fails the delivery when GitHub cannot say", async () => {
+    const admin = await adminSession();
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+
+    // Delivered after the unsuspend: the token still mints, so the installation is live.
+    const late = await deliver("installation", { action: "suspend", installation: installation(7) });
+    expect(late.status).toBe(200);
+    expect(await late.json()).toEqual({ result: "ignored" });
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`]);
+
+    // A token refusal that is not "suspended" (GitHub down) keeps the repos and fails the delivery.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).includes("/access_tokens")
+        ? Response.json({ message: "Service Unavailable" }, { status: 503 })
+        : realFetch(input, init)) as typeof fetch;
+    try {
+      expect((await deliver("installation", { action: "suspend", installation: installation(7) })).status).toBe(502);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`]);
   });
 
   it("adds and removes repos as they are added to and removed from the installation", async () => {

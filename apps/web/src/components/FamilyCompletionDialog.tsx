@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { APP_UPDATE_PROMPT_ACTIVE_ATTR } from "../lib/app-update";
 import { inertElements } from "../lib/inert";
 import { Button } from "./ui/button";
+import { isComposing } from "../lib/keyboard";
 
 export function FamilyCompletionDialog({ title, count, pending, error, disabled, onChoose, onCancel, onRetry }: {
   title: string; count: number; pending: boolean; error: string | null; disabled: boolean;
@@ -20,7 +21,7 @@ export function FamilyCompletionDialog({ title, count, pending, error, disabled,
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (document.documentElement.hasAttribute(APP_UPDATE_PROMPT_ACTIVE_ATTR)) return;
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault(); event.stopImmediatePropagation();
         if (!pending) onCancel();
       } else if (event.key === "Tab") {

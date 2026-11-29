@@ -4,6 +4,7 @@ import { TRANSFER_TERMINAL_CODE } from "@foxban/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 /**
  * A terminal transfer conflict means the supplied operation id can never
@@ -85,7 +86,7 @@ export function TransferCardDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isSubmitting) return;
         event.preventDefault();
         event.stopPropagation();

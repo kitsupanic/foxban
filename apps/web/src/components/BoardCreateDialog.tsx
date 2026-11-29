@@ -10,6 +10,7 @@ import {
   DEFAULT_BOARD_ICON,
 } from "./BoardAppearanceFields";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 export interface BoardCreateDialogProps {
   workspaceName?: string;
@@ -35,7 +36,7 @@ export function BoardCreateDialog({ workspaceName, defaultAccessMode = "workspac
   useEffect(() => { nameRef.current?.focus(); }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         onCancel();

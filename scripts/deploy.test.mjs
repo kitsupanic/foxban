@@ -31,7 +31,7 @@ test("buildConfig: defaults, custom domain, app origin", () => {
   assert.equal(plain.d1_databases[0].database_id, "id1");
   assert.equal(plain.workers_dev, true);
   assert.equal(plain.routes, undefined);
-  const custom = buildConfig(base, { WORKER_NAME: "kb", CUSTOM_DOMAIN: "https://kb.example.com/", RATE_LIMIT_NAMESPACE_ID: 1002, APP_ORIGIN: "https://kb.example.com", GITHUB_APP_ID: "old-env-app" }, "id2");
+  const custom = buildConfig(base, { WORKER_NAME: "kb", CUSTOM_DOMAIN: "https://kb.example.com/", RATE_LIMIT_NAMESPACE_ID: 1002, APP_ORIGIN: "https://kb.example.com", MCP_API_ORIGIN: "https://kb.acct.workers.dev", GITHUB_APP_ID: "old-env-app" }, "id2");
   assert.equal(custom.name, "kb");
   assert.equal(custom.d1_databases[0].database_name, "kb");
   assert.equal(custom.r2_buckets[0].bucket_name, "kb-attachments");
@@ -43,9 +43,11 @@ test("buildConfig: defaults, custom domain, app origin", () => {
   assert.deepEqual(custom.routes, [{ pattern: "kb.example.com", custom_domain: true }]);
   assert.equal(custom.workers_dev, false);
   assert.equal(custom.vars.APP_ORIGIN, "https://kb.example.com");
+  assert.equal(custom.vars.MCP_API_ORIGIN, "https://kb.acct.workers.dev");
   // The GitHub App lives in D1 now (ADR 0064): an App id left in the environment is not copied into the config.
   assert.equal(custom.vars.GITHUB_APP_ID, undefined);
   assert.equal(plain.vars.APP_ORIGIN, undefined);
+  assert.equal(plain.vars.MCP_API_ORIGIN, undefined);
 });
 
 test("parseSecretNames reads `wrangler secret list` output, ignoring log noise before the JSON", () => {

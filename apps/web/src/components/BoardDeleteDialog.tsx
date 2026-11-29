@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 
 export interface BoardDeleteDialogProps {
   boardName: string;
@@ -43,7 +44,7 @@ export function BoardDeleteDialog({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         event.stopPropagation();

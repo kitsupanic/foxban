@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isComposing } from "../lib/keyboard";
 
 interface NavigationHintProps {
   label: string;
@@ -47,7 +48,7 @@ export function NavigationHint({ label, enabled = true, children }: NavigationHi
     if (!visible) return;
     const dismiss = () => setTarget(null);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isComposing(event)) return;
       dismiss();
       // A hovered label must not consume Escape from a menu or dialog that
       // currently owns the keyboard. Only its own focused control owns this key.

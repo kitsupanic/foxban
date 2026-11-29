@@ -163,7 +163,7 @@ describe("workspace membership candidates", () => {
     expect((await lookup(candidateEmail)).status).toBe(401);
     // The exact address finds exactly that account, whatever its case or padding, with the public identity fields only.
     for (const typed of [candidateEmail, candidateEmail.toUpperCase(), ` ${candidateEmail} `]) {
-      expect(await found(typed)).toEqual([{ id: candidateUser.id, email: candidateEmail, name: expect.any(String), githubLogin: null, avatarVersion: null }]);
+      expect(await found(typed)).toEqual([{ id: candidateUser.id, email: candidateEmail, name: expect.any(String), githubLogin: null, avatarVersion: null, emailSince: expect.any(Number) }]);
     }
     // No list: without an address, and for a partial address, a bare domain, a wildcard or an unknown one, nothing.
     const listed = await get(`/workspaces/${workspace}/membership-candidates`, owner);

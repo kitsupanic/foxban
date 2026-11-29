@@ -26,4 +26,6 @@ export type MemberCandidate = {
   name: string;
   githubLogin: string | null;
   avatarVersion: string | null;
+  /** When the account's current address was set (its signup when never changed). */
+  emailSince: number;
 };

@@ -1,4 +1,4 @@
-import { ActivitySchema, BoardDevelopmentSchema, CardDevelopmentSchema, CommentSchema, type Comment, type BoardDevelopment, type CardDevelopment, type Column, type DevelopmentPullRequest } from "@foxban/shared";
+import { ActivitySchema, BoardDevelopmentSchema, CardDevelopmentSchema, CommentSchema, type BoardDevelopment, type CardDevelopment, type Column, type DevelopmentPullRequest } from "@foxban/shared";
 import { z } from "zod";
 import {
   WriteBackCardSchema,
@@ -11,6 +11,7 @@ import {
   type WriteBackCard,
 } from "./board-api";
 import type { CardActivityPage } from "./activity";
+import type { CardCommentsPage } from "./board-mutations";
 import type { BranchWrite, PullRequestWrite } from "./development-info";
 import {
   INTERNAL_BOARD_ID_HEADER,
@@ -165,11 +166,14 @@ export function boardClient(env: Env, boardId: string) {
         .parse(await response.json());
     },
 
-    /** A card's comments, tombstones included (empty for an unknown card). Throws when the board cannot answer (`BoardRetryError` for its 503). */
-    async cardComments(cardId: string): Promise<Comment[]> {
-      const response = await call("cardComments", { params: { cardId } });
+    /**
+     * One page of a card's comments, tombstones included, newest page first and each page oldest first (empty for an
+     * unknown card). `nextBefore` is the `before` for the older page, null on the oldest. Throws when the board cannot answer (`BoardRetryError` for its 503).
+     */
+    async cardComments(cardId: string, before: string | null = null): Promise<CardCommentsPage> {
+      const response = await call("cardComments", { params: { cardId }, search: before === null ? undefined : { before } });
       if (!response.ok) throw await readFailure(response, "card comments");
-      return z.object({ comments: z.array(CommentSchema) }).parse(await response.json()).comments;
+      return z.object({ comments: z.array(CommentSchema), nextBefore: z.string().nullable() }).parse(await response.json());
     },
 
     async boardDevelopment(): Promise<BoardDevelopment> {

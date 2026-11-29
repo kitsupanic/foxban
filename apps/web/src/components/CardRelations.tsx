@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronDown, Link, Plus, X } from "lucide-react";
 import type { Card, CardRelation } from "@foxban/shared";
 import type { BoardCommands } from "../lib/board-commands";
+import { isComposing } from "../lib/keyboard";
 import { RELATION_OPTIONS, relationViews, cardTitle, type RelationOptionValue } from "../lib/relations";
 import { relationCardMatches } from "../lib/task-key";
 import { Button } from "./ui/button";
@@ -112,6 +113,7 @@ export function CardRelations({
               // sits on `window`, so both inner stages must stop here. Only once
               // the composer is gone does an Escape reach the modal.
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter" && matches.length > 0) add(matches[0].id);
                 if (event.key === "Escape") {
                   event.stopPropagation();

@@ -4,6 +4,7 @@ import type { BoardState } from "../lib/apply-mutation";
 import type { BoardCommands } from "../lib/board-commands";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 /** Which column starts new subtasks and which means done. No column title is interpreted as workflow semantics. */
 export function WorkflowSettings({ state, commands, connected, onClose }: { state: BoardState; commands: BoardCommands; connected: boolean; onClose: () => void }) {
@@ -27,7 +28,7 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
   // Same Escape + focus-trap shell as the other board dialogs.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
+      if (event.key === "Escape" && !isComposing(event)) { event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab" || !panelRef.current) return;
       trapTab(event, panelRef.current);
     };

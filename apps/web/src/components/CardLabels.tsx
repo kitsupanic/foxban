@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { Check, Pencil, Plus, Search, Tag, X } from "lucide-react";
 import type { Label, LabelColor } from "@foxban/shared";
 import type { BoardCommands } from "../lib/board-commands";
+import { isComposing } from "../lib/keyboard";
 import type { CardLabelView } from "../lib/apply-mutation";
 import { LABEL_COLORS, LABEL_COLOR_META } from "../lib/labels";
 import { restoreFocusSoon } from "../lib/focus";
@@ -242,7 +243,7 @@ export function CardLabels({
         </ul>
       )}
       <div ref={labelRootRef} className="relative" onKeyDown={(event) => {
-        if (!composingLabel) return;
+        if (!composingLabel || isComposing(event)) return;
         if (event.key === "Escape") { onLabelPaneEscape(event); return; }
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         if (creatingLabel || editingLabel) return;
@@ -284,7 +285,7 @@ export function CardLabels({
                       else setNewLabelName(event.target.value);
                     }}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") { event.preventDefault(); editingLabel ? saveLabelEdit(editingLabel) : createLabel(); }
+                      if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); editingLabel ? saveLabelEdit(editingLabel) : createLabel(); }
                     }} className="h-8 text-base sm:text-sm text-foreground" />
                 </label>
                 <div className="flex flex-col gap-1"><span className="text-xs text-muted-foreground">Color</span>
@@ -326,7 +327,7 @@ export function CardLabels({
                   <Input ref={labelSearchRef} autoFocus type="search" aria-label="Search labels" placeholder="Search labels…"
                     value={labelQuery} onChange={(event) => setLabelQuery(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && filteredLabels[0]) { event.preventDefault(); toggleLabel(filteredLabels[0].id); }
+                      if (event.key === "Enter" && filteredLabels[0] && !isComposing(event)) { event.preventDefault(); toggleLabel(filteredLabels[0].id); }
                     }} className="h-8 pl-7 text-base sm:text-sm" />
                 </div>
                 <div className="px-1 pb-1">

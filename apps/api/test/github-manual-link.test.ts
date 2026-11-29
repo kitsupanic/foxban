@@ -439,13 +439,26 @@ describe("the routing pointer", () => {
     const real = await runInDurableObject(stub, (instance) => {
       const target = instance as unknown as WithEnv;
       const original = target.env;
+      // A gated statement keeps its real bound one, so the pointer batches the board sends are gated too.
+      type Gated = { gatedSql: string; bound: D1PreparedStatement; run: () => Promise<unknown> };
       const db = new Proxy(original.DB, {
         get(inner, property) {
           if (property === "prepare") {
             return (sql: string) => {
               const statement = inner.prepare(sql);
               if (!/^(INSERT OR IGNORE INTO|DELETE FROM) github_pr_routes/.test(sql)) return statement;
-              return { bind: (...values: unknown[]) => ({ run: async () => (await gate(sql), statement.bind(...values).run()) }) };
+              return {
+                bind: (...values: unknown[]): Gated => {
+                  const bound = statement.bind(...values);
+                  return { gatedSql: sql, bound, run: async () => (await gate(sql), bound.run()) };
+                },
+              };
+            };
+          }
+          if (property === "batch") {
+            return async (statements: Array<D1PreparedStatement | Gated>) => {
+              for (const statement of statements) if ("gatedSql" in statement) await gate(statement.gatedSql);
+              return inner.batch(statements.map((statement) => ("gatedSql" in statement ? statement.bound : statement)));
             };
           }
           const value = Reflect.get(inner, property);

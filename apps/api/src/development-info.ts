@@ -37,8 +37,6 @@ export type PullRequestWrite = z.infer<typeof PullRequestWriteSchema>;
 export type PullRequestWriteResult = {
   /** Cards whose development info this write changed. */
   changedCardIds: string[];
-  /** Whether the board links the pull request to any card after the write. */
-  linked: boolean;
 };
 
 /** Whether the stored row already says what this pull request says now, so rewriting it would change nothing. */
@@ -89,7 +87,7 @@ export function writePullRequest(sql: SqlStorage, { pullRequest, taskNumbers }: 
     storePullRequest(sql, cardId, pullRequest);
     changedCardIds.push(cardId);
   }
-  return { changedCardIds, linked: targets.size > 0 };
+  return { changedCardIds };
 }
 
 function storePullRequest(sql: SqlStorage, cardId: string, pullRequest: DevelopmentPullRequest): void {
@@ -137,11 +135,6 @@ export function recordUnlink(sql: SqlStorage, cardId: string, kind: UnlinkKind, 
   sql.exec("INSERT OR IGNORE INTO card_development_unlinks(card_id, kind, repository_id, ref) VALUES (?, ?, ?, ?)", cardId, kind, repositoryId, ref);
 }
 
-/** Whether any card on this board still links the pull request, which decides its routing row. */
-function pullRequestStillLinked(sql: SqlStorage, repositoryId: number, number: number): boolean {
-  return sql.exec("SELECT 1 FROM card_development_pull_requests WHERE repository_id = ? AND number = ? LIMIT 1", repositoryId, number).toArray().length > 0;
-}
-
 /**
  * A member links a pull request to a card by hand: it counts as a link with no key
  * match. It lifts the card's tombstone for that PR, and stores the state the Worker
@@ -175,13 +168,13 @@ export function unlinkPullRequestFromCard(
   cardId: string,
   repositoryId: number,
   number: number,
-): { unlinked: boolean; stillLinked: boolean } {
+): { unlinked: boolean } {
   const removed =
     sql.exec("DELETE FROM card_development_pull_requests WHERE card_id = ? AND repository_id = ? AND number = ?", cardId, repositoryId, number).rowsWritten > 0 ||
     // An old association nobody has opened yet counts as linked: unlinking it tombstones it.
     sql.exec("SELECT 1 FROM card_github_pull_requests WHERE card_id = ? AND repository_id = ? AND pull_number = ?", cardId, repositoryId, number).toArray().length > 0;
   if (removed) recordUnlink(sql, cardId, "pull_request", repositoryId, String(number));
-  return { unlinked: removed, stillLinked: pullRequestStillLinked(sql, repositoryId, number) };
+  return { unlinked: removed };
 }
 
 /**
@@ -300,14 +293,7 @@ export type BranchWrite = z.infer<typeof BranchWriteSchema>;
 export type BranchWriteResult = {
   /** Cards whose development info this write changed. */
   changedCardIds: string[];
-  /** Whether the board has any card linking the branch after the write, which decides its routing row. */
-  linked: boolean;
 };
-
-/** Whether any card on this board still links the branch. */
-function branchStillLinked(sql: SqlStorage, repositoryId: number, name: string): boolean {
-  return sql.exec("SELECT 1 FROM card_development_branches WHERE repository_id = ? AND name = ? LIMIT 1", repositoryId, name).toArray().length > 0;
-}
 
 /**
  * Applies one re-read of a branch. A row is replaced only by a read that began no
@@ -315,12 +301,7 @@ function branchStillLinked(sql: SqlStorage, repositoryId: number, name: string):
  * settle on the newest read. Cards are told only when the shown commit or repo name changed.
  * Runs inside the caller's transaction.
  */
-export function writeBranch(sql: SqlStorage, write: BranchWrite): BranchWriteResult {
-  const changedCardIds = writeBranchRows(sql, write);
-  return { changedCardIds, linked: branchStillLinked(sql, write.repositoryId, write.name) };
-}
-
-function writeBranchRows(sql: SqlStorage, { repositoryId, repository, name, head, observedAt, taskNumbers }: BranchWrite): string[] {
+export function writeBranch(sql: SqlStorage, { repositoryId, repository, name, head, observedAt, taskNumbers }: BranchWrite): BranchWriteResult {
   type Stored = DevelopmentBranch & { cardId: string; observedAt: number };
   const stored = new Map(
     sql
@@ -341,7 +322,7 @@ function writeBranchRows(sql: SqlStorage, { repositoryId, repository, name, head
       sql.exec("DELETE FROM card_development_branches WHERE card_id = ? AND repository_id = ? AND name = ?", cardId, repositoryId, name);
       changedCardIds.push(cardId);
     }
-    return changedCardIds;
+    return { changedCardIds };
   }
 
   const targets = new Set(stored.keys());
@@ -376,14 +357,14 @@ function writeBranchRows(sql: SqlStorage, { repositoryId, repository, name, head
     );
     if (!row || row.sha !== head.sha || row.message !== head.message || row.repository !== repository || row.url !== head.url) changedCardIds.push(cardId);
   }
-  return changedCardIds;
+  return { changedCardIds };
 }
 
 /** Drops the card's link to a branch and records the tombstone. `unlinked` is false when the card did not link it. */
-export function unlinkBranchFromCard(sql: SqlStorage, cardId: string, repositoryId: number, name: string): { unlinked: boolean; stillLinked: boolean } {
+export function unlinkBranchFromCard(sql: SqlStorage, cardId: string, repositoryId: number, name: string): { unlinked: boolean } {
   const removed = sql.exec("DELETE FROM card_development_branches WHERE card_id = ? AND repository_id = ? AND name = ?", cardId, repositoryId, name).rowsWritten > 0;
   if (removed) recordUnlink(sql, cardId, "branch", repositoryId, name);
-  return { unlinked: removed, stillLinked: branchStillLinked(sql, repositoryId, name) };
+  return { unlinked: removed };
 }
 
 /** A branch row as it travels with its card in a transfer bundle: `observedAt` too, so the read that ordered it on the source still orders it on the destination. */

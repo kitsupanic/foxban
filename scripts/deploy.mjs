@@ -95,6 +95,7 @@ export function buildConfig(base, env, d1Id) {
   cfg.ratelimits = base.ratelimits.map((r, i) => ({ ...r, namespace_id: firstNamespace ? String(firstNamespace + i) : r.namespace_id }));
   cfg.vars = { ...base.vars };
   if (env.APP_ORIGIN) cfg.vars.APP_ORIGIN = env.APP_ORIGIN;
+  if (env.MCP_API_ORIGIN) cfg.vars.MCP_API_ORIGIN = env.MCP_API_ORIGIN;
   const domain = env.CUSTOM_DOMAIN?.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   if (domain) {
     cfg.workers_dev = false;

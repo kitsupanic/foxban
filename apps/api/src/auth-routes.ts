@@ -147,12 +147,22 @@ export const authRouter = new Hono<AppEnv>()
     const user = toAuthUser(c.env, { id: crypto.randomUUID(), email, name, githubLogin: null, avatarVersion: null, timezone: null, hasPassword: true });
     const now = Date.now();
     try {
-      if (user.isAdmin) {
+      // A listed address an email change moved off (an entry nobody removed after its Admin changed address) is
+      // no longer the deployer's word for whoever claims it next. Admin access follows the address, so not even an
+      // invite opens it: it signs up again only once the deployer takes it off ADMIN_EMAILS.
+      const listed = user.isAdmin
+        ? await c.env.DB.prepare(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1) AS taken, EXISTS (SELECT 1 FROM released_emails WHERE email = ?1) AS released",
+          )
+            .bind(email)
+            .first<{ taken: number; released: number }>()
+        : null;
+      // A taken admin address answers as any address without an invite does, so the
+      // signup form does not say which listed admins already have an account.
+      if (listed?.taken || listed?.released) return c.json(INVITE_REQUIRED, 403);
+      if (listed) {
         // ADMIN_EMAILS is the authorization; an invite passed anyway is ignored
         // and left unspent, so nobody has to mint one for the first account.
-        // A taken admin address answers as any address without an invite does, so the
-        // signup form does not say which listed admins already have an account.
-        if (await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first()) return c.json(INVITE_REQUIRED, 403);
         await c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
           .bind(user.id, email, name, await hashPassword(password), now)
           .run();
@@ -249,12 +259,19 @@ export const authRouter = new Hono<AppEnv>()
       }
 
       try {
-        const { meta } = await c.env.DB.prepare(
-          "UPDATE users SET email = ? WHERE id = ? AND password_hash = ?",
-        )
-          .bind(nextEmail, user.id, verifiedHash)
-          .run();
-        if (meta.changes === 0) {
+        const now = Date.now();
+        const [, updated] = await c.env.DB.batch([
+          // The address moved off is remembered, read from the row inside the same batch so it is the one this change
+          // replaces: a listed admin address left behind must not admit a stranger's no-invite signup (see /auth/signup).
+          c.env.DB.prepare(
+            "INSERT OR REPLACE INTO released_emails (email, released_at) SELECT email, ? FROM users WHERE id = ? AND password_hash = ? AND email <> ?",
+          ).bind(now, user.id, verifiedHash, nextEmail),
+          // `email_changed_at` is what the add-member pickers show ("email since"), so a no-op change leaves it.
+          c.env.DB.prepare(
+            "UPDATE users SET email_changed_at = CASE WHEN email = ?1 THEN email_changed_at ELSE ?2 END, email = ?1 WHERE id = ?3 AND password_hash = ?4",
+          ).bind(nextEmail, now, user.id, verifiedHash),
+        ]);
+        if (updated?.meta.changes !== 1) {
           return c.json({ error: "invalid credentials" }, 401);
         }
       } catch (error) {

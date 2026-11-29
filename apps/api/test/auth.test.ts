@@ -177,7 +177,7 @@ describe("signup and login", () => {
     });
     expect(short.status).toBe(400);
 
-    for (const weak of ["11111111", "abababab", "abcdefgh", "password1"]) {
+    for (const weak of ["11111111", "abababab", "abcdefgh", "password1", "Summer2024"]) {
       const res = await post("/auth/signup", {
         email: `weak-${weak}@foxban.test`,
         name: "Weak",
@@ -988,7 +988,7 @@ describe("boards and membership", () => {
 
     // Candidate objects expose ONLY public identity fields { id, email, name, githubLogin }
     for (const candidate of initialBody.candidates) {
-      expect(Object.keys(candidate).sort()).toEqual(["avatarVersion", "email", "githubLogin", "id", "name"]);
+      expect(Object.keys(candidate).sort()).toEqual(["avatarVersion", "email", "emailSince", "githubLogin", "id", "name"]);
       expect(typeof candidate.id).toBe("string");
       expect(typeof candidate.email).toBe("string");
       expect(typeof candidate.name).toBe("string");
@@ -1040,7 +1040,7 @@ describe("boards and membership", () => {
     // The exact address finds exactly that account, whatever its case or padding, with the public identity fields only.
     for (const typed of ["outsider-lookup@user.test", "Outsider-Lookup@User.Test", " outsider-lookup@user.test "]) {
       const found = await candidates(`?email=${encodeURIComponent(typed)}`);
-      expect(found).toEqual([{ id: outsiderId, email: "outsider-lookup@user.test", name: "Outsider Lookup", githubLogin: null, avatarVersion: null }]);
+      expect(found).toEqual([{ id: outsiderId, email: "outsider-lookup@user.test", name: "Outsider Lookup", githubLogin: null, avatarVersion: null, emailSince: expect.any(Number) }]);
     }
 
     // A partial address, a bare domain, a wildcard and an unknown address find nothing.
@@ -1549,6 +1549,39 @@ describe("profile", () => {
     });
     expect((await post("/auth/login", { email: "user-rej@user.test", password: PASSWORD })).status).toBe(200);
     expect((await get("/invites", userCookie)).status).toBe(403);
+  });
+
+  it("keeps an admin address an email change moved off from admitting a no-invite signup", async () => {
+    // Listed (admin-signups.ts) and signed up; the address it moves to is listed too, as the deployer would add it.
+    const admin = await signup("moving-admin-old@foxban.test", "Moving Admin");
+    env.ADMIN_EMAILS += ",moving-admin-new@foxban.test";
+    const moved = await post("/auth/email", { email: "moving-admin-new@foxban.test", currentPassword: PASSWORD }, admin);
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({ email: "moving-admin-new@foxban.test", isAdmin: true });
+
+    // The old address is still on the list but nobody holds it: a stranger without an invite is refused, as any address is.
+    const stranger = await post("/auth/signup", { email: "moving-admin-old@foxban.test", name: "Stranger", password: PASSWORD });
+    expect(stranger.status).toBe(403);
+    expect(await stranger.json()).toEqual({ error: "a valid invite is required to sign up" });
+    expect(await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind("moving-admin-old@foxban.test").first()).toBeNull();
+
+    // A listed address nobody ever moved off still signs up without one.
+    expect((await post("/auth/signup", { email: "never-moved-admin@foxban.test", name: "Fresh", password: PASSWORD })).status).toBe(200);
+
+    // Admin access follows the address, so not even an invite opens it, and the invite stays unspent.
+    const invite = await mintInvite(admin);
+    const invited = await post("/auth/signup", { email: "moving-admin-old@foxban.test", name: "Invited", password: PASSWORD, invite });
+    expect(invited.status).toBe(403);
+    expect(await env.DB.prepare("SELECT used_at FROM invites WHERE token_hash = ?").bind(await sha256Hex(invite)).first<{ used_at: number | null }>()).toMatchObject({ used_at: null });
+  });
+
+  it("records when the address was set, and leaves it on a change to the same address", async () => {
+    const cookie = await signup("email-since@foxban.test");
+    const changedAt = () => env.DB.prepare("SELECT email_changed_at AS at FROM users WHERE email = ?").bind("email-since@foxban.test").first<{ at: number | null }>();
+    expect(await changedAt()).toEqual({ at: null });
+    expect((await post("/auth/email", { email: "email-since@foxban.test", currentPassword: PASSWORD }, cookie)).status).toBe(200);
+    expect(await changedAt()).toEqual({ at: null });
+    expect(await env.DB.prepare("SELECT 1 FROM released_emails WHERE email = ?").bind("email-since@foxban.test").first()).toBeNull();
   });
 
   it("verifies current password, preserves active session, revokes concurrent sessions, and updates login credentials", async () => {

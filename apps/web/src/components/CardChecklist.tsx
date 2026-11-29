@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { ArrowUpRight, Plus, SquareCheck, X } from "lucide-react";
 import type { Card, ChecklistItem } from "@foxban/shared";
 import type { BoardCommands } from "../lib/board-commands";
+import { isComposing } from "../lib/keyboard";
 import type { Checklist } from "../lib/checklist";
 import { restoreFocusSoon } from "../lib/focus";
 import { Button } from "./ui/button";
@@ -111,6 +112,7 @@ export function CardChecklist({
                 }}
                 onBlur={() => { if (!checklist.edit.error) checklist.commitEdit(item); }}
                 onKeyDown={(event) => {
+                  if (isComposing(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     checklist.commitEdit(item);
@@ -186,7 +188,7 @@ export function CardChecklist({
           value={checklist.newItem}
           readOnly={checklist.add.pending}
           onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
+            if (event.key !== "Escape" || isComposing(event)) return;
             event.stopPropagation();
             if (items.length > 0 || checklist.newItem !== "") return;
             event.preventDefault();

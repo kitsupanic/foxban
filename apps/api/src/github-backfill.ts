@@ -15,10 +15,10 @@ import { extractTaskKeys } from "./task-keys";
  * How it runs. The repo is the unit of work and a row in `github_backfill_queue` is the
  * work: the webhook that connects repos enqueues them (`enqueueBackfill`, in github-repos.ts)
  * and drains the queue in `ctx.waitUntil` (never inside the 10 s GitHub allows the delivery),
- * and the every-minute cron drains whatever is left, including repos the Admin page's re-read
+ * and the two-minute backfill cron drains whatever is left, including repos the Admin page's re-read
  * enqueued after a missed webhook. A drain claims one due repo at a time with
- * a lease (`run_after`), and stops claiming when it has used up its wall-clock or
- * subrequest budget, so one Worker invocation stays far under the 1000-subrequest limit
+ * a lease (`run_after`), and stops claiming when it has used up its wall-clock,
+ * subrequest or parsed-bytes budget (the last saves where the repo stopped, so the next drain resumes it), so one Worker invocation stays far under the 1000-subrequest limit
  * however many repos wait. A GitHub rate limit holds the repo, and stops the drain, until
  * `Retry-After` has passed; any other failure, and a repo too big for one drain's subrequests,
  * retries with growing delay and then gives up. Re-running a repo after a partial run is safe because every write is idempotent.
@@ -47,10 +47,34 @@ const MAX_PAGES = 10;
 const MAX_PR_PAGES = 34;
 const MAX_KEYED = 100;
 
-/** A drain's running subrequest count and its ceiling (a parameter of `drainBackfill` so a test can make it small). */
-type Budget = { ops: number; ceiling: number };
+/**
+ * A drain stops before its next list page once it has parsed this much GitHub JSON: on the free plan's 10 ms CPU limit
+ * a repo with ~150 PRs (~3.5 MB) killed every run. The page is the unit, so a run always reads at least one, however big.
+ */
+const BYTE_BUDGET = 1024 * 1024;
+
+/**
+ * A drain's running subrequest count and its ceiling, and the GitHub JSON it has parsed and its cap
+ * (parameters of `drainBackfill` so a test can make them small).
+ */
+type Budget = { ops: number; ceiling: number; bytes: number; byteCap: number };
 /** Thrown inside a repo's run when its next step could cross the ceiling. */
 class BudgetSpent extends Error {}
+/** Where a repo's run resumes: the list and the page to read next (stored in `github_backfill_queue.cursor` as `open:3`). */
+type Cursor = { list: "open" | "closed" | "branches"; page: number };
+/** Thrown before a list page once the drain's parsed bytes reached its cap: the run saves `cursor` and the next drain resumes there. */
+class BytesSpent extends Error {
+  constructor(readonly cursor: Cursor) {
+    super("byte budget spent");
+  }
+}
+function checkBytes(budget: Budget, cursor: Cursor): void {
+  if (budget.bytes >= budget.byteCap) throw new BytesSpent(cursor);
+}
+function parseCursor(stored: string | null): Cursor | null {
+  const match = /^(open|closed|branches):([1-9]\d{0,3})$/.exec(stored ?? "");
+  return match ? { list: match[1] as Cursor["list"], page: Number(match[2]) } : null;
+}
 
 /** The free plan's per-invocation subrequest cap: `fetch` throws a plain Error once it is hit. Same meaning as `BudgetSpent`. */
 function isSubrequestCap(error: unknown): boolean {
@@ -61,7 +85,7 @@ function reserve(budget: Budget, worst: number): void {
 }
 
 /** `requestedAt` is the row's `requested_at` as the claim read it: an enqueue after the claim moves it (see `finish`). */
-type Claimed = { repoId: number; attempts: number; requestedAt: number; fullName: string; installationId: number } | "gone" | null;
+type Claimed = { repoId: number; attempts: number; requestedAt: number; cursor: Cursor | null; fullName: string; installationId: number } | "gone" | null;
 
 /**
  * Takes the oldest due repo and leases it. The claim itself counts as an attempt (`attempts` is the new count).
@@ -76,17 +100,17 @@ async function claim(env: Env, now: number): Promise<Claimed> {
   const row = await env.DB.prepare(
     `UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts + 1
       WHERE repo_id = (SELECT repo_id FROM github_backfill_queue WHERE run_after <= ?1 ORDER BY queued_at, repo_id LIMIT 1)
-      RETURNING repo_id AS repoId, attempts, requested_at AS requestedAt`,
+      RETURNING repo_id AS repoId, attempts, requested_at AS requestedAt, cursor`,
   )
     .bind(now, now + LEASE_MS)
-    .first<{ repoId: number; attempts: number; requestedAt: number }>();
+    .first<{ repoId: number; attempts: number; requestedAt: number; cursor: string | null }>();
   if (!row) return null;
   const repo = await findConnectedRepo(env, { id: row.repoId });
   if (!repo) {
     await finish(env, row.repoId, row.requestedAt);
     return "gone";
   }
-  return { ...row, fullName: repo.fullName, installationId: repo.installationId };
+  return { ...row, cursor: parseCursor(row.cursor), fullName: repo.fullName, installationId: repo.installationId };
 }
 
 /**
@@ -97,8 +121,16 @@ async function claim(env: Env, now: number): Promise<Claimed> {
 const finish = (env: Env, repoId: number, requestedAt: number) =>
   env.DB.batch([
     env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id = ?1 AND requested_at = ?2").bind(repoId, requestedAt),
-    env.DB.prepare("UPDATE github_backfill_queue SET run_after = 0, attempts = 0, queued_at = ?2 WHERE repo_id = ?1").bind(repoId, Date.now()),
+    env.DB.prepare("UPDATE github_backfill_queue SET run_after = 0, attempts = 0, queued_at = ?2, cursor = NULL WHERE repo_id = ?1").bind(repoId, Date.now()),
   ]);
+/**
+ * Ends a run that spent the drain's bytes: due again now, its attempt refunded (not a failure), resuming at `cursor`,
+ * unless the repo was queued again since the claim (then from the start, as `finish` would redo it).
+ */
+const pause = (env: Env, repoId: number, requestedAt: number, cursor: Cursor) =>
+  env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts - 1, cursor = CASE WHEN requested_at = ?3 THEN ?4 END WHERE repo_id = ?1")
+    .bind(repoId, Date.now(), requestedAt, `${cursor.list}:${cursor.page}`)
+    .run();
 /** Makes the repo due again at `at`; `refund` takes back the attempt its claim counted (a rate limit is not a failure). */
 const holdUntil = (env: Env, repoId: number, at: number, refund = false) =>
   env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts - ?3 WHERE repo_id = ?1").bind(repoId, at, refund ? 1 : 0).run();
@@ -116,7 +148,7 @@ const ListedPullRequestSchema = z.object({
 /** Every board with a key (`keyedBoards`), read once per repo run. */
 type Boards = Array<{ id: string; boardKey: string }>;
 
-async function backfillPullRequests(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, cutoff: number, budget: Budget): Promise<void> {
+async function backfillPullRequests(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, cutoff: number, budget: Budget, from: Cursor | null): Promise<void> {
   const boardKeys = new Set(boards.map((board) => board.boardKey));
   // PRs linked by hand have no key in their text: the routing table is how the webhook finds them, so it is how the repair does (one read for the repo).
   reserve(budget, 1);
@@ -128,11 +160,14 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   budget.ops += 1;
   const routed = new Set(routes.map((route) => route.number));
   let keyed = 0;
-  for (const state of ["open", "closed"] as const) {
+  // A resumed run skips the lists and pages an earlier run finished (MAX_KEYED then counts from this run).
+  const states = from?.list === "closed" ? (["closed"] as const) : (["open", "closed"] as const);
+  for (const state of states) {
     let pastWindow = false;
-    for (let page = 1; page <= MAX_PR_PAGES && !pastWindow; page++) {
+    for (let page = from?.list === state ? from.page : 1; page <= MAX_PR_PAGES && !pastWindow; page++) {
+      checkBytes(budget, { list: state, page });
       reserve(budget, 1);
-      const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE);
+      const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE, budget);
       budget.ops += 1;
       for (const item of items) {
         const listed = ListedPullRequestSchema.safeParse(item);
@@ -165,10 +200,12 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
 
 async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, budget: Budget): Promise<void> {
   const boardKeys = new Set(boards.map((board) => board.boardKey));
+  // The branch names are gathered in one go (they are small: 30 pages of names stay far under the byte cap), so this phase resumes from its start.
+  checkBytes(budget, { list: "branches", page: 1 });
   const names: string[] = [];
   for (let page = 1; page <= MAX_PAGES * 3; page++) {
     reserve(budget, 1);
-    const listed = await listBranchNamesPage(env.GITHUB_API_BASE, token, repo.fullName, page, PER_PAGE);
+    const listed = await listBranchNamesPage(env.GITHUB_API_BASE, token, repo.fullName, page, PER_PAGE, budget);
     budget.ops += 1;
     names.push(...listed);
     if (listed.length < PER_PAGE) break;
@@ -202,6 +239,11 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
 /** Why a repo's run did not finish, and so when it may run again. `attempts` already counts this run (see `claim`). */
 async function afterFailure(env: Env, claimed: { repoId: number; attempts: number; requestedAt: number }, opsAtClaim: number, error: unknown): Promise<"stop" | "next"> {
   const { repoId, attempts, requestedAt } = claimed;
+  if (error instanceof BytesSpent) {
+    // This drain parsed its share of JSON: not a failure, and the next drain picks up where this one stopped.
+    await pause(env, repoId, requestedAt, error.cursor);
+    return "stop";
+  }
   const spent = error instanceof BudgetSpent || isSubrequestCap(error);
   if (spent && opsAtClaim > 0) {
     // Earlier repos in this drain spent the budget, so this repo may fit a fresh drain: not its failure, so refund the attempt.
@@ -227,14 +269,14 @@ async function afterFailure(env: Env, claimed: { repoId: number; attempts: numbe
 }
 
 /** Runs due repos from the queue until it is empty or this invocation's budget is spent. Never throws. */
-export async function drainBackfill(env: Env, ceiling = OPS_CEILING): Promise<void> {
+export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = BYTE_BUDGET): Promise<void> {
   try {
     const app = await loadInstanceGitHubApp(env);
     if (!app) return;
     const started = Date.now();
-    const budget = { ops: 0, ceiling };
+    const budget: Budget = { ops: 0, ceiling, bytes: 0, byteCap };
     const tokens = new Map<number, string>();
-    while (Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET) {
+    while (Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap) {
       const claimed = await claim(env, Date.now());
       if (claimed === null) return;
       if (claimed === "gone") continue;
@@ -251,7 +293,7 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING): Promise<vo
         reserve(budget, 1);
         const boards = await keyedBoards(env);
         budget.ops += 1;
-        await backfillPullRequests(env, token, repo, boards, Date.now() - WINDOW_MS, budget);
+        if (claimed.cursor?.list !== "branches") await backfillPullRequests(env, token, repo, boards, Date.now() - WINDOW_MS, budget, claimed.cursor);
         await backfillBranches(env, token, repo, boards, budget);
         await finish(env, claimed.repoId, claimed.requestedAt);
       } catch (error) {

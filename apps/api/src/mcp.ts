@@ -91,6 +91,14 @@ async function boundedRequest(request: Request): Promise<Request | null> {
   return request.body === null ? new Request(request) : new Request(request.url, { method: request.method, headers: request.headers, body: bytes });
 }
 
+async function isJsonArray(request: { text(): Promise<string> }): Promise<boolean> {
+  try {
+    return Array.isArray(JSON.parse(await request.text()));
+  } catch {
+    return false; // Not JSON: the SDK answers it as it always has.
+  }
+}
+
 async function currentPrincipal(env: Env, authorization: string, scope: AgentScope): Promise<AgentPrincipal> {
   const principal = await authenticateAgentCredential(env, authorization);
   if (principal === null) throw new Error("unauthorized");
@@ -318,6 +326,11 @@ export async function handleMcpRequest(request: Request, env: Env): Promise<Resp
     const captured = await boundedRequest(request);
     if (captured === null) return noStore(new Response(JSON.stringify({ error: "request too large" }), { status: 413, headers: { "Content-Type": "application/json" } }));
     bounded = captured;
+    // The SDK's stateless mode runs every call in a JSON-RPC array concurrently, and
+    // the 2025-06-18 MCP revision dropped batching, so one request carries one call.
+    if (await isJsonArray(bounded.clone())) {
+      return noStore(new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "batch requests are not supported" } }), { status: 400, headers: { "Content-Type": "application/json" } }));
+    }
   }
   const handler = createMcpHandler(() => createServer(env, authorization!, appOrigin(env, request.url)), {
     legacy: "stateless", responseMode: "json", maxSubscriptions: 0, keepAliveMs: 0,

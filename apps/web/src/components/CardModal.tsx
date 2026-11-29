@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../lib/utils";
+import { isComposing } from "../lib/keyboard";
 import { Button } from "./ui/button";
 import { boardQueryKey } from "../lib/board-cache";
 import { Input } from "./ui/input";
@@ -364,6 +365,23 @@ export function CardModal({
   const schedule = (value: string) => {
     commands.schedule(card.id, value === "" ? null : value);
   };
+  // Typing a year fires change per digit (0002, 0020, 0202, 2026), so the
+  // input keeps a local value: a change sends only a date whose year is
+  // complete (a native picker's single change still lands at once), and blur
+  // or Enter sends whatever is left, a cleared field included.
+  const [dueDraft, setDueDraft] = useState(card.dueDate ?? "");
+  const [dueSeen, setDueSeen] = useState(card.dueDate);
+  if (dueSeen !== card.dueDate) {
+    setDueSeen(card.dueDate);
+    setDueDraft(card.dueDate ?? "");
+  }
+  const commitDue = (value: string) => {
+    if (value !== (card.dueDate ?? "")) schedule(value);
+  };
+  // Closing the card unmounts the field without a blur, so the draft left in it is sent then.
+  const pendingDue = useRef(() => {});
+  pendingDue.current = () => commitDue(dueDraft);
+  useEffect(() => () => pendingDue.current(), []);
 
   const toggleLabel = (labelId: string) => commands.toggleLabel(card.id, labelId);
 
@@ -482,6 +500,7 @@ export function CardModal({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isComposing(event)) return;
       if (event.key === "Escape") {
         if (transferDialogOpen) return;
         if (openAttachmentId !== undefined) {
@@ -686,8 +705,16 @@ export function CardModal({
           <Input
             id={`card-due-date-${card.id}`}
             type="date"
-            value={card.dueDate ?? ""}
-            onChange={(event) => schedule(event.target.value)}
+            value={dueDraft}
+            onChange={(event) => {
+              const value = event.target.value;
+              setDueDraft(value);
+              if (Number(value.split("-")[0]) >= 1000) commitDue(value);
+            }}
+            onBlur={() => commitDue(dueDraft)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !isComposing(event)) commitDue(dueDraft);
+            }}
             className="h-8 w-full min-w-0 bg-background text-base sm:text-sm text-foreground"
           />
         {card.dueDate !== null && (
@@ -1104,6 +1131,7 @@ export function CardModal({
                 cancelPendingClose();
               }}
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter") {
                   cardDraft.save();
                 } else if (event.key === "Escape") {

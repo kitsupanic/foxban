@@ -146,6 +146,8 @@ async function githubFetch<T>(
     body?: unknown;
     /** Response ceiling; `DEFAULT_MAX_RESPONSE_BYTES` when absent. */
     maxBytes?: number;
+    /** Adds the length of the response text to `bytes`, for a caller that budgets the CPU spent parsing. */
+    meter?: { bytes: number };
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -176,6 +178,7 @@ async function githubFetch<T>(
       signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
     });
     text = await readBoundedText(response, options.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES);
+    if (options.meter) options.meter.bytes += text.length;
   } catch (error) {
     // Surfaces as the error type callers already handle (502 on the webhook, a retry in backfill).
     if (error instanceof Error && error.name === "TimeoutError") throw new GitHubApiError(504, "GitHub request timed out");
@@ -429,19 +432,21 @@ export async function listPullRequestsPage(
   state: "open" | "closed",
   page: number,
   perPage: number,
+  meter?: { bytes: number },
 ): Promise<unknown[]> {
   const data = await githubFetch<unknown>(`${apiBase}/repos/${fullName}/pulls?state=${state}&sort=updated&direction=desc&per_page=${perPage}&page=${page}`, {
     token,
     // 30 PRs with bodies up to 65,536 chars each can pass the 2 MiB default.
     maxBytes: PULL_REQUEST_LIST_MAX_BYTES,
+    meter,
   });
   if (!Array.isArray(data)) throw new GitHubApiError(502, "malformed pull request list from GitHub", data);
   return data;
 }
 
 /** One page of `GET /repos/{repo}/branches`: just the names (the list carries no commit dates). */
-export async function listBranchNamesPage(apiBase: string, token: string, fullName: string, page: number, perPage: number): Promise<string[]> {
-  const data = await githubFetch<unknown>(`${apiBase}/repos/${fullName}/branches?per_page=${perPage}&page=${page}`, { token });
+export async function listBranchNamesPage(apiBase: string, token: string, fullName: string, page: number, perPage: number, meter?: { bytes: number }): Promise<string[]> {
+  const data = await githubFetch<unknown>(`${apiBase}/repos/${fullName}/branches?per_page=${perPage}&page=${page}`, { token, meter });
   if (!Array.isArray(data)) throw new GitHubApiError(502, "malformed branch list from GitHub", data);
   return data.flatMap((item) => (typeof item?.name === "string" ? [item.name] : []));
 }

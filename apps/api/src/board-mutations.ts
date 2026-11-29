@@ -142,7 +142,7 @@ export function runMutation(
   };
 }
 
-/** One card's comments, tombstones included, oldest first: the card modal's read (ADR 0078) and the transfer bundle's. */
+/** One card's comments, tombstones included, oldest first: the transfer bundle's read (the card modal pages them, `readCardCommentsPage`). */
 export function readCardComments(sql: SqlStorage, cardId: string): Comment[] {
   return sql
     .exec<Omit<Comment, "deleted"> & { deleted: number }>(
@@ -156,6 +156,55 @@ export function readCardComments(sql: SqlStorage, cardId: string): Comment[] {
     )
     .toArray()
     .map((c) => ({ ...c, deleted: c.deleted === 1 }));
+}
+
+export const CARD_COMMENTS_PAGE_SIZE = 100;
+
+export type CardCommentsPage = { comments: Comment[]; nextBefore: string | null };
+
+const COMMENT_COLUMNS = `id, card_id AS cardId, author_id AS authorId,
+              parent_comment_id AS parentCommentId, deleted, body,
+              created_at AS createdAt, updated_at AS updatedAt`;
+
+/**
+ * One page of a card's comments, tombstones included: the newest `CARD_COMMENTS_PAGE_SIZE` older than the
+ * comment `before` names (all of them when null), plus the parents of its replies that sit on older pages,
+ * so a reply never shows without its thread. Oldest first. `nextBefore` is the id of the page's oldest own
+ * comment, the cursor for the page after; null on the last one.
+ */
+export function readCardCommentsPage(sql: SqlStorage, cardId: string, before: string | null): CardCommentsPage {
+  type Row = Omit<Comment, "deleted"> & { deleted: number };
+  const rows = sql
+    .exec<Row>(
+      `SELECT ${COMMENT_COLUMNS} FROM comments
+        WHERE card_id = ?
+          AND (? IS NULL OR (created_at, id) < (SELECT created_at, id FROM comments WHERE id = ? AND card_id = ?))
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?`,
+      cardId,
+      before,
+      before,
+      cardId,
+      CARD_COMMENTS_PAGE_SIZE + 1,
+    )
+    .toArray();
+  const page = rows.slice(0, CARD_COMMENTS_PAGE_SIZE);
+  const onPage = new Set(page.map((c) => c.id));
+  const missingParents = [...new Set(page.flatMap((c) => (c.parentCommentId !== null && !onPage.has(c.parentCommentId) ? [c.parentCommentId] : [])))];
+  const parents =
+    missingParents.length === 0
+      ? []
+      : sql
+          .exec<Row>(
+            `SELECT ${COMMENT_COLUMNS} FROM comments WHERE card_id = ? AND id IN (SELECT value FROM json_each(?))`,
+            cardId,
+            JSON.stringify(missingParents),
+          )
+          .toArray();
+  const comments = [...parents, ...page]
+    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((c) => ({ ...c, deleted: c.deleted === 1 }));
+  return { comments, nextBefore: rows.length > CARD_COMMENTS_PAGE_SIZE ? page[page.length - 1]!.id : null };
 }
 
 /** The comment `update` / `delete` names must be on the card the frame names: peers route the broadcast by it (ADR 0078). */
@@ -645,11 +694,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       // the whole mutation back, so the lease survives and expires into the collector.
       requireLiveCard(sql, message.cardId, "attachment card is unavailable");
 
-      sql.exec(
-        "DELETE FROM attachment_cleanup WHERE object_key = ? AND reason = 'staged' AND claim_token IS NULL AND deleted_at IS NULL",
-        expectedKey,
-      );
-
+      // The insert consumes the lease: trigger `attachments_preserve_imported_object` deletes its staged row.
       sql.exec(
         "INSERT INTO attachments(id, card_id, file_name, content_type, size, object_key) VALUES (?, ?, ?, ?, ?, ?)",
         message.id,

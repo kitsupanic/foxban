@@ -12,6 +12,7 @@ import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { AppShell } from "./AppShell";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 
 const scopeOptions: { value: AgentScope; label: string }[] = [
   { value: "boards:read", label: "Read boards and tasks" },
@@ -277,7 +278,7 @@ function TokenDialog({ boards, askPassword, draft, setDraft, issued, saved, setS
   }, [boards.data, setDraft, setMissingBoardsNotice]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
+      if (event.key === "Escape" && !isComposing(event)) { event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab" || !panelRef.current) return;
       trapTab(event, panelRef.current);
     };

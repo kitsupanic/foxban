@@ -8,6 +8,7 @@ import { ListPicker, PRIORITY_OPTIONS, TASK_TYPE_OPTIONS } from "./ListPicker";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { trapTab } from "../lib/focus";
+import { isComposing } from "../lib/keyboard";
 
 /**
  * One card's whole first draft. The board turns it into a single `card.create`,
@@ -92,7 +93,7 @@ export function CardCreateDialog({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (isPending) return;
         event.preventDefault();
         onCancel();

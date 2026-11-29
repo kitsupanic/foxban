@@ -25,7 +25,9 @@ class FakeSocket {
   send(data: string) {
     this.sent.push(JSON.parse(data) as ClientMessage);
   }
-  close() {
+  closeCode: number | undefined;
+  close(code?: number) {
+    this.closeCode = code;
     this.readyState = 3;
   }
   open() {
@@ -221,4 +223,24 @@ test("a reconnect snapshot tells a card save that was lost from one the card was
   const overwritten = await settle({ description: "Peer", updatedAt: 2 });
   expect(overwritten.map((outcome) => outcome.status)).toEqual(["uncertain", "rejected"]);
   expect(overwritten[1]!.error).toMatch(/changed after this save was sent/);
+});
+
+test("two instant-mutation timeouts in a row with no server frame between them close the socket to resync", async () => {
+  const { ws, socket, unmount } = await mountBoard();
+  const instant = async (id: string) => {
+    await act(async () => {
+      expect(socket.current!.sendMutation(createCard(id))).toBe(true);
+    });
+    await wait(5_100);
+  };
+  await instant("a");
+  expect(ws.readyState).toBe(FakeSocket.OPEN);
+  // Any frame proves the socket alive and restarts the count.
+  await act(async () => ws.receive(boardSnapshot()));
+  await instant("b");
+  expect(ws.readyState).toBe(FakeSocket.OPEN);
+  await instant("c");
+  expect(ws.readyState).toBe(3);
+  expect(ws.closeCode).toBe(4000);
+  await unmount();
 });

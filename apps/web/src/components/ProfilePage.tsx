@@ -17,6 +17,7 @@ import { compressImage } from "../lib/compress-image";
 import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { isComposing } from "../lib/keyboard";
 const profileRouteApi = getRouteApi("/profile");
 
 /**
@@ -314,7 +315,7 @@ function ProfileCredentialDialog({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         if (busy) return;
         event.preventDefault();
         onClose();
@@ -1092,11 +1093,11 @@ function TimezonePicker({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !isComposing(event)) {
                 const first = automaticMatches ? "automatic" : matches[0];
                 if (first) pick(first);
               }
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !isComposing(event)) {
                 event.stopPropagation();
                 if (query !== "") setQuery("");
                 else close();

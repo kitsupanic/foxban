@@ -2,7 +2,7 @@ import { SELF, applyD1Migrations, env, runInDurableObject } from "cloudflare:tes
 import { scheduler } from "node:timers/promises";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { REALTIME_PROTOCOL_VERSION, SESSION_REVOKED_CLOSE } from "@foxban/shared";
-import { revokeIfSessionEnded, revokeRealtimeSessions, sha256Hex } from "../src/auth";
+import { revokeIfSessionEnded, revokeRealtimeSessions, sha256Hex, sweepExpiredSessions } from "../src/auth";
 import { boardClient } from "../src/board-client";
 import {
   INTERNAL_BOARD_ID_HEADER,
@@ -449,6 +449,41 @@ describe("an upgrade that outlives its session", () => {
     await revokeIfSessionEnded(down, await sessionId(owner.cookie), owner.id, "some-board");
     expect(calls).toBe(2);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("some-board"));
+  });
+});
+
+describe("an expired session", () => {
+  const expire = async (cookie: string) =>
+    // The oldest expiry there is, so the sweep (oldest first, a batch at a time) reaches it before any other test's row.
+    env.DB.prepare("UPDATE sessions SET expires_at = 1 WHERE id = ?").bind(await hashOf(cookie)).run();
+  const rowOf = async (cookie: string) => env.DB.prepare("SELECT 1 FROM sessions WHERE id = ?").bind(await hashOf(cookie)).first();
+
+  it("has its sockets closed by the next sign-in's sweep, and no live session's", async () => {
+    const owner = await account();
+    const boardId = await boardWith(owner, await account());
+    const live = await anotherSession(owner);
+    const expired = { board: await openBoard(owner.cookie, boardId), presence: await openPresence(owner.cookie) };
+    const survivors = [await openBoard(live, boardId), await openPresence(live)];
+    await expire(owner.cookie);
+
+    // Anyone's sign-in sweeps it.
+    await account();
+    expect(await rowOf(owner.cookie)).toBeNull();
+    expect(await expired.board.closeCode()).toBe(SESSION_REVOKED_CLOSE);
+    expect(await expired.presence.closeCode()).toBe(SESSION_REVOKED_CLOSE);
+    for (const survivor of survivors) expect(await survivor.closeCode(300)).toBe("open");
+  });
+
+  it("is swept by sweepExpiredSessions alone, for a cron to call", async () => {
+    const owner = await account();
+    const board = await openBoard(owner.cookie, await boardWith(owner, await account()));
+    await expire(owner.cookie);
+
+    const scheduled: Promise<unknown>[] = [];
+    await sweepExpiredSessions(env, { waitUntil: (work) => void scheduled.push(work) });
+    await Promise.all(scheduled);
+    expect(await rowOf(owner.cookie)).toBeNull();
+    expect(await board.closeCode()).toBe(SESSION_REVOKED_CLOSE);
   });
 });
 

@@ -6,7 +6,6 @@ import { createInstallationToken, getBranchHead, type GitHubBranchHead } from ".
 import type { loadInstanceGitHubApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
 import { boardsNamedIn } from "./github-development";
-import { findConnectedRepo } from "./github-repos";
 
 type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
 
@@ -38,7 +37,7 @@ function branchName(event: string, ref: string, refType: string | undefined): st
  * installation token, so the card shows what GitHub says now (the new tip, or no branch
  * at all) whatever order the events arrive in. Returns whether any card changed.
  */
-export async function handleBranchEvent(env: Env, app: InstanceApp, event: string, payload: unknown): Promise<boolean> {
+export async function handleBranchEvent(env: Env, app: InstanceApp, event: string, payload: unknown, installationId: number): Promise<boolean> {
   const { ref, ref_type, repository } = BranchEventSchema.parse(payload);
   const name = branchName(event, ref, ref_type);
   if (name === null || !branchNameFits(name)) return false;
@@ -47,12 +46,10 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
     if (!boards.has(boardId)) boards.set(boardId, []);
   }
   if (boards.size === 0) return false;
-  // The caller has checked the repo is connected; the installation that reaches it is in the same row.
-  const connected = await findConnectedRepo(env, { id: repository.id });
-  if (!connected) return false;
 
+  // `installationId` is the connected repo's own (the caller checked the event came from it).
   const observedAt = Date.now();
-  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, connected.installationId);
+  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId);
   const head = await getBranchHead(env.GITHUB_API_BASE, token, repository.full_name, name);
   return writeBranch(env, { id: repository.id, fullName: repository.full_name }, name, head, observedAt, boards);
 }
