@@ -366,7 +366,6 @@ test("denial cleanup removes every board-private key and leaves other context al
 
   for (const key of [
     ["board", "board-1"],
-    ["board-meta", "board-1"],
     ["board-meta-by-key", "KEY"],
     ["board-members", "board-1"],
     ["board-membership-candidates", "board-1"],

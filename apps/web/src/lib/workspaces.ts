@@ -1,4 +1,5 @@
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { sendAccessChange } from "./access-attempt";
 import type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary } from "@foxban/shared";
 
 export type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary };
@@ -36,56 +37,42 @@ export type WorkspaceInvite = {
   expiresAt: number;
 };
 
-async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `${init?.method ?? "GET"} ${url} failed with ${response.status}`);
-  }
-  return (await response.json()) as T;
-}
+/** Workspace reads and writes share the access request's fetch and error (`payload.error`, else the method, url and status). */
+export const workspaceRequest = <T>(url: string, method = "GET", body?: unknown) => sendAccessChange(url, method, body) as Promise<T>;
 
 export const workspacesQuery = queryOptions({
   queryKey: ["workspaces"] as const,
-  queryFn: async () => (await json<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces,
+  queryFn: async () => (await workspaceRequest<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces,
 });
 
 /** Every workspace in the instance: Admin only, the server refuses anyone else with a 403. */
 export const allWorkspacesQuery = queryOptions({
   queryKey: ["workspaces", "all"] as const,
   // `createdBy` tells apart workspaces that share a name, such as everyone's "Personal".
-  queryFn: async () => (await json<{ workspaces: (WorkspaceSummary & { createdBy: string | null })[] }>("/workspaces/all")).workspaces,
+  queryFn: async () => (await workspaceRequest<{ workspaces: (WorkspaceSummary & { createdBy: string | null })[] }>("/workspaces/all")).workspaces,
 });
 
 export const workspaceQuery = (id: string) => queryOptions({
   queryKey: ["workspace", id] as const,
-  queryFn: async () => (await json<{ workspace: WorkspaceSummary }>(`/workspaces/${encodeURIComponent(id)}`)).workspace,
+  queryFn: async () => (await workspaceRequest<{ workspace: WorkspaceSummary }>(`/workspaces/${encodeURIComponent(id)}`)).workspace,
 });
 
 export const workspaceMembersQuery = (id: string) => queryOptions({
   queryKey: ["workspace-members", id] as const,
-  queryFn: async () => (await json<{ members: WorkspaceMember[] }>(`/workspaces/${encodeURIComponent(id)}/members`)).members,
+  queryFn: async () => (await workspaceRequest<{ members: WorkspaceMember[] }>(`/workspaces/${encodeURIComponent(id)}/members`)).members,
 });
 
 export const workspaceInvitesQuery = (id: string) => queryOptions({
   queryKey: ["workspace-invites", id] as const,
-  queryFn: async () => (await json<{ invites: WorkspaceInvite[] }>(`/workspaces/${encodeURIComponent(id)}/invites`)).invites,
+  queryFn: async () => (await workspaceRequest<{ invites: WorkspaceInvite[] }>(`/workspaces/${encodeURIComponent(id)}/invites`)).invites,
 });
 
 /** The account with exactly this address, if any and not yet a member (ADR 0072); the server lists nobody. */
 export const workspaceMembershipCandidatesQuery = (id: string, email: string) => queryOptions({
   queryKey: ["workspace-membership-candidates", id, email] as const,
   queryFn: async () =>
-    (await json<{ candidates: WorkspaceMemberCandidate[] }>(`/workspaces/${encodeURIComponent(id)}/membership-candidates?email=${encodeURIComponent(email)}`)).candidates,
+    (await workspaceRequest<{ candidates: WorkspaceMemberCandidate[] }>(`/workspaces/${encodeURIComponent(id)}/membership-candidates?email=${encodeURIComponent(email)}`)).candidates,
 });
-
-export async function workspaceRequest<T>(url: string, method: string, body?: unknown): Promise<T> {
-  return json<T>(url, {
-    method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
 
 /**
  * Re-reads the context a `workspace.invalidated` hint names. The hint carries
@@ -96,7 +83,7 @@ export async function workspaceRequest<T>(url: string, method: string, body?: un
 export function invalidateWorkspaceContext(queryClient: QueryClient, workspaceIds: string[], boardIds: string[]): void {
   const boardScopedKeys: QueryKey[] = [];
   for (const id of boardIds) {
-    boardScopedKeys.push(["board-meta", id], ["board-members", id], ["board-membership-candidates", id]);
+    boardScopedKeys.push(["board-members", id], ["board-membership-candidates", id]);
   }
   for (const key of boardScopedKeys) void queryClient.cancelQueries({ queryKey: key });
   void queryClient.invalidateQueries({ queryKey: ["workspaces"] });

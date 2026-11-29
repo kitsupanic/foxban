@@ -71,10 +71,15 @@ export async function connectRepos(env: Env, installationId: number, repos: Conn
  * Queues repos for backfill (ADR 0064): the backfill drain loads their existing PRs and
  * branches onto cards. A repo already queued keeps its place and its hold-off; disconnecting a repo drops its row, so a reconnect starts over. Lives here,
  * next to `connectRepos`, which every caller pairs it with.
+ * Every call moves `requested_at` forward (strictly, even within one millisecond), so a run that was already going
+ * when this was asked does not delete the row when it finishes (github-backfill.ts `finish`): the repo runs again.
  */
 export async function enqueueBackfill(env: Env, repoIds: number[]): Promise<void> {
   if (repoIds.length === 0) return;
-  await env.DB.prepare("INSERT INTO github_backfill_queue (repo_id, queued_at, run_after) SELECT value, ?1, 0 FROM json_each(?2) WHERE true ON CONFLICT(repo_id) DO NOTHING")
+  await env.DB.prepare(
+    `INSERT INTO github_backfill_queue (repo_id, queued_at, run_after, requested_at) SELECT value, ?1, 0, ?1 FROM json_each(?2) WHERE true
+     ON CONFLICT(repo_id) DO UPDATE SET requested_at = max(?1, requested_at + 1)`,
+  )
     .bind(Date.now(), JSON.stringify(repoIds))
     .run();
 }

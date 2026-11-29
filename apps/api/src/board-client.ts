@@ -40,6 +40,16 @@ const CardDevelopmentReadSchema = CardDevelopmentSchema.extend({
 
 export type McpRoute = "mcpBoard" | "mcpTasks" | "mcpTask" | "mcpCommand";
 
+/**
+ * A read the board answered 503: its access is changing (or could not be confirmed), so the caller retries.
+ * The Worker's error handler answers it as that retry, with the board's body, instead of a 500.
+ */
+export class BoardRetryError extends Error {
+  constructor(readonly body: unknown) {
+    super("board asked for a retry");
+  }
+}
+
 type Call = {
   params?: Record<string, string>;
   /** Query parameters appended to the route's path. */
@@ -86,6 +96,12 @@ export function boardClient(env: Env, boardId: string) {
     return (await response.json<{ changed: boolean }>()).changed;
   }
 
+  /** Why a read failed: a 503 is the board asking for a retry (`BoardRetryError`), anything else a failure. */
+  async function readFailure(response: Response, what: string): Promise<Error> {
+    if (response.status === 503) return new BoardRetryError(await response.json().catch(() => null));
+    return new Error(`board ${boardId} could not read ${what}: ${response.status}`);
+  }
+
   async function reply<T>(response: Promise<Response>): Promise<Reply<T>> {
     const res = await response;
     return { status: res.status, body: ((await res.json().catch(() => null)) ?? {}) as T };
@@ -128,17 +144,17 @@ export function boardClient(env: Env, boardId: string) {
     async cardDevelopment(cardId: string) {
       const response = await call("cardDevelopment", { params: { cardId } });
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`board ${boardId} could not read development info: ${response.status}`);
+      if (!response.ok) throw await readFailure(response, "development info");
       return CardDevelopmentReadSchema.parse(await response.json());
     },
 
     /**
      * One page of a card's immutable activity, newest page first and each page in sequence order (empty for an
-     * unknown card). `nextBefore` is the `before` for the older page, null on the oldest; the first page also names the card's creator and assignees. Throws when the board cannot answer.
+     * unknown card). `nextBefore` is the `before` for the older page, null on the oldest; the first page also names the card's creator and assignees. Throws when the board cannot answer (`BoardRetryError` for its 503).
      */
     async cardActivity(cardId: string, before: number | null = null): Promise<CardActivityPage> {
       const response = await call("cardActivity", { params: { cardId }, search: before === null ? undefined : { before: String(before) } });
-      if (!response.ok) throw new Error(`board ${boardId} could not read card activity: ${response.status}`);
+      if (!response.ok) throw await readFailure(response, "card activity");
       return z
         .object({
           activities: z.array(ActivitySchema),
@@ -149,16 +165,16 @@ export function boardClient(env: Env, boardId: string) {
         .parse(await response.json());
     },
 
-    /** A card's comments, tombstones included (empty for an unknown card). Throws when the board cannot answer. */
+    /** A card's comments, tombstones included (empty for an unknown card). Throws when the board cannot answer (`BoardRetryError` for its 503). */
     async cardComments(cardId: string): Promise<Comment[]> {
       const response = await call("cardComments", { params: { cardId } });
-      if (!response.ok) throw new Error(`board ${boardId} could not read card comments: ${response.status}`);
+      if (!response.ok) throw await readFailure(response, "card comments");
       return z.object({ comments: z.array(CommentSchema) }).parse(await response.json()).comments;
     },
 
     async boardDevelopment(): Promise<BoardDevelopment> {
       const response = await call("boardDevelopment");
-      if (!response.ok) throw new Error(`board ${boardId} could not read development info: ${response.status}`);
+      if (!response.ok) throw await readFailure(response, "development info");
       return BoardDevelopmentSchema.parse(await response.json());
     },
 
@@ -202,10 +218,8 @@ export function boardClient(env: Env, boardId: string) {
       return data.objectKey || null;
     },
 
-    /** Leases the object key an upload is about to write, as `userId`; true when the board admitted it. */
-    async stageAttachment(userId: string, attachment: { id: string }): Promise<boolean> {
-      return (await call("attachmentStage", { userId, body: attachment })).ok;
-    },
+    /** Leases the object key an upload is about to write, as `userId`; the board's answer (2xx when it admitted it, 503 while its access is changing). */
+    stageAttachment: (userId: string, attachment: { id: string }) => reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
 
     /** Queues the objects R2 holds for this board that its rows no longer own; true when the board accepted them. */
     async reconcileAttachments(objects: Array<{ key: string; attachmentId: string }>): Promise<boolean> {

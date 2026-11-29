@@ -989,7 +989,6 @@ function TimezonePicker({
   const listboxId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -1056,10 +1055,11 @@ function TimezonePicker({
   const matches = availableZones.filter((zone) =>
     zone.toLowerCase().includes(needle),
   );
+  // Automatic is pinned first, so it shows only for a query that means it — a
+  // start of "automatic" or part of the browser's zone — and Enter, which takes
+  // the first visible option, picks America/Matamoros for "mat".
   const automaticMatches =
-    needle === "" ||
-    automaticLabel.toLowerCase().includes(needle) ||
-    "automatic".includes(needle) ||
+    "automatic".startsWith(needle) ||
     (browserZone !== null && browserZone.toLowerCase().includes(needle));
 
   return (
@@ -1083,7 +1083,6 @@ function TimezonePicker({
       {open && (
         <div className="absolute left-0 right-0 top-full z-10 mt-1 flex flex-col gap-1 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-popover">
           <Input
-            ref={searchInputRef}
             autoFocus
             role="combobox"
             aria-autocomplete="list"
@@ -1094,11 +1093,8 @@ function TimezonePicker({
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
-                if (automaticMatches) {
-                  pick("automatic");
-                } else if (matches.length > 0) {
-                  pick(matches[0]);
-                }
+                const first = automaticMatches ? "automatic" : matches[0];
+                if (first) pick(first);
               }
               if (event.key === "Escape") {
                 event.stopPropagation();

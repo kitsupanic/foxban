@@ -33,7 +33,10 @@ export type SendMutation = (msg: ClientMessage) => boolean;
 /**
  * Board state, or undefined until the first snapshot lands. There is no REST
  * load: the query cache is written exclusively by `useBoardSocket`, so the
- * query itself is permanently disabled and never fetches.
+ * query itself is permanently disabled and never fetches. The socket lives and
+ * dies with this observer (both in BoardView), and each mount starts a fresh
+ * reconciler from a new snapshot, so a left board is collected after the
+ * default `gcTime` like any other query.
  */
 export function useBoardState(boardId: string): BoardState | undefined {
   const { data } = useQuery({
@@ -42,7 +45,6 @@ export function useBoardState(boardId: string): BoardState | undefined {
       Promise.reject(new Error("board state arrives over the WebSocket snapshot")),
     enabled: false,
     staleTime: Infinity,
-    gcTime: Infinity,
   });
   return data;
 }

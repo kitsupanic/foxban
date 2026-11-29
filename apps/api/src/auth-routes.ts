@@ -150,6 +150,9 @@ export const authRouter = new Hono<AppEnv>()
       if (user.isAdmin) {
         // ADMIN_EMAILS is the authorization; an invite passed anyway is ignored
         // and left unspent, so nobody has to mint one for the first account.
+        // A taken admin address answers as any address without an invite does, so the
+        // signup form does not say which listed admins already have an account.
+        if (await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first()) return c.json(INVITE_REQUIRED, 403);
         await c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
           .bind(user.id, email, name, await hashPassword(password), now)
           .run();

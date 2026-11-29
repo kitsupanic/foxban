@@ -86,17 +86,17 @@ describe("CardTransfer.run", () => {
     { name: "prepare: locked by another transfer", inject: { prepare: r(409, { error: "whatever" }) }, outcome: refused(409, "card transfer already in progress"), calls: ["receipt", "prepare"] },
     { name: "prepare: other failure", inject: { prepare: r(500) }, outcome: refused(500, "could not prepare card transfer"), calls: ["receipt", "prepare"] },
 
-    // Attachments
-    { name: "stage fails: fence and release", inject: { stage: r(500) }, outcome: refused(500, "could not transfer attachments"), calls: [...compensated("stage"), "release"] },
-    { name: "copy fails: fence and release", inject: { copy: false }, outcome: refused(500, "could not transfer attachments"), calls: [...compensated("copy"), "release"] },
+    // Attachments (a compensated failure: the fence aborted the id and the lock was released, so the refusal is terminal)
+    { name: "stage fails: fence and release", inject: { stage: r(500) }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
+    { name: "copy fails: fence and release", inject: { copy: false }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("copy"), "release"] },
 
     // Import
-    { name: "import: column gone", inject: { import: r(400, { error: "destination column not found" }) }, outcome: refused(400, "destination column not found"), calls: [...compensated("import"), "release"] },
-    { name: "import: forbidden", inject: { import: r(403) }, outcome: refused(403, "forbidden"), calls: [...compensated("import"), "release"] },
-    { name: "import: access changing", inject: { import: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", "access_change_pending"), calls: [...compensated("import"), "release"] },
+    { name: "import: column gone", inject: { import: r(400, { error: "destination column not found" }) }, outcome: refused(400, "destination column not found", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
+    { name: "import: forbidden", inject: { import: r(403) }, outcome: refused(403, "forbidden", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
+    { name: "import: access changing", inject: { import: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
     { name: "import: terminal conflict", inject: { import: r(409, { code: TRANSFER_TERMINAL_CODE }) }, outcome: refused(409, "transfer operation is no longer usable", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
-    { name: "import: plain conflict", inject: { import: r(409, { error: "lease expired" }) }, outcome: refused(409, "lease expired"), calls: [...compensated("import"), "release"] },
-    { name: "import: other failure", inject: { import: r(500) }, outcome: refused(500, "could not import card"), calls: [...compensated("import"), "release"] },
+    { name: "import: plain conflict", inject: { import: r(409, { error: "lease expired" }) }, outcome: refused(409, "lease expired", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
+    { name: "import: other failure", inject: { import: r(500) }, outcome: refused(500, "could not import card", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },
 
     // Compensation
     { name: "import fails but the fence finds it committed: finalizes", inject: { import: r(500), abort: r(200, { committed: true, receipt }) }, outcome: moved, calls: compensated("import", "finalize") },

@@ -19,7 +19,7 @@ const ROW_CLASS =
  * contract, since `null` is a value a partial update could not express.
  *
  * The open/close shell (outside pointerdown, the Escape rung, roving arrows)
- * is deliberately duplicated from PriorityPicker: see the note there.
+ * is deliberately duplicated from ListPicker: see the note there.
  */
 export function AssigneePicker({
   assigneeId,

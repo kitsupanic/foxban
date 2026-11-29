@@ -11,14 +11,28 @@ const TASK_KEY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})(?
 /** More keys than this in one pull request are ignored, so one text cannot link a card on every board. */
 export const MAX_TASK_KEYS = 20;
 
-/** The distinct task keys the texts name, uppercased, in order of first appearance, at most `MAX_TASK_KEYS`. */
-export function extractTaskKeys(texts: ReadonlyArray<string | null | undefined>): TaskKeyMention[] {
-  const found = new Map<string, TaskKeyMention>();
+function* mentions(texts: ReadonlyArray<string | null | undefined>): Generator<TaskKeyMention> {
   for (const text of texts) {
-    for (const [, boardKey, number] of text?.matchAll(TASK_KEY) ?? []) {
-      const key = `${boardKey!.toUpperCase()}-${number}`;
-      if (!found.has(key) && found.size < MAX_TASK_KEYS) found.set(key, { boardKey: boardKey!.toUpperCase(), taskNumber: Number(number) });
-    }
+    for (const [, boardKey, number] of text?.matchAll(TASK_KEY) ?? []) yield { boardKey: boardKey!.toUpperCase(), taskNumber: Number(number) };
+  }
+}
+
+/** Every distinct board key the texts name, uppercased and not capped: what to look up before `extractTaskKeys` filters by real boards. */
+export function extractBoardKeys(texts: ReadonlyArray<string | null | undefined>): string[] {
+  return [...new Set(Array.from(mentions(texts), (mention) => mention.boardKey))];
+}
+
+/**
+ * The distinct task keys the texts name, uppercased, in order of first appearance, at most `MAX_TASK_KEYS`.
+ * With `boardKeys` (the keys of real boards), only keys of those boards are kept, and only they count toward the cap,
+ * so key-shaped noise (UTF-8, SHA-256, node-20) cannot crowd out a real key.
+ */
+export function extractTaskKeys(texts: ReadonlyArray<string | null | undefined>, boardKeys?: ReadonlySet<string>): TaskKeyMention[] {
+  const found = new Map<string, TaskKeyMention>();
+  for (const mention of mentions(texts)) {
+    if (boardKeys && !boardKeys.has(mention.boardKey)) continue;
+    const key = `${mention.boardKey}-${mention.taskNumber}`;
+    if (!found.has(key) && found.size < MAX_TASK_KEYS) found.set(key, mention);
   }
   return [...found.values()];
 }

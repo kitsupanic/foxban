@@ -42,9 +42,7 @@ import { taskKey } from "../lib/task-key";
 import { meQuery } from "../lib/auth";
 import { Avatar } from "./Avatar";
 import { AssigneePicker } from "./AssigneePicker";
-import { PriorityPicker } from "./PriorityPicker";
-import { TaskTypePicker } from "./TaskTypePicker";
-import { StatusPicker } from "./StatusPicker";
+import { ListPicker, PRIORITY_OPTIONS, TASK_TYPE_OPTIONS } from "./ListPicker";
 import { CardActionsMenu } from "./CardActionsMenu";
 import { TransferCardDialog } from "./TransferCardDialog";
 import { DescriptionEditor } from "./DescriptionEditor";
@@ -631,7 +629,7 @@ export function CardModal({
       <div className="card-property-row">
         <span className="card-property-label">Status</span>
         <div className="card-property-control">
-        <StatusPicker columnId={card.columnId} columns={columns} onChange={changeColumn} />
+        <ListPicker label="Status" value={card.columnId} options={columns.map((c) => ({ id: c.id, text: c.title }))} onChange={changeColumn} />
         </div>
       </div>
       <div className="card-property-row">
@@ -646,7 +644,7 @@ export function CardModal({
             <span>Subtask</span>
           </div>
         ) : (
-          <TaskTypePicker value={card.taskType} onChange={retype} />
+          <ListPicker label="Type" value={card.taskType} options={TASK_TYPE_OPTIONS} onChange={retype} />
         )}
         </div>
       </div>
@@ -677,7 +675,7 @@ export function CardModal({
       </div>
       <div className="card-property-row">
         <span className="card-property-label">Priority</span>
-        <div className="card-property-control"><PriorityPicker value={card.priority} onChange={prioritize} /></div>
+        <div className="card-property-control"><ListPicker label="Priority" value={card.priority} options={PRIORITY_OPTIONS} onChange={prioritize} /></div>
       </div>
       {/* The clear button sits OUTSIDE the label: inside, its accessible name
           would fold into the date input's own, which the e2e locates by. */}

@@ -3,7 +3,6 @@ import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, boardOpenSql, findAccessibleBoard, findAccessibleBoardByKey, toBoardRow, type BoardRow } from "./auth";
 import {
-  agentCredentialsRouter,
   authenticateAgentCredential,
   listAuthorizedBoards,
   readBoundedBody,
@@ -65,7 +64,7 @@ function forbiddenHttp(): Response {
   });
 }
 
-export function originAllowed(request: Request, env: Env): boolean {
+function originAllowed(request: Request, env: Env): boolean {
   const origin = request.headers.get("origin");
   if (origin === null) return true;
   if (origin === "null" || origin.includes(",")) return false;
@@ -325,5 +324,3 @@ export async function handleMcpRequest(request: Request, env: Env): Promise<Resp
   });
   return noStore(await handler.fetch(bounded));
 }
-
-export { agentCredentialsRouter };

@@ -16,7 +16,7 @@ import {
 } from "../lib/access-attempt";
 import { clearBoardAccessCaches } from "../lib/board-cache";
 import { meQuery } from "../lib/auth";
-import { boardsQuery, createBoardRequest, type Board } from "../lib/boards";
+import { boardRequestError, boardsQuery, createBoardRequest, type Board } from "../lib/boards";
 import { BOARD_ACCESS, boardAccessChoice, workspaceQuery, type BoardAccessMode } from "../lib/workspaces";
 import { restoreFocusSoon } from "../lib/focus";
 import { AppShell } from "./AppShell";
@@ -126,39 +126,13 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
         param: { id },
         json: { name: nextName, key: nextKey, icon, color },
       });
-      if (!response.ok) {
-        if (response.status === 409) throw new Error("That board key is already in use.");
-        const rawJson: unknown = await response.json().catch(() => null);
-        let detail = "Could not update the board. Try again.";
-        if (rawJson && typeof rawJson === "object") {
-          if ("issues" in rawJson && Array.isArray(rawJson.issues) && rawJson.issues.length > 0) {
-            const first = rawJson.issues[0];
-            if (first && typeof first === "object" && "message" in first && typeof first.message === "string") {
-              detail = first.message;
-            }
-          } else if (
-            "error" in rawJson &&
-            rawJson.error &&
-            typeof rawJson.error === "object" &&
-            "issues" in rawJson.error &&
-            Array.isArray(rawJson.error.issues) &&
-            rawJson.error.issues.length > 0
-          ) {
-            const first = rawJson.error.issues[0];
-            if (first && typeof first === "object" && "message" in first && typeof first.message === "string") {
-              detail = first.message;
-            }
-          }
-        }
-        throw new Error(detail);
-      }
+      if (!response.ok) throw await boardRequestError(response, "Could not update the board. Try again.");
       return (await response.json()) as Board;
     },
     onSuccess: async (updatedBoard) => {
       queryClient.setQueryData<Board[]>(["boards", updatedBoard.workspaceId], (old) =>
         old ? old.map((board) => (board.id === updatedBoard.id ? updatedBoard : board)) : [updatedBoard],
       );
-      queryClient.setQueryData<Board>(["board-meta", updatedBoard.id], updatedBoard);
       const boardId = updatedBoard.id;
       setEditingBoard(null);
       setEditError(null);

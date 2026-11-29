@@ -65,16 +65,16 @@ async function handleInstallation(
   const added = event === "installation" ? repositories : repositories_added;
   if (added.length === 0) return "applied";
   if (!(await ownsInstallation(env, app, installation.account.login))) return "ignored";
-  if (event === "installation_repositories") {
-    // Deliveries can arrive out of order, so an "added" may be stale (the repo was removed since): connect only repos the installation can still reach.
-    try {
-      await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installation.id, added.map((repo) => repo.id));
-    } catch (error) {
-      if (!(error instanceof GitHubApiError && (error.status === 404 || error.status === 422))) throw error;
-      // A refresh that could not read GitHub would leave the still-reachable repos unconnected: fail so the delivery is retried or repaired.
-      if ((await refreshConnectedRepos(env)) === null) throw error;
-      return "applied";
-    }
+  // Deliveries can arrive late or out of order, so an add may be stale: an "added" for a repo removed since, or an old
+  // `installation` "created" for an installation since deleted, which would move its repos back onto a dead installation.
+  // Connect only repos this installation can still reach.
+  try {
+    await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installation.id, added.map((repo) => repo.id));
+  } catch (error) {
+    if (!(error instanceof GitHubApiError && (error.status === 404 || error.status === 422))) throw error;
+    // A refresh that could not read GitHub would leave the still-reachable repos unconnected: fail so the delivery is retried or repaired.
+    if ((await refreshConnectedRepos(env)) === null) throw error;
+    return "applied";
   }
   await connectRepos(env, installation.id, added);
   await enqueueBackfill(env, added.map((repo) => repo.id));

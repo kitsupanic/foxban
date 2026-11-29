@@ -6,6 +6,7 @@ import {
   DESCRIPTION_MAX_BYTES,
   descriptionByteLength,
   ServerMessageSchema,
+  TRANSFER_TERMINAL_CODE,
   type Activity,
   type Card,
   type Comment,
@@ -1116,6 +1117,39 @@ describe("BoardDO", () => {
     expect(description).toBe("ab");
   });
 
+  it("refuses a restore that would bring archived description bytes back past the board's bound", async () => {
+    const board = "board-description-restore-bound";
+    const a = await connect(board);
+    await snapshotOf(a);
+    a.send({ type: "column.create", mutationId: "rb1", id: "c", title: "C", position: "a0" });
+    a.send({ type: "card.create", mutationId: "rb2", id: "k", columnId: "c", title: "Title", position: "a0" });
+    a.send({ type: "card.update", mutationId: "rb3", id: "k", description: "abcd" });
+    a.send({ type: "card.delete", mutationId: "rb4", id: "k" });
+    await awaitBroadcast(a, "rb4");
+
+    // Filler cards hold the whole bound between them, so the archived card's 4 bytes would take the board past it.
+    await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
+      const now = Date.now();
+      const fillerBytes = 1024 * 1024;
+      for (let i = 0; i < BOARD_DESCRIPTION_MAX_BYTES / fillerBytes; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO cards(id, column_id, title, description, position, task_number, created_at, updated_at)
+           VALUES (?, 'c', 'Filler', hex(zeroblob(?)), ?, ?, ?, ?)`,
+          `filler-${i}`,
+          fillerBytes / 2,
+          `b${i}`,
+          100 + i,
+          now,
+          now,
+        );
+      }
+    });
+
+    a.send({ type: "card.restore", mutationId: "rb5", id: "k", columnId: "c", position: "a1" });
+    expect((await awaitError(a, "rb5")).message).toMatch(/size limit/);
+    expect(await countDurableRows(board, "SELECT COUNT(*) AS n FROM cards WHERE id = 'k' AND archived_at IS NOT NULL")).toBe(1);
+  });
+
   it("refuses a transfer that would grow the destination's descriptions past the bound, and the card stays on its source, unlocked", async () => {
     const source = "board-description-bound-source", destination = "board-description-bound-destination";
     const a = await connect(source); await snapshotOf(a); await seedCard(a, "bound");
@@ -1141,8 +1175,8 @@ describe("BoardDO", () => {
     const ids = { transferId: "bound-transfer", sourceBoardId: source, cardId: "card-1", destinationBoardId: destination };
     const outcome = await runCardTransfer(ids, boardSource(env, ids, "test-user"), boardDestination(env, ids, "test-user"), "col-1", new Set(["test-user"]));
 
-    // Not terminal: the saga fenced the operation and released the source lock.
-    expect(outcome).toEqual({ kind: "refused", status: 409, error: expect.stringMatching(/size limit/) });
+    // Terminal: the saga fenced the operation as aborted and released the source lock, so the client must rotate the id.
+    expect(outcome).toEqual({ kind: "refused", status: 409, error: expect.stringMatching(/size limit/), code: TRANSFER_TERMINAL_CODE });
     const facts = await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(source)), (_instance, state) => ({
       cards: state.storage.sql.exec("SELECT id FROM cards").toArray(),
       locks: state.storage.sql.exec("SELECT card_id FROM card_transfer_locks").toArray(),

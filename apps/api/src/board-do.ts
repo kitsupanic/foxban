@@ -717,16 +717,13 @@ const MIGRATIONS: MigrationStep[][] = [
   ],
 ];
 
-type MutationRequest =
-  | { source: "websocket"; message: ClientMessage; rawFrame: string }
-  | {
-      source: "mcp";
-      command: McpCommand;
-      credentialId: string;
-      inputHash: string;
-      board: McpBoardIdentity;
-      assigneeAllowed: boolean;
-    };
+type McpMutationRequest = {
+  command: McpCommand;
+  credentialId: string;
+  inputHash: string;
+  board: McpBoardIdentity;
+  assigneeAllowed: boolean;
+};
 
 /**
  * SQLite has no boolean type: `subtask_done` reads back as 0/1 exactly like
@@ -1239,9 +1236,8 @@ export class BoardDO extends DurableObject<Env> {
     { request, boardId, userId, canManageColumns, probeAllowed }: ProtectedContext,
     input: RouteInput<"mcpCommand">,
   ): McpToolResult {
-    const executed = this.executeMutation(
+    return this.executeMcpCommand(
       {
-        source: "mcp",
         command: input.command,
         credentialId: input.credentialId,
         inputHash: input.inputHash,
@@ -1254,8 +1250,6 @@ export class BoardDO extends DurableObject<Env> {
         canManageColumns: canManageColumns && request.headers.get(INTERNAL_CAN_MANAGE_COLUMNS_HEADER) === "true",
       },
     );
-    if (executed === undefined) throw new Error("missing MCP result");
-    return executed;
   }
 
   /** Moves this board into (`prepare`) or out of (`release`) the access fence of an operation D1's journal says it takes part in. */
@@ -3271,33 +3265,8 @@ export class BoardDO extends DurableObject<Env> {
     }
   }
 
-  private executeMutation(
-    request: MutationRequest,
-    context: MutationContext,
-  ): McpToolResult | void {
-    if (request.source === "mcp") {
-      return this.executeMcpCommand(request, context);
-    }
-    const now = Date.now();
-    const result = this.ctx.storage.transactionSync(() => {
-      // The socket path gates early for its own error/close handling; runMutation gates again as the pipeline's own invariant.
-      return runMutation(this.ctx.storage.sql, request.message, context, now);
-    });
-    this.settleHeldRoutes(result.heldRoutes);
-    this.fanOutMutation(
-      request.rawFrame,
-      request.message,
-      result.activities,
-      result.archivedCards,
-      result.purgedCardIds,
-      result.numberedCard,
-      result.rebalanced,
-      result.restoredCard,
-    );
-  }
-
   private executeMcpCommand(
-    request: Extract<MutationRequest, { source: "mcp" }>,
+    request: McpMutationRequest,
     context: MutationContext,
   ): McpToolResult {
     const now = Date.now();
@@ -3497,6 +3466,7 @@ export class BoardDO extends DurableObject<Env> {
           break;
         }
       }
+      // Never true at runtime (every branch above parses a fixed type); it narrows `message` to the variants with an `id`.
       if (message.type === "workflow.configure") throw new MutationRefusal("internal_error", "Unsupported MCP mutation.");
       const ran = runMutation(sql, message, context, now);
       numberedCard = ran.numberedCard;
@@ -3710,9 +3680,21 @@ export class BoardDO extends DurableObject<Env> {
     if (schedulesLifecycleAlarm) this.ctx.storage.setAlarm(now);
 
     try {
-      this.executeMutation(
-        { source: "websocket", message: parsed.data, rawFrame: message },
-        context,
+      const mutatedAt = Date.now();
+      const result = this.ctx.storage.transactionSync(() => {
+        // The socket path gates early for its own error/close handling; runMutation gates again as the pipeline's own invariant.
+        return runMutation(this.ctx.storage.sql, parsed.data, context, mutatedAt);
+      });
+      this.settleHeldRoutes(result.heldRoutes);
+      this.fanOutMutation(
+        message,
+        parsed.data,
+        result.activities,
+        result.archivedCards,
+        result.purgedCardIds,
+        result.numberedCard,
+        result.rebalanced,
+        result.restoredCard,
       );
     } catch (error) {
       // A rejected write must not be broadcast: peers only receive committed mutations.

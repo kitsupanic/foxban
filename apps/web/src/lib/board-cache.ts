@@ -2,8 +2,8 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 /**
  * The board snapshot cache. It is written exclusively by the board socket and
- * lives forever (`gcTime: Infinity`), so it must be dropped explicitly when
- * access is lost — nothing else will evict it.
+ * outlives the board view by the default `gcTime`, so it must be dropped
+ * explicitly when access is lost rather than left to expire.
  */
 export function boardQueryKey(boardId: string): readonly [string, string] {
   return ["board", boardId];
@@ -19,7 +19,6 @@ export function boardPrivateCacheKeys(identity: { boardId?: string; boardKey?: s
   if (identity.boardId) {
     keys.push(
       boardQueryKey(identity.boardId),
-      ["board-meta", identity.boardId],
       ["board-members", identity.boardId],
       ["board-membership-candidates", identity.boardId],
       ["board-transfer-options", identity.boardId],

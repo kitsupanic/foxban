@@ -24,8 +24,7 @@ async function loadBoards(workspaceId?: string): Promise<Board[]> {
   const suffix = workspaceId === undefined ? "" : `?workspaceId=${encodeURIComponent(workspaceId)}`;
   const response = await fetch(`/boards${suffix}`);
   if (!response.ok) throw new Error(`GET /boards failed with ${response.status}`);
-  const body = (await response.json()) as { boards: Board[] } | Board[];
-  return Array.isArray(body) ? body : body.boards;
+  return (await response.json()) as Board[];
 }
 
 /** Boards in exactly one workspace. Never use this key for account-wide consumers. */
@@ -40,26 +39,35 @@ export const allBoardsQuery = queryOptions({
   queryFn: () => loadBoards(),
 });
 
+/**
+ * The error a failed board create or update shows: the first validation issue,
+ * else `fallback`. Only create's plain `error` strings are written for people;
+ * update's ("forbidden", "board not found") stay behind the fallback.
+ */
+export async function boardRequestError(
+  response: { status: number; json(): Promise<unknown> },
+  fallback: string,
+  { showServerError = false } = {},
+): Promise<Error> {
+  if (response.status === 409) return new Error("That board key is already in use.");
+  const body: unknown = await response.json().catch(() => null);
+  const { issues, error } = (body && typeof body === "object" ? body : {}) as { issues?: unknown; error?: unknown };
+  const issueMessage = (list: unknown) => {
+    const first: unknown = Array.isArray(list) ? list[0] : undefined;
+    return first && typeof first === "object" && "message" in first && typeof first.message === "string" ? first.message : undefined;
+  };
+  const detail = Array.isArray(issues) && issues.length > 0
+    ? issueMessage(issues)
+    : typeof error === "string"
+      ? showServerError ? error : undefined
+      : issueMessage(error && typeof error === "object" ? (error as { issues?: unknown }).issues : undefined);
+  return new Error(detail ?? fallback);
+}
+
 /** Creates a board in the named workspace; shared by the workspace page and Home. */
 export async function createBoardRequest({ targetWorkspaceId, name, key, icon, color, accessMode }: { targetWorkspaceId: string; name: string; key: string; icon: BoardIcon; color: BoardColor; accessMode: BoardAccessMode }): Promise<Board> {
   const response = await fetch("/boards", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, key, icon, color, workspaceId: targetWorkspaceId, accessMode }) });
-  if (!response.ok) {
-    if (response.status === 409) throw new Error("That board key is already in use.");
-    const rawJson: unknown = await response.json().catch(() => null);
-    let detail = "Could not create the board.";
-    if (rawJson && typeof rawJson === "object") {
-      if ("issues" in rawJson && Array.isArray(rawJson.issues) && rawJson.issues.length > 0) {
-        const first = rawJson.issues[0];
-        if (first && typeof first === "object" && "message" in first && typeof first.message === "string") detail = first.message;
-      } else if ("error" in rawJson && typeof rawJson.error === "string") {
-        detail = rawJson.error;
-      } else if ("error" in rawJson && rawJson.error && typeof rawJson.error === "object" && "issues" in rawJson.error && Array.isArray(rawJson.error.issues) && rawJson.error.issues.length > 0) {
-        const first = rawJson.error.issues[0];
-        if (first && typeof first === "object" && "message" in first && typeof first.message === "string") detail = first.message;
-      }
-    }
-    throw new Error(detail);
-  }
+  if (!response.ok) throw await boardRequestError(response, "Could not create the board.", { showServerError: true });
   const result: unknown = await response.json();
   if (!result || typeof result !== "object" || !("id" in result) || typeof result.id !== "string") {
     throw new Error("The server returned an invalid board.");

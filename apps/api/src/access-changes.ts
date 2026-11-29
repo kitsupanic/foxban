@@ -384,12 +384,13 @@ async function ensurePrepared(
   return complete;
 }
 
-type Evaluation = { ok: true } | { ok: false; reason: string };
+type Evaluation = { ok: true; operator: boolean } | { ok: false; reason: string };
 
 /**
  * Re-reads the current authority for an attempt. Runs before the guarded commit
  * batch and again if that batch fails, which is what tells a real precondition
- * failure apart from a transient storage error without sniffing error text.
+ * failure apart from a transient storage error without sniffing error text. A pass
+ * also says whether the actor is an Operator, which the commit batch binds.
  */
 async function evaluateCommit(
   env: Env,
@@ -454,7 +455,7 @@ async function evaluateCommit(
       });
       if (!permitted || !row.destinationMember)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
-      return { ok: true };
+      return { ok: true, operator };
     }
     case "board-delete": {
       const row = await env.DB.prepare(
@@ -485,7 +486,7 @@ async function evaluateCommit(
         explicitRole: row.explicitRole,
         workspaceRole: row.workspaceRole,
       });
-      return permitted ? { ok: true } : { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
+      return permitted ? { ok: true, operator } : { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
     }
     case "workspace-member-add": {
       const row = await env.DB.prepare(
@@ -504,7 +505,7 @@ async function evaluateCommit(
       // row, so the attempt still commits the outcome the caller asked for.
       if (row.targetId === null)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.memberNotFound };
-      return { ok: true };
+      return { ok: true, operator };
     }
     case "workspace-member-role":
     case "workspace-member-remove": {
@@ -537,7 +538,7 @@ async function evaluateCommit(
       const losesAdmin = op.kind === "workspace-member-remove" || payload.role === "member";
       if (row.targetRole === "admin" && losesAdmin && row.otherAdmins === 0)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.lastAdmin };
-      return { ok: true };
+      return { ok: true, operator };
     }
     case "workspace-invite-accept": {
       const row = await env.DB.prepare(
@@ -557,7 +558,7 @@ async function evaluateCommit(
       if (!row) return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       if (row.inviteId === null)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.inviteUnavailable };
-      return { ok: true };
+      return { ok: true, operator };
     }
     case "board-member-add":
     case "board-member-remove": {
@@ -591,10 +592,13 @@ async function evaluateCommit(
         workspaceRole: row.workspaceRole,
       };
       if (!canOpenBoard(facts)) return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
+      // Nobody adds themselves (the reservation and the commit assert it too).
+      if (op.kind === "board-member-add" && payload.userId === op.actorId)
+        return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       // Taking a board manager away is itself a management act (the owner is protected by the reservation).
       if (op.kind === "board-member-remove" && row.targetRole === "manager" && !canManageBoard(facts))
         return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
-      return { ok: true };
+      return { ok: true, operator };
     }
   }
 }
@@ -897,10 +901,10 @@ function commitStatements(
         preparedAck,
         assertion(
           env,
-          `${boardAccessPredicate("?", ops)}${op.kind === "board-member-remove" ? ` AND NOT ${OWNER_IN_WORKSPACE} AND ${managerRemovalGuard(ops)}` : ""}`,
+          `${boardAccessPredicate("?", ops)}${op.kind === "board-member-remove" ? ` AND NOT ${OWNER_IN_WORKSPACE} AND ${managerRemovalGuard(ops)}` : " AND ?<>?"}`,
           op.kind === "board-member-remove"
             ? [...permissionBinds, boardId, userId, boardId, userId, ...permissionBinds]
-            : permissionBinds,
+            : [...permissionBinds, op.actorId, userId],
         ),
         write,
         versionBump,
@@ -929,8 +933,6 @@ function resultFor(kind: AccessChangeKind, payload: Record<string, unknown>): un
       // Deliberately no role: an add that found an existing membership left that
       // row untouched, so the request's role is not what the workspace now holds.
       return { workspaceId: payload.workspaceId, userId: payload.userId };
-    case "board-delete":
-      return { ok: true };
     default:
       return { ok: true };
   }
@@ -954,13 +956,9 @@ async function commitOrAbort(
     // An abort that did not land leaves the attempt open: report retry, or the release below unfences a live attempt.
     return (await abortOperation(env, op, participants, evaluation.reason)) ? "aborted" : "retry";
   }
-  const actor = await env.DB.prepare("SELECT email FROM users WHERE id=?")
-    .bind(op.actorId)
-    .first<{ email: string }>();
-  const operator = actor ? isAdminEmail(env, actor.email) : false;
   try {
     await env.DB.batch(
-      commitStatements(env, op, payload, participants, operator, resultFor(op.kind, payload)),
+      commitStatements(env, op, payload, participants, evaluation.operator, resultFor(op.kind, payload)),
     );
     return "committed";
   } catch (error) {
@@ -1483,8 +1481,9 @@ function authorityAssertions(
         assertion(env, boardManagement, [boardId, actor.id, actor.id, actor.id]),
       ];
     case "board-member-add":
+      // Nobody grants themselves a row: it would outlive the workspace access that let them open the board.
       return [
-        assertion(env, boardPermission, [boardId, actor.id, actor.id, actor.id]),
+        assertion(env, `${boardPermission} AND ?<>?`, [boardId, actor.id, actor.id, actor.id, actor.id, payload.userId as string]),
       ];
     case "board-member-remove":
       // Removing a grant the target does not hold is an idempotent success, not a

@@ -1,4 +1,6 @@
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import {
@@ -56,7 +58,7 @@ import {
   parseAvatarObjectKey,
 } from "./attachment-lifecycle";
 import { INTERNAL_IS_ADMIN_HEADER, INTERNAL_SESSION_HASH_HEADER, INTERNAL_TIMEZONE_HEADER, INTERNAL_USER_ID_HEADER, upgradeHeaders } from "./internal-headers";
-import { boardClient } from "./board-client";
+import { BoardRetryError, boardClient } from "./board-client";
 import { boardDestination, boardSource, run as runCardTransfer } from "./card-transfer";
 import type { WriteBackCard } from "./board-api";
 import {
@@ -70,9 +72,9 @@ import {
   GitHubApiError,
   type GitHubPullRequestRef,
 } from "./github";
-import { agentCredentialsRouter, handleMcpRequest } from "./mcp";
+import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
-import { readBoundedBody } from "./agent-credentials";
+import { agentCredentialsRouter, readBoundedBody } from "./agent-credentials";
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict } from "./access-changes";
 import { workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
@@ -105,7 +107,7 @@ const TransferCardSchema = z.strictObject({
 });
 
 
-export function isValidIanaTimezone(timeZone: string): boolean {
+function isValidIanaTimezone(timeZone: string): boolean {
   try {
     Intl.DateTimeFormat("en-US", { timeZone });
     return true;
@@ -474,8 +476,28 @@ function isCrossOriginBrowserRequest(c: Context<AppEnv>): boolean {
   return !(origin && (origin === new URL(c.req.url).origin || origin === appOrigin(c.env, c.req.url)));
 }
 const CROSS_ORIGIN_REFUSED = { error: "cross-origin request refused" } as const;
+
+// Every other body is JSON and small: 1 MiB is far past any of them, and a larger one is refused before it is buffered.
+const bodyLimited = bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "payload too large" } as const, 413) });
+/** The routes that read their body against their own bound: the attachment and avatar uploads, MCP and GitHub's webhook. */
+function boundsOwnBody(c: Context<AppEnv>): boolean {
+  const { method, path } = c.req;
+  return method === "POST" && (/^\/boards\/[^/]+\/attachments$/.test(path) || path === "/me/avatar" || path === "/mcp" || path === GITHUB_WEBHOOK_PATH);
+}
+
 const app = new Hono<AppEnv>()
+  // A board read the BoardDO answered 503 (its access is changing) is that retry, not a 500. Anything else as Hono's default.
+  .onError((error, c) => {
+    if (error instanceof BoardRetryError) return Response.json(error.body, { status: 503, headers: { "Retry-After": "2" } });
+    if (error instanceof HTTPException) {
+      const res = error.getResponse();
+      return c.newResponse(res.body, res);
+    }
+    console.error(error);
+    return c.text("Internal Server Error", 500);
+  })
   .use((c, next) => (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS" && isCrossOriginBrowserRequest(c) ? Promise.resolve(c.json(CROSS_ORIGIN_REFUSED, 403)) : next()))
+  .use((c, next) => (boundsOwnBody(c) ? next() : bodyLimited(c, next)))
   .get("/", (c) => c.json({ ok: true, app: APP_NAME }))
   .route("/workspaces", workspacesRouter)
   .route("/access-changes", accessChangesRouter)
@@ -943,7 +965,7 @@ const app = new Hono<AppEnv>()
     if (pendingAccessChange) return accessPendingResponse();
     return c.json(metadata);
   })
-  // Anyone who can open the board may add another user to it; removing a board manager takes manage rights (below).
+  // Anyone who can open the board may add another user to it, never themselves; removing a board manager takes manage rights (below).
   .post(
     "/boards/:id/members",
     requireAuth,
@@ -955,6 +977,8 @@ const app = new Hono<AppEnv>()
       try{
         const resumed=await resolveAccessChangeAttempt(c.env,actor,attemptId,"board-member-add",{boardId:board.id,userId});
         if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?c.json({error:resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?"board not found":"forbidden"} as const,resumed.result===ACCESS_CHANGE_ABORT.boardNotFound?404:403):c.json({ok:true} as const);}
+        // A row someone grants themselves would outlive the workspace access that let them open the board (the reservation and the commit assert it again).
+        if(userId===actor.id)return c.json({error:"cannot add self to board"} as const,403);
         const invitee=await c.env.DB.prepare("SELECT id FROM users WHERE id=?").bind(userId).first<{id:string}>();
         if(!invitee)return c.json({error:"user not found"} as const,404);
         // Only an explicit row settles an add: a Workspace board's member without one gets a row (it outlives a switch to Private).
@@ -989,7 +1013,7 @@ const app = new Hono<AppEnv>()
       return c.json({ok:true} as const);
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
-  // Who may be added (ADR 0072): the members of the board's workspace who hold no board grant. A person
+  // Who may be added (ADR 0072): the members of the board's workspace who hold no board grant, never the viewer. A person
   // outside the workspace is offered only for their exact address (`?email=`), so this is no user directory.
   .get("/boards/:id/membership-candidates", requireAuth, requireMember, rateLimitLookup, zValidator("query", z.object({ email: z.string().max(254).transform((value) => value.trim().toLowerCase()).optional() })), async (c) => {
     const board = c.get("board");
@@ -1004,11 +1028,11 @@ const app = new Hono<AppEnv>()
           SELECT board_members.user_id
             FROM board_members
            WHERE board_members.board_id = b.id
-        ) AND ${email === undefined ? "users.id IN (SELECT workspace_members.user_id FROM workspace_members WHERE workspace_members.workspace_id = b.workspace_id) AND EXISTS (SELECT 1 FROM workspace_members v WHERE v.workspace_id = b.workspace_id AND v.user_id = ?)" : "users.email = ?"}
+        ) AND users.id <> ? AND ${email === undefined ? "users.id IN (SELECT workspace_members.user_id FROM workspace_members WHERE workspace_members.workspace_id = b.workspace_id) AND EXISTS (SELECT 1 FROM workspace_members v WHERE v.workspace_id = b.workspace_id AND v.user_id = ?)" : "users.email = ?"}
         WHERE b.id=? AND ${boardOpenSql("b", "?", "?=1")}
         ORDER BY users.name, users.email`,
     )
-      .bind(email === undefined ? user.id : email, board.id, isAdminEmail(c.env, user.email) ? 1 : 0, user.id, user.id, user.id)
+      .bind(user.id, email === undefined ? user.id : email, board.id, isAdminEmail(c.env, user.email) ? 1 : 0, user.id, user.id, user.id)
       .all<{
         pendingAccessOperationId: string | null;
         id: string | null;
@@ -1071,7 +1095,9 @@ const app = new Hono<AppEnv>()
     // this request may have been buffering for a while, so the DO re-resolves the
     // uploader's current access instead of trusting the middleware's earlier read.
     const staged = await boardClient(c.env, boardId).stageAttachment(user.id, { id });
-    if (!staged) return c.json({ error: "could not prepare attachment" } as const, 500);
+    // A board whose access is changing asks for a retry; the upload passes that on rather than failing.
+    if (staged.status === 503) return c.json(staged.body, 503, { "Retry-After": "2" });
+    if (staged.status < 200 || staged.status >= 300) return c.json({ error: "could not prepare attachment" } as const, 500);
 
     // The `boardId/` prefix binds the object to this board: the serve route
     // rebuilds the key from its own validated board, so a member of board A can

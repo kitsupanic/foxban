@@ -1,13 +1,12 @@
-import { DEVELOPMENT_TEXT_MAX } from "@foxban/shared";
+import { DEVELOPMENT_TEXT_MAX, DevelopmentBranchSchema } from "@foxban/shared";
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { BranchWrite } from "./development-info";
 import { createInstallationToken, getBranchHead, type GitHubBranchHead } from "./github";
 import type { loadInstanceGitHubApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
-import { boardsNamedByKeys } from "./github-development";
+import { boardsNamedIn } from "./github-development";
 import { findConnectedRepo } from "./github-repos";
-import { extractTaskKeys } from "./task-keys";
 
 type InstanceApp = NonNullable<Awaited<ReturnType<typeof loadInstanceGitHubApp>>>;
 
@@ -21,6 +20,9 @@ const BranchEventSchema = z.object({
   ref_type: z.string().optional(),
   repository: z.object({ id: z.number().int(), full_name: z.string().min(1) }),
 });
+
+/** Whether the board's schema takes the name (at most 255 characters). A longer one is never shown, so it is not worth a GitHub read. */
+export const branchNameFits = (name: string): boolean => DevelopmentBranchSchema.shape.name.safeParse(name).success;
 
 function branchName(event: string, ref: string, refType: string | undefined): string | null {
   if (event === "push") return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
@@ -39,8 +41,8 @@ function branchName(event: string, ref: string, refType: string | undefined): st
 export async function handleBranchEvent(env: Env, app: InstanceApp, event: string, payload: unknown): Promise<boolean> {
   const { ref, ref_type, repository } = BranchEventSchema.parse(payload);
   const name = branchName(event, ref, ref_type);
-  if (name === null) return false;
-  const boards = await boardsNamedByKeys(env, extractTaskKeys([name]));
+  if (name === null || !branchNameFits(name)) return false;
+  const boards = await boardsNamedIn(env, [name]);
   for (const boardId of await routedBranchBoardIds(env, repository.id, name)) {
     if (!boards.has(boardId)) boards.set(boardId, []);
   }
@@ -59,6 +61,8 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
  * Writes one branch's re-read (`head`, or null when it is gone) to each board that
  * names it. `observedAt` must be taken before the read, as it orders writes. Shared by
  * webhook events and the backfill, so both land the same way. True when any card changed.
+ * A name the board's schema refuses (over 255 characters) is not shown at all, rather than failing the event or the
+ * whole repo's backfill on every retry.
  */
 export async function writeBranch(
   env: Env,

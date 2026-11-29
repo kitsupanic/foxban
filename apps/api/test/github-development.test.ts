@@ -187,6 +187,17 @@ describe("matching task keys", () => {
     expect(await pullRequestsOn(other)).toEqual([]);
   });
 
+  // The cap of 20 keys applies to keys of real boards: key-shaped noise before a real key must not use it up.
+  it("still links a real key that follows more than 20 key-shaped tokens naming no board", async () => {
+    const board = await newBoard(1);
+    await connect();
+    const noise = Array.from({ length: 25 }, (_, index) => `SHA-${index + 1}`).join(", ");
+
+    const response = await deliver("pull_request", pullRequestEvent({ number: 11, body: `Bumps node-20, UTF-8, ${noise}. Closes ${board.key}-1.` }));
+    expect(await response.json()).toEqual({ result: "applied" });
+    expect((await pullRequestsOn(board)).map((pr) => pr.number)).toEqual([11]);
+  });
+
   // ADR 0088: a fork's title and branch are a stranger's text, so they link nothing by key.
   it("does not link a fork's pull request by key, but keeps updating one that is already linked", async () => {
     const board = await newBoard(1);

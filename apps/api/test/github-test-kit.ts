@@ -58,14 +58,15 @@ async function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       if (github.owner === null) return Response.json({ message: "Service Unavailable" }, { status: 503 });
       return Response.json({ id: APP_ID, slug: "foxban-test", owner: { login: github.owner } });
     }
+    // `listingDown` fails the listings only: an installation event still mints its token to check what it can reach.
+    const mint = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+    if (method === "POST" && mint) return Response.json({ token: `ghs_installation_${mint[1]}` }, { status: 201 });
     if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });
     if (method === "GET" && url.pathname === "/app/installations") {
       return Response.json(
         github.installations.map((i) => ({ id: i.id, account: { login: i.account }, suspended_at: i.suspended ? "2026-11-01T00:00:00Z" : null })),
       );
     }
-    const mint = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
-    if (method === "POST" && mint) return Response.json({ token: `ghs_installation_${mint[1]}` }, { status: 201 });
   }
   if (method === "GET" && url.pathname === "/installation/repositories") {
     if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });

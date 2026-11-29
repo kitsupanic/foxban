@@ -186,6 +186,14 @@ test.describe("subtask placement in the board reducers", () => {
     expect(rolledBack.relations).toEqual(parentAndChild.relations);
   });
 
+  test("unlinking an archived child makes it a task, as the server does", () => {
+    const archivedChild = { ...card("child", { taskType: "subtask" }), archivedAt: 3000, archivedColumnTitle: "A" };
+    const board = { ...state([card("parent")], [subtask("rel-1", "parent", "child")]), archivedCards: [archivedChild] };
+    const unlinked = applyMutation(board, { type: "relation.delete", mutationId: "m3", id: "rel-1" }, "board-1");
+    expect(unlinked.archivedCards.find((c) => c.id === "child")?.taskType).toBe("task");
+    expect(unlinked.relations).toEqual([]);
+  });
+
   test("archiving a parent removes only that card; its child stays active", () => {
     const archived = applyMutation(parentAndChild, {
       type: "card.delete",

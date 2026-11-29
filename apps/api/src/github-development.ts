@@ -6,7 +6,7 @@ import { GitHubApiError, createInstallationToken, getPullRequestPayload, pullReq
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
 import { findConnectedRepo } from "./github-repos";
-import { extractTaskKeys } from "./task-keys";
+import { extractBoardKeys, extractTaskKeys } from "./task-keys";
 
 /**
  * A `pull_request` event, down to the fields development info reads. `updated_at`
@@ -64,9 +64,22 @@ export function namedBoards(boards: Array<{ id: string; boardKey: string }>, key
   return named;
 }
 
-/** The boards whose key one of the task keys names, with the task numbers named for each. */
-export async function boardsNamedByKeys(env: Env, keys: ReturnType<typeof extractTaskKeys>): Promise<Map<string, number[]>> {
-  return namedBoards(await boardsByKey(env, keys.map((key) => key.boardKey)), keys);
+/** Every board that has a key, as `{id, boardKey}` rows: one read for a whole backfill run instead of one per item. */
+export async function keyedBoards(env: Env): Promise<Array<{ id: string; boardKey: string }>> {
+  const { results } = await env.DB.prepare("SELECT id, board_key AS boardKey FROM boards WHERE board_key IS NOT NULL").all<{ id: string; boardKey: string }>();
+  return results;
+}
+
+/**
+ * The boards whose key the texts name, with the task numbers named for each. Every board key in the texts is looked
+ * up first and only keys of real boards count toward `MAX_TASK_KEYS`, so key-shaped noise (UTF-8, SHA-256, node-20)
+ * cannot crowd a real key out.
+ */
+export async function boardsNamedIn(env: Env, texts: ReadonlyArray<string | null | undefined>): Promise<Map<string, number[]>> {
+  const boards = await boardsByKey(env, extractBoardKeys(texts));
+  const keys = extractTaskKeys(texts, new Set(boards.map((board) => board.boardKey)));
+  // Only the boards the capped keys name: a board past the cap gets no write.
+  return namedBoards(boards.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
 }
 
 /**
@@ -83,7 +96,7 @@ export async function handlePullRequestEvent(env: Env, payload: unknown, budget?
   const { repository, pull_request: pr } = PullRequestEventSchema.parse(payload);
   const pullRequest = toDevelopmentPullRequest({ id: repository.id, fullName: repository.full_name }, pr);
 
-  const boards = pr.head.repo?.id === repository.id ? await boardsNamedByKeys(env, extractTaskKeys([pr.head.ref, pr.title, pr.body])) : new Map<string, number[]>();
+  const boards = pr.head.repo?.id === repository.id ? await boardsNamedIn(env, [pr.head.ref, pr.title, pr.body]) : new Map<string, number[]>();
   for (const boardId of await routedBoardIds(env, repository.id, pr.number)) {
     if (!boards.has(boardId)) boards.set(boardId, []);
   }

@@ -123,15 +123,15 @@ describe("member directory current access", () => {
     // A creator opens the board only as a member of its workspace (ADR 0087): outside it they need a row.
     await env.DB.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,created_at,updated_at) VALUES(?,?,'member',0,0)").bind(board.workspaceId, member.id).run();
     await env.DB.prepare("DELETE FROM board_members WHERE board_id=?").bind(board.id).run();
-    for (const cookie of [member.cookie, owner.cookie]) {
-      const response = await request(`/boards/${board.id}/members`, cookie);
+    for (const [viewer, other] of [[member, owner], [owner, member]] as const) {
+      const response = await request(`/boards/${board.id}/members`, viewer.cookie);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ members: [] });
-      const candidates = await request(`/boards/${board.id}/membership-candidates`, cookie);
+      const candidates = await request(`/boards/${board.id}/membership-candidates`, viewer.cookie);
       expect(candidates.status).toBe(200);
       const body = await candidates.json<{ candidates: Array<{ id: string }> }>();
-      // Both are members of the board's workspace and hold no board row, so both are offered.
-      expect(body.candidates.map((candidate) => candidate.id).sort()).toEqual([owner.id, member.id].sort());
+      // Both are members of the board's workspace and hold no board row; each is offered the other, never themselves.
+      expect(body.candidates.map((candidate) => candidate.id)).toEqual([other.id]);
       for (const candidate of body.candidates) {
         expect(Object.keys(candidate).sort()).toEqual(["avatarVersion", "email", "githubLogin", "id", "name"]);
       }

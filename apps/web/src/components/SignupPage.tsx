@@ -38,7 +38,7 @@ export function SignupPage({ invite, workspaceContinuation }: { invite: string |
               : response.status === 403
                 ? "This signup needs a valid invite link. Ask an admin for a new one."
                 : response.status === 400
-                  ? "Choose a less predictable password."
+                  ? "Check your name, email and password, then try again."
                   : "Could not create the account — check the fields and try again.",
           );
       }
