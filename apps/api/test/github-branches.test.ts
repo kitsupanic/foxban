@@ -192,6 +192,21 @@ describe("a branch that names a task key", () => {
     expect(await branchesOn(board)).toEqual([]);
     expect(branches.reads).toBe(0);
   });
+
+  // The board stores names up to 255 characters; a longer one must not fail the event (or a repo's backfill on every retry).
+  it("skips a name longer than the board stores, and still shows the others", async () => {
+    const board = await newBoard(1);
+    await connect();
+    const long = `${board.key}-1-${"x".repeat(260)}`;
+    setBranch(long, "f".repeat(40));
+    setBranch(`${board.key}-1-short`, "f".repeat(40));
+
+    const response = await deliver("create", branchEvent(long));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ result: "dropped" });
+    expect(await (await deliver("create", branchEvent(`${board.key}-1-short`))).json()).toEqual({ result: "applied" });
+    expect((await branchesOn(board)).map((b) => b.name)).toEqual([`${board.key}-1-short`]);
+  });
 });
 
 describe("a branch's latest commit", () => {

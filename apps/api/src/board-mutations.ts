@@ -377,7 +377,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
   switch (message.type) {
     case "card.finish": {
       checkFinish(sql, message);
-      // executeMutation owns the surrounding SQLite transaction: no partial
+      // The caller (the socket path or executeMcpCommand) owns the surrounding SQLite transaction: no partial
       // family movement, activity insertion, or broadcast can escape a refusal.
       for (const move of [{ id: message.id, position: message.position }, ...message.children]) {
         sql.exec("UPDATE cards SET column_id = ?, position = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL", message.columnId, move.position, now, move.id);

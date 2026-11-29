@@ -55,6 +55,8 @@ export type SettleOutcome =
   | { kind: "released"; cleared: boolean }
   | { kind: "retry"; why: "unreachable" | "refused" | "mismatch" };
 
+type Refused = Extract<RunOutcome, { kind: "refused" }>;
+
 type Fence = { kind: "committed"; receipt: CardTransferReceipt } | { kind: "aborted" } | { kind: "retry"; why: "unreachable" | "refused" | "mismatch" };
 
 const sameOperation = (receipt: CardTransferReceipt | undefined, ids: Omit<TransferIds, "destinationBoardId">): receipt is CardTransferReceipt =>
@@ -77,11 +79,11 @@ async function fence(destination: DestinationParticipant, ids: Omit<TransferIds,
   return { kind: "retry", why: "refused" };
 }
 
-const terminal = (status: 409 | 410, error: string): RunOutcome => ({ kind: "refused", status, error, code: TRANSFER_TERMINAL_CODE });
-const failed = (error: string): RunOutcome => ({ kind: "refused", status: 500, error });
-const ACCESS_CHANGING: RunOutcome = { kind: "refused", status: 503, error: "Board access is changing. Please retry.", code: "access_change_pending" };
+const terminal = (status: 409 | 410, error: string): Refused => ({ kind: "refused", status, error, code: TRANSFER_TERMINAL_CODE });
+const failed = (error: string): Refused => ({ kind: "refused", status: 500, error });
+const ACCESS_CHANGING: Refused = { kind: "refused", status: 503, error: "Board access is changing. Please retry.", code: "access_change_pending" };
 
-function prepareRefusal({ status, body }: Reply): RunOutcome {
+function prepareRefusal({ status, body }: Reply): Refused {
   if (status === 404) return { kind: "refused", status: 404, error: "not found" };
   if (status === 403) return { kind: "refused", status: 403, error: "forbidden" };
   if (status === 503 && body.code === "access_change_pending") return ACCESS_CHANGING;
@@ -93,7 +95,7 @@ function prepareRefusal({ status, body }: Reply): RunOutcome {
   return failed("could not prepare card transfer");
 }
 
-function importRefusal({ status, body }: Reply): RunOutcome {
+function importRefusal({ status, body }: Reply): Refused {
   if (status === 403) return { kind: "refused", status: 403, error: "forbidden" };
   if (status === 503 && body.code === "access_change_pending") return ACCESS_CHANGING;
   if (status === 400) return { kind: "refused", status: 400, error: body.error ?? "destination column not found" };
@@ -121,11 +123,12 @@ export async function run(
   const finish = async (receipt: CardTransferReceipt): Promise<RunOutcome> =>
     ok(await source.finalize()) ? { kind: "moved", receipt } : failed("transfer needs retry");
 
-  const compensate = async (refusal: RunOutcome): Promise<RunOutcome> => {
+  const compensate = async (refusal: Refused): Promise<RunOutcome> => {
     const answer = await fence(destination, ids);
     if (answer.kind === "committed") return finish(answer.receipt);
     if (answer.kind !== "aborted" || !ok(await source.release())) return failed("transfer compensation failed; retry required");
-    return refusal;
+    // The fence recorded an abort, so this id can never commit: mark it terminal so the client rotates it.
+    return { ...refusal, code: TRANSFER_TERMINAL_CODE };
   };
 
   // A retry of an operation the destination already committed only finishes the source.

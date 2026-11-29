@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { GitHubApiError, createInstallationToken, getBranchHead, listBranchNamesPage, listPullRequestsPage } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
-import { writeBranch } from "./github-branches";
-import { boardsByKey, handlePullRequestEvent, namedBoards } from "./github-development";
+import { branchNameFits, writeBranch } from "./github-branches";
+import { handlePullRequestEvent, keyedBoards, namedBoards } from "./github-development";
 import { findConnectedRepo } from "./github-repos";
 import { extractTaskKeys } from "./task-keys";
 
@@ -60,7 +60,8 @@ function reserve(budget: Budget, worst: number): void {
   if (budget.ops + worst > budget.ceiling) throw new BudgetSpent();
 }
 
-type Claimed = { repoId: number; attempts: number; fullName: string; installationId: number } | "gone" | null;
+/** `requestedAt` is the row's `requested_at` as the claim read it: an enqueue after the claim moves it (see `finish`). */
+type Claimed = { repoId: number; attempts: number; requestedAt: number; fullName: string; installationId: number } | "gone" | null;
 
 /**
  * Takes the oldest due repo and leases it. The claim itself counts as an attempt (`attempts` is the new count).
@@ -75,20 +76,29 @@ async function claim(env: Env, now: number): Promise<Claimed> {
   const row = await env.DB.prepare(
     `UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts + 1
       WHERE repo_id = (SELECT repo_id FROM github_backfill_queue WHERE run_after <= ?1 ORDER BY queued_at, repo_id LIMIT 1)
-      RETURNING repo_id AS repoId, attempts`,
+      RETURNING repo_id AS repoId, attempts, requested_at AS requestedAt`,
   )
     .bind(now, now + LEASE_MS)
-    .first<{ repoId: number; attempts: number }>();
+    .first<{ repoId: number; attempts: number; requestedAt: number }>();
   if (!row) return null;
   const repo = await findConnectedRepo(env, { id: row.repoId });
   if (!repo) {
-    await finish(env, row.repoId);
+    await finish(env, row.repoId, row.requestedAt);
     return "gone";
   }
   return { ...row, fullName: repo.fullName, installationId: repo.installationId };
 }
 
-const finish = (env: Env, repoId: number) => env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id = ?").bind(repoId).run();
+/**
+ * Ends the claimed run: deletes the row, unless the repo was queued again after the claim (a webhook's `repairLater`
+ * while this run was reading, say), so this run may have read GitHub before what that request is about. Then the row
+ * is due again as fresh work (no attempts, at the back of the queue), so the next claim that reaches it redoes the repo.
+ */
+const finish = (env: Env, repoId: number, requestedAt: number) =>
+  env.DB.batch([
+    env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id = ?1 AND requested_at = ?2").bind(repoId, requestedAt),
+    env.DB.prepare("UPDATE github_backfill_queue SET run_after = 0, attempts = 0, queued_at = ?2 WHERE repo_id = ?1").bind(repoId, Date.now()),
+  ]);
 /** Makes the repo due again at `at`; `refund` takes back the attempt its claim counted (a rate limit is not a failure). */
 const holdUntil = (env: Env, repoId: number, at: number, refund = false) =>
   env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts - ?3 WHERE repo_id = ?1").bind(repoId, at, refund ? 1 : 0).run();
@@ -103,7 +113,11 @@ const ListedPullRequestSchema = z.object({
   head: z.object({ ref: z.string(), repo: z.object({ id: z.number().int() }).nullish() }),
 });
 
-async function backfillPullRequests(env: Env, token: string, repo: { id: number; fullName: string }, cutoff: number, budget: Budget): Promise<void> {
+/** Every board with a key (`keyedBoards`), read once per repo run. */
+type Boards = Array<{ id: string; boardKey: string }>;
+
+async function backfillPullRequests(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, cutoff: number, budget: Budget): Promise<void> {
+  const boardKeys = new Set(boards.map((board) => board.boardKey));
   // PRs linked by hand have no key in their text: the routing table is how the webhook finds them, so it is how the repair does (one read for the repo).
   reserve(budget, 1);
   const { results: routes } = await env.DB.prepare(
@@ -132,8 +146,8 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
           }
           if (!(Date.parse(pr.closed_at ?? "") >= cutoff)) continue;
         }
-        // A fork's PR names no card by key (ADR 0088), so only a routed one is worth the write.
-        const namesKey = pr.head.repo?.id === repo.id && extractTaskKeys([pr.head.ref, pr.title, pr.body]).length > 0;
+        // A fork's PR names no card by key (ADR 0088), so only a routed one is worth the write. Key-shaped noise (UTF-8, SHA-256) names no board and does not count.
+        const namesKey = pr.head.repo?.id === repo.id && extractTaskKeys([pr.head.ref, pr.title, pr.body], boardKeys).length > 0;
         if (!routed.has(pr.number) && !namesKey) continue;
         if (++keyed > MAX_KEYED) return;
         reserve(budget, MAX_PR_COST);
@@ -149,7 +163,8 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   }
 }
 
-async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, budget: Budget): Promise<void> {
+async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, budget: Budget): Promise<void> {
+  const boardKeys = new Set(boards.map((board) => board.boardKey));
   const names: string[] = [];
   for (let page = 1; page <= MAX_PAGES * 3; page++) {
     reserve(budget, 1);
@@ -167,11 +182,9 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
   budget.ops += 1;
   const routed = new Map<string, string[]>();
   for (const { name, boardId } of routes) routed.set(name, [...(routed.get(name) ?? []), boardId]);
-  // One D1 read for every board a branch name could mean, not one per branch.
+  // Names are matched against the run's board keys, not one D1 read per branch.
   // A routed branch GitHub no longer lists is still read: a lost delete webhook leaves it on the card, and the 404 clears it.
-  const mentions = [...new Set([...names, ...routed.keys()])].map((name) => ({ name, keys: extractTaskKeys([name]) })).filter(({ name, keys }) => keys.length > 0 || routed.has(name));
-  const boards = await boardsByKey(env, mentions.flatMap(({ keys }) => keys.map((key) => key.boardKey)));
-  budget.ops += 1;
+  const mentions = [...new Set([...names, ...routed.keys()])].map((name) => ({ name, keys: extractTaskKeys([name], boardKeys) })).filter(({ name, keys }) => branchNameFits(name) && (keys.length > 0 || routed.has(name)));
   let read = 0;
   for (const { name, keys } of mentions) {
     const named = namedBoards(boards.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
@@ -187,7 +200,8 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
 }
 
 /** Why a repo's run did not finish, and so when it may run again. `attempts` already counts this run (see `claim`). */
-async function afterFailure(env: Env, repoId: number, attempts: number, opsAtClaim: number, error: unknown): Promise<"stop" | "next"> {
+async function afterFailure(env: Env, claimed: { repoId: number; attempts: number; requestedAt: number }, opsAtClaim: number, error: unknown): Promise<"stop" | "next"> {
+  const { repoId, attempts, requestedAt } = claimed;
   const spent = error instanceof BudgetSpent || isSubrequestCap(error);
   if (spent && opsAtClaim > 0) {
     // Earlier repos in this drain spent the budget, so this repo may fit a fresh drain: not its failure, so refund the attempt.
@@ -197,17 +211,17 @@ async function afterFailure(env: Env, repoId: number, attempts: number, opsAtCla
   if (spent) {
     // Out of subrequests: this drain is over, but the repo is held like any failure, so a repo too big to fit cannot starve the others and is dropped at MAX_ATTEMPTS.
     console.warn(`[github-backfill] repo ${repoId} needs more subrequests than one drain has (attempt ${attempts})`);
-    if (attempts >= MAX_ATTEMPTS) await finish(env, repoId);
+    if (attempts >= MAX_ATTEMPTS) await finish(env, repoId, requestedAt);
     else await holdUntil(env, repoId, Date.now() + RETRY_MS * attempts);
     return "stop";
   }
   if (error instanceof GitHubApiError && error.isRateLimited) {
-    // The limit is GitHub's to name: wait out `Retry-After`, and ask for nothing else meanwhile.
+    // The limit is GitHub's to name: wait out `Retry-After` (or the primary limit's reset), and ask for nothing else meanwhile.
     await holdUntil(env, repoId, Date.now() + (error.retryAfterMs ?? 60_000), true);
     return "stop";
   }
   console.warn(`[github-backfill] repo ${repoId} failed (attempt ${attempts}):`, error instanceof Error ? error.message : error);
-  if (attempts >= MAX_ATTEMPTS) await finish(env, repoId);
+  if (attempts >= MAX_ATTEMPTS) await finish(env, repoId, requestedAt);
   else await holdUntil(env, repoId, Date.now() + RETRY_MS * attempts);
   return "next";
 }
@@ -233,11 +247,15 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING): Promise<vo
           tokens.set(claimed.installationId, token);
         }
         const repo = { id: claimed.repoId, fullName: claimed.fullName };
-        await backfillPullRequests(env, token, repo, Date.now() - WINDOW_MS, budget);
-        await backfillBranches(env, token, repo, budget);
-        await finish(env, claimed.repoId);
+        // One read of every board key for the run: a PR or branch counts toward MAX_KEYED, and its keys toward MAX_TASK_KEYS, only for keys of real boards.
+        reserve(budget, 1);
+        const boards = await keyedBoards(env);
+        budget.ops += 1;
+        await backfillPullRequests(env, token, repo, boards, Date.now() - WINDOW_MS, budget);
+        await backfillBranches(env, token, repo, boards, budget);
+        await finish(env, claimed.repoId, claimed.requestedAt);
       } catch (error) {
-        if ((await afterFailure(env, claimed.repoId, claimed.attempts, opsAtClaim, error)) === "stop") return;
+        if ((await afterFailure(env, claimed, opsAtClaim, error)) === "stop") return;
       }
     }
   } catch (error) {

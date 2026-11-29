@@ -23,7 +23,7 @@ export interface GitHubPullRequestRef {
 export class GitHubApiError extends Error {
   /** True when GitHub refused the request for quota reasons (403 with an exhausted limit, or 429). */
   readonly isRateLimited: boolean;
-  /** Safe `Retry-After` from the response, capped at `MAX_RETRY_AFTER_MS`. */
+  /** Safe `Retry-After` from the response (or, for an exhausted primary limit, the time until `x-ratelimit-reset`), capped at `MAX_RETRY_AFTER_MS`. */
   readonly retryAfterMs: number | null;
 
   constructor(
@@ -199,10 +199,15 @@ async function githubFetch<T>(
         ? parsed.message.slice(0, 500)
         : `GitHub API error: ${response.status}`;
     const retryAfterSeconds = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
-    const retryAfterMs =
+    let retryAfterMs =
       Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0
         ? Math.min(retryAfterSeconds * 1000, MAX_RETRY_AFTER_MS)
         : null;
+    // The primary limit sends no `Retry-After`, only when the quota comes back (`x-ratelimit-reset`, epoch seconds).
+    if (retryAfterMs === null && response.headers.get("x-ratelimit-remaining") === "0") {
+      const untilReset = Number.parseInt(response.headers.get("x-ratelimit-reset") ?? "", 10) * 1000 - Date.now();
+      if (Number.isSafeInteger(untilReset) && untilReset > 0) retryAfterMs = Math.min(untilReset, MAX_RETRY_AFTER_MS);
+    }
     // A secondary rate limit arrives as 403 carrying a `Retry-After` or an
     // "abuse"/"rate limit" message while the remaining quota usually is not zero,
     // and a primary exhaustion as the 403 whose remaining quota reads zero. Both

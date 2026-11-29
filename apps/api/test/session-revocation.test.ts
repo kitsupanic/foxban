@@ -643,3 +643,31 @@ describe("changing the password", () => {
     for (const survivor of [boardB, presenceB, boardPeer]) expect(await survivor.closeCode(300)).toBe("open");
   });
 });
+
+describe("disconnecting GitHub", () => {
+  // The GitHub id is a sign-in credential (ADR 0065), so PATCH /me { githubLogin: null } must also call, after its batch:
+  //   revokeRealtimeSessions(c.env, c.executionCtx, user.id, { exceptSessionHash: sessionHash });
+  it("closes the account's other sessions' sockets and keeps the disconnecting session's", async () => {
+    const owner = await account();
+    const peer = await account();
+    await env.DB.prepare("UPDATE users SET github_login=?, github_user_id=? WHERE id=?")
+      .bind("owner-gh", Math.floor(Math.random() * 1_000_000_000) + 1, owner.id)
+      .run();
+    const boardId = await boardWith(owner, peer);
+    const a = owner.cookie;
+    const b = await anotherSession(owner);
+    const boardA = await openBoard(a, boardId);
+    const boardB = await openBoard(b, boardId);
+    const presenceA = await openPresence(a);
+    const presenceB = await openPresence(b);
+    const boardPeer = await openBoard(peer.cookie, boardId);
+
+    const disconnected = await request("/me", "PATCH", { githubLogin: null }, b);
+    expect(disconnected.status).toBe(200);
+    expect(await env.DB.prepare("SELECT github_login AS login, github_user_id AS id FROM users WHERE id=?").bind(owner.id).first()).toEqual({ login: null, id: null });
+
+    expect(await boardA.closeCode()).toBe(SESSION_REVOKED_CLOSE);
+    expect(await presenceA.closeCode()).toBe(SESSION_REVOKED_CLOSE);
+    for (const survivor of [boardB, presenceB, boardPeer]) expect(await survivor.closeCode(300)).toBe("open");
+  });
+});

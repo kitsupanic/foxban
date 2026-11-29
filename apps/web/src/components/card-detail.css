@@ -121,7 +121,6 @@
 .card-detail-activity { background: var(--card); }
 .card-comment-content { border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none; }
 .card-comment-content .prose { font-size: 15px; line-height: 1.6; }
-.card-comment-start { min-height: 44px; border-radius: 7px; }
 .card-comment-composer-row > :first-child { width: 24px; height: 24px; margin-top: 8px; }
 .card-comment-composer-row[data-expanded="false"] .card-comment-composer { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; }
 .card-comment-composer .markdown-editor { min-width: 0; }

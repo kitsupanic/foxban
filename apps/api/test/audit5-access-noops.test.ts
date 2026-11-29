@@ -95,7 +95,7 @@ describe("a board member add or remove that changes nothing", () => {
     const live = await connect(admin, board);
 
     const operationId = crypto.randomUUID();
-    const again = await post(`/boards/${board}/members`, { userId: member.id, operationId }, member.cookie);
+    const again = await post(`/boards/${board}/members`, { userId: member.id, operationId }, admin.cookie);
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ ok: true });
     expect(await journaled(operationId)).toBe(0);

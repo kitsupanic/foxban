@@ -44,14 +44,11 @@ export function TransferCardDialog({
 
   const [selectedBoardId, setSelectedBoardId] = useState("");
   const [selectedColumnId, setSelectedColumnId] = useState("");
-  const [transferId, setTransferId] = useState(() => crypto.randomUUID());
-  const transferIdRef = useRef(transferId);
-  transferIdRef.current = transferId;
+  const transferIdRef = useRef(crypto.randomUUID());
   const boundDestinationRef = useRef<{ boardId: string; columnId: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const optionsQuery = useQuery({
     queryKey: ["board-transfer-options", boardId],
@@ -111,7 +108,6 @@ export function TransferCardDialog({
     if (boundDestinationRef.current !== null && boundDestinationRef.current.boardId !== newBoardId) {
       const nextId = crypto.randomUUID();
       transferIdRef.current = nextId;
-      setTransferId(nextId);
       boundDestinationRef.current = null;
     }
   };
@@ -122,7 +118,6 @@ export function TransferCardDialog({
     if (boundDestinationRef.current !== null && boundDestinationRef.current.columnId !== newColumnId) {
       const nextId = crypto.randomUUID();
       transferIdRef.current = nextId;
-      setTransferId(nextId);
       boundDestinationRef.current = null;
     }
   };
@@ -151,7 +146,6 @@ export function TransferCardDialog({
     ) {
       activeTransferId = crypto.randomUUID();
       transferIdRef.current = activeTransferId;
-      setTransferId(activeTransferId);
     }
     boundDestinationRef.current = {
       boardId: selectedBoardId,
@@ -178,7 +172,6 @@ export function TransferCardDialog({
         if (isTerminalTransferConflict(res.status, data)) {
           const freshId = crypto.randomUUID();
           transferIdRef.current = freshId;
-          setTransferId(freshId);
           boundDestinationRef.current = null;
 
           const baseMessage = data?.error ?? "Transfer operation was aborted or conflicted.";
@@ -327,7 +320,6 @@ export function TransferCardDialog({
 
             <div className="mt-6 flex justify-end gap-2">
               <Button
-                ref={cancelBtnRef}
                 type="button"
                 variant="outline"
                 size="sm"
@@ -354,7 +346,6 @@ export function TransferCardDialog({
         {(optionsQuery.isLoading || optionsQuery.isError || boards.length === 0) && (
           <div className="mt-6 flex justify-end">
             <Button
-              ref={cancelBtnRef}
               type="button"
               variant="outline"
               size="sm"

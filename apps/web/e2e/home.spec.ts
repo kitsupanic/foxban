@@ -110,7 +110,7 @@ test("Home lists boards shared by explicit grant under Guest, with their workspa
 test("Home offers Create workspace to a person with no workspaces", async ({ page }) => {
   await signup(page, uniqueEmail("home-none"), "No Workspaces");
   await page.route("**/workspaces", (route) => route.fulfill({ json: { workspaces: [] } }));
-  await page.route("**/boards", (route) => route.fulfill({ json: { boards: [] } }));
+  await page.route("**/boards", (route) => route.fulfill({ json: [] }));
   await page.goto("/");
   await expect(homeHeading(page)).toBeVisible();
   await expect(page).toHaveURL("/");

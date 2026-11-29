@@ -289,3 +289,51 @@ describe("removing the board's creator while they are in its workspace", () => {
     expect(await surfacesFor(creator, board)).toEqual(OPENS);
   });
 });
+
+describe("adding oneself to a board", () => {
+  // A row someone grants themselves is a guest row: it would keep the board open after the workspace access that let them in is gone.
+  it("is refused by the route and by the journal, so removal from the workspace still closes the board", async () => {
+    const admin = await person();
+    const member = await person();
+    const workspace = await createWorkspace(admin);
+    await add(admin, workspace, member);
+    const board = await createBoard(admin, workspace, "workspace");
+    expect(await surfacesFor(member, board)).toEqual(OPENS);
+
+    const response = await post(`/boards/${board.id}/members`, { userId: member.id, operationId: crypto.randomUUID() }, member.cookie);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "cannot add self to board" });
+    expect((await boardRows(board.id, member.id)).results).toEqual([]);
+
+    const actor = (await env.DB.prepare(`SELECT id,email,name,github_login AS githubLogin,avatar_version AS avatarVersion,timezone FROM users WHERE id=?`).bind(member.id).first<SessionUser>())!;
+    await expect(
+      runAccessChange(env, actor, {
+        operationId: crypto.randomUUID(),
+        kind: "board-member-add",
+        payload: { boardId: board.id, userId: member.id },
+        workspaceIds: [workspace],
+        boards: [{ boardId: board.id, workspaceId: workspace }],
+      }),
+    ).rejects.toBeInstanceOf(AccessChangeConflict);
+    expect((await boardRows(board.id, member.id)).results).toEqual([]);
+
+    expect((await removeFromWorkspace(admin, workspace, member)).status).toBe(200);
+    expect(await surfacesFor(member, board)).toEqual(CLOSED);
+  });
+
+  it("is never offered: the candidate list leaves the viewer out, by workspace and by exact email", async () => {
+    const admin = await person();
+    const member = await person();
+    const peer = await person();
+    const workspace = await createWorkspace(admin);
+    await add(admin, workspace, member);
+    await add(admin, workspace, peer);
+    const board = await createBoard(admin, workspace, "workspace");
+    const candidates = async (query = "") =>
+      (await (await get(`/boards/${board.id}/membership-candidates${query}`, member.cookie)).json<{ candidates: Array<{ id: string }> }>()).candidates.map((c) => c.id);
+
+    expect(await candidates()).toEqual([peer.id]);
+    expect(await candidates(`?email=${encodeURIComponent(member.email)}`)).toEqual([]);
+    expect(await candidates(`?email=${encodeURIComponent(peer.email)}`)).toEqual([peer.id]);
+  });
+});

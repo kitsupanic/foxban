@@ -63,24 +63,6 @@ export function CardArchiveDialog({
 
   const sortedCols = useMemo(() => [...columns].sort(byPosition), [columns]);
 
-  // Preserve valid destinations; if a peer deletes the chosen column, fall back to the first current column.
-  useEffect(() => {
-    if (sortedCols.length === 0) return;
-    const validIds = new Set(sortedCols.map((col) => col.id));
-    const firstId = sortedCols[0].id;
-    setSelectedColumns((prev) => {
-      let changed = false;
-      const next: Record<string, string> = { ...prev };
-      for (const [cardId, colId] of Object.entries(prev)) {
-        if (!validIds.has(colId)) {
-          next[cardId] = firstId;
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [sortedCols]);
-
   useEffect(() => {
     closeButtonRef.current?.focus();
     isMountedRef.current = true;

@@ -11,7 +11,6 @@ import {
   useAccessAttemptOutcomes,
   useAccessAttempts,
 } from "../lib/access-attempt";
-import { meQuery } from "../lib/auth";
 import { useDebounced } from "../lib/use-debounced";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
@@ -26,7 +25,8 @@ const ROW_CLASS =
 
 export interface BoardAddMemberDialogProps {
   board: { id: string; name: string; ownerId: string; capabilities: { canManageBoard: boolean } };
-  currentUserId?: string;
+  /** The signed-in user, from the caller's own `meQuery`. */
+  currentUserId: string | undefined;
   onClose: () => void;
   /** Called once the server has committed the addition, never while it is pending. */
   onSuccess: (added: { id: string; name: string }) => void;
@@ -41,8 +41,6 @@ export function BoardAddMemberDialog({
   const searchId = useId();
   const listboxId = useId();
   const queryClient = useQueryClient();
-  const me = useQuery(meQuery);
-  const effectiveCurrentUserId = currentUserId ?? me.data?.id;
 
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -428,7 +426,7 @@ export function BoardAddMemberDialog({
                 <ul aria-label="Already added members" className="space-y-1">
                   {filteredMembers.map((member) => {
                     const isOwner = member.id === board.ownerId;
-                    const isSelf = member.id === effectiveCurrentUserId;
+                    const isSelf = member.id === currentUserId;
                     const isConfirmingRemove = confirmingRemoveMemberId === member.id;
                     const isRemovingThisMember =
                       removeMember.isPending && removeMember.variables?.id === member.id;

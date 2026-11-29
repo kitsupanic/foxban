@@ -211,7 +211,12 @@ describe("signup and login", () => {
       name: "Other",
       password: PASSWORD,
     });
-    expect(again.status).toBe(409);
+    // A taken admin address answers as an address without an invite does: the form does not say who has an account.
+    expect(again.status).toBe(403);
+    expect(await again.json()).toEqual({ error: "a valid invite is required to sign up" });
+    const stranger = await post("/auth/signup", { email: "never-registered@example.test", name: "Other", password: PASSWORD });
+    expect(stranger.status).toBe(403);
+    expect(await stranger.json()).toEqual({ error: "a valid invite is required to sign up" });
   });
 
   it("logs in with the stored PBKDF2 hash and refuses anything else", async () => {
@@ -235,6 +240,27 @@ describe("signup and login", () => {
     expect(unknownUser.status).toBe(401);
     // Both failures look identical from the outside.
     expect(await unknownUser.json()).toEqual(await wrongPassword.json());
+  });
+
+  it("refuses a body past 1 MiB with 413, declared or streamed, before the route reads it", async () => {
+    const oversized = JSON.stringify({ email: "login@foxban.test", password: "x".repeat(1024 * 1024) });
+    const declared = await post("/auth/login", JSON.parse(oversized));
+    expect(declared.status).toBe(413);
+    expect(await declared.json()).toEqual({ error: "payload too large" });
+
+    const bytes = new TextEncoder().encode(oversized);
+    const streamed = await SELF.fetch(`${ORIGIN}/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream({
+        start(controller) {
+          for (let offset = 0; offset < bytes.length; offset += 64 * 1024) controller.enqueue(bytes.slice(offset, offset + 64 * 1024));
+          controller.close();
+        },
+      }),
+    });
+    expect(streamed.status).toBe(413);
+    expect(await streamed.json()).toEqual({ error: "payload too large" });
   });
 
   it("invalidates the session on logout", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_TASK_KEYS, extractTaskKeys } from "../src/task-keys";
+import { MAX_TASK_KEYS, extractBoardKeys, extractTaskKeys } from "../src/task-keys";
 
 const keys = (...texts: Array<string | null | undefined>) => extractTaskKeys(texts).map(({ boardKey, taskNumber }) => `${boardKey}-${taskNumber}`);
 
@@ -26,5 +26,20 @@ describe("extractTaskKeys", () => {
     const text = Array.from({ length: 30 }, (_, index) => `AB-${index + 1}`).join(" ");
     expect(MAX_TASK_KEYS).toBe(20);
     expect(keys(text)).toEqual(Array.from({ length: 20 }, (_, index) => `AB-${index + 1}`));
+  });
+
+  // Key-shaped noise names no board, so it must not use up the cap before a real key.
+  it("with the real board keys, keeps and counts only their keys", () => {
+    const noise = Array.from({ length: 25 }, (_, index) => `SHA-${index + 1}`).join(" ");
+    const real = Array.from({ length: 30 }, (_, index) => `KR-${index + 1}`).join(" ");
+    const found = extractTaskKeys([`UTF-8 node-20 ${noise}`, real], new Set(["KR"])).map(({ boardKey, taskNumber }) => `${boardKey}-${taskNumber}`);
+    expect(found).toEqual(Array.from({ length: 20 }, (_, index) => `KR-${index + 1}`));
+  });
+});
+
+describe("extractBoardKeys", () => {
+  it("lists every distinct board key, uppercased and uncapped", () => {
+    const text = Array.from({ length: 30 }, (_, index) => `B${index}-1 b${index}-2`).join(" ");
+    expect(extractBoardKeys([text, "utf-8"])).toEqual([...Array.from({ length: 30 }, (_, index) => `B${index}`), "UTF"]);
   });
 });

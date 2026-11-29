@@ -18,7 +18,6 @@ export function AppUpdatePrompt() {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
-  const laterButtonRef = useRef<HTMLButtonElement | null>(null);
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const unmountedRef = useRef(false);
 
@@ -175,7 +174,6 @@ export function AppUpdatePrompt() {
         </p>
         <div className="mt-6 flex justify-end gap-2">
           <Button
-            ref={laterButtonRef}
             type="button"
             variant="outline"
             onClick={handleDismiss}

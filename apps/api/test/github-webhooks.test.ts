@@ -101,6 +101,8 @@ describe("repository events", () => {
   // Pull request and branch events become development info; github-development.test.ts and github-branches.test.ts cover them.
   it("drops branch events that name no task key, without asking GitHub", async () => {
     await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api`)] });
+    // Connecting minted a token to check the repos are reachable; only what the branch events ask counts here.
+    github.calls.length = 0;
     for (const [event, payload] of REPO_EVENTS.filter(([event]) => event !== "pull_request")) {
       const response = await deliver(event, { ...payload, repository: repo(101, `${OWNER}/api`) });
       expect(response.status).toBe(200);
@@ -234,6 +236,24 @@ describe("installing the App", () => {
     });
     expect(added.status).toBe(200);
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/api`]);
+  });
+
+  // The same check for `installation` events: a late "created" for an installation since deleted must not move repos onto it.
+  it("does not move repos back to an installation that is gone when its old 'created' arrives late", async () => {
+    await deliver("installation", { action: "created", installation: installation(9), repositories: [repo(101, `${OWNER}/api`)] });
+    // GitHub's truth: installation 7 was deleted and the repo now belongs to installation 9.
+    github.installations = [{ id: 9, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }] }];
+    const kitFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const dead = init?.method === "POST" && url.endsWith("/app/installations/7/access_tokens");
+      return dead ? Response.json({ message: "Not Found" }, { status: 404 }) : kitFetch(input, init);
+    }) as typeof fetch;
+
+    const late = await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+    expect(late.status).toBe(200);
+    const installationOf = () => env.DB.prepare("SELECT installation_id AS id FROM github_repos WHERE repo_id = 101").first<{ id: number }>();
+    expect(await installationOf()).toEqual({ id: 9 });
   });
 
   it("ignores repos added to an installation on someone else's account", async () => {

@@ -4,9 +4,7 @@ import { X } from "lucide-react";
 import type { Member } from "../lib/api";
 import type { EditableTaskType } from "../lib/task-type";
 import { AssigneePicker } from "./AssigneePicker";
-import { PriorityPicker } from "./PriorityPicker";
-import { StatusPicker } from "./StatusPicker";
-import { TaskTypePicker } from "./TaskTypePicker";
+import { ListPicker, PRIORITY_OPTIONS, TASK_TYPE_OPTIONS } from "./ListPicker";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { trapTab } from "../lib/focus";
@@ -152,15 +150,15 @@ export function CardCreateDialog({
             <div className="board-create-fields">
               <div role="group" aria-labelledby={typeGroupId} className="board-create-field">
                 <span id={typeGroupId} className="board-create-field-label">Type</span>
-                <TaskTypePicker value={taskType} onChange={setTaskType} />
+                <ListPicker label="Type" value={taskType} options={TASK_TYPE_OPTIONS} onChange={setTaskType} />
               </div>
               <div role="group" aria-labelledby={columnGroupId} className="board-create-field">
                 <span id={columnGroupId} className="board-create-field-label">Column</span>
-                <StatusPicker columnId={columnId} columns={columns} onChange={setColumnId} />
+                <ListPicker label="Status" value={columnId} options={columns.map((c) => ({ id: c.id, text: c.title }))} onChange={setColumnId} />
               </div>
               <div role="group" aria-labelledby={priorityGroupId} className="board-create-field">
                 <span id={priorityGroupId} className="board-create-field-label">Priority</span>
-                <PriorityPicker value={priority} onChange={setPriority} />
+                <ListPicker label="Priority" value={priority} options={PRIORITY_OPTIONS} onChange={setPriority} />
               </div>
               <div role="group" aria-labelledby={assigneeGroupId} className="board-create-field">
                 <span id={assigneeGroupId} className="board-create-field-label">Assignee</span>

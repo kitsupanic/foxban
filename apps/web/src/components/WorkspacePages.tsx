@@ -323,11 +323,14 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
   // The save's own refetch must not overwrite what the form now holds.
   useEffect(() => { if (save.isPending) return; if (workspace.data) { setName(workspace.data.name); setAccess(workspace.data.defaultBoardAccess); } }, [workspace.data]);
   return <AppShell breadcrumb="Settings" workspace={workspace.data} overlayOpen={deleting} overlays={deleting && <DeleteWorkspaceDialog workspaceName={workspace.data?.name ?? "this workspace"} isPending={remove.isPending} error={remove.error?.message ?? null} onCancel={closeDelete} onConfirm={() => { if (!remove.isPending) remove.mutate(); }} />}><div className="boards-heading"><div><h1>Workspace settings</h1><p>Changes to default access affect future boards only.</p></div></div>
-    <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim()) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{save.error.message}</p>}<Button type="submit" disabled={save.isPending || !name.trim()}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
+    <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim()) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{workspaceErrorText(save.error.message)}</p>}<Button type="submit" disabled={save.isPending || !name.trim()}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
     <WorkspaceInvites workspaceId={workspaceId} enabled={canManage(workspace.data?.role ?? null)} />
     {canManage(workspace.data?.role ?? null) && <section className="mt-12 max-w-[680px] border-t border-border pt-7" aria-labelledby="delete-workspace-heading"><h2 id="delete-workspace-heading" className="text-lg font-semibold">Delete workspace</h2><p className="mb-4 mt-2 text-xs text-muted-foreground">A workspace can be deleted once it has no boards. Its members and invitation links are removed with it. This cannot be undone.</p><Button ref={deleteTrigger} type="button" variant="destructive" onClick={() => { remove.reset(); setDeleting(true); }}>Delete workspace</Button></section>}
   </AppShell>;
 }
+
+const workspaceErrorText = (error: string) =>
+  error === "access change conflict" ? "A change to this workspace's access is still being applied. Try again in a moment." : error;
 
 /** A workspace has nothing left to lose but its members and links, so confirming is one click, with Cancel focused. */
 function DeleteWorkspaceDialog({ workspaceName, isPending, error, onCancel, onConfirm }: { workspaceName: string; isPending: boolean; error: string | null; onCancel: () => void; onConfirm: () => void }) {
@@ -343,7 +346,7 @@ function DeleteWorkspaceDialog({ workspaceName, isPending, error, onCancel, onCo
   return <div className="boards-dialog-overlay"><div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} className="boards-dialog-panel">
     <h2 id={titleId} className="[overflow-wrap:anywhere]">{`Delete “${workspaceName}”?`}</h2>
     <p id={descriptionId}>This removes the workspace, its members and its invitation links. This cannot be undone.</p>
-    {error && <p role="alert" className="boards-dialog-error">{error === "access change conflict" ? "A change to this workspace's access is still being applied. Try again in a moment." : error}</p>}
+    {error && <p role="alert" className="boards-dialog-error">{workspaceErrorText(error)}</p>}
     <div className="boards-dialog-actions"><Button ref={cancelRef} type="button" variant="outline" disabled={isPending} onClick={onCancel}>Cancel</Button><Button type="button" variant="destructive" disabled={isPending} onClick={onConfirm}>{isPending ? "Deleting…" : "Delete workspace"}</Button></div>
   </div></div>;
 }

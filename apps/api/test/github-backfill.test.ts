@@ -28,22 +28,27 @@ const daysAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString(
 type FakePull = { number: number; title: string; state: "open" | "closed"; updated: string; closed?: string; merged?: boolean; draft?: boolean; head?: string; body?: string; repo?: string; fork?: boolean };
 type FakeBranch = { name: string; sha: string; message?: string };
 
-/** What the fake GitHub lists for the repo, plus a record of what the Worker asked. `limit` answers list calls with a 429. */
+/**
+ * What the fake GitHub lists for the repo, plus a record of what the Worker asked. `limit` answers list calls with a
+ * secondary limit's 429 and `Retry-After`, or (`resetAt`, epoch seconds) the primary limit's 403, which names only its reset.
+ */
 const fake = {
   pulls: [] as FakePull[],
   branches: [] as FakeBranch[],
   pullRequests: [] as string[],
   branchLists: [] as string[],
   branchReads: [] as string[],
-  limit: null as { retryAfter: number } | null,
+  limit: null as { retryAfter: number } | { resetAt: number } | null,
   /** `down` fails every PR list with a 500; `attemptsSeen` is the queue row's `attempts` at the moment each list was asked for. */
   down: false,
   attemptsSeen: [] as number[],
+  /** Runs once, while a run asks for its branch list (its last list): something that happens during a backfill run. */
+  duringRun: null as (() => Promise<void>) | null,
 };
 
 let kitFetch: typeof fetch;
 beforeEach(() => {
-  Object.assign(fake, { pulls: [], branches: [], pullRequests: [], branchLists: [], branchReads: [], limit: null, down: false, attemptsSeen: [] });
+  Object.assign(fake, { pulls: [], branches: [], pullRequests: [], branchLists: [], branchReads: [], limit: null, down: false, attemptsSeen: [], duringRun: null });
   kitFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -52,7 +57,10 @@ beforeEach(() => {
     const [, full, kind, name] = match;
     const page = Number(url.searchParams.get("page") ?? "1");
     const perPage = Number(url.searchParams.get("per_page") ?? "30");
-    if (fake.limit && !name) return Response.json({ message: "You have exceeded a secondary rate limit" }, { status: 429, headers: { "retry-after": String(fake.limit.retryAfter) } });
+    if (fake.limit && "retryAfter" in fake.limit && !name) return Response.json({ message: "You have exceeded a secondary rate limit" }, { status: 429, headers: { "retry-after": String(fake.limit.retryAfter) } });
+    if (fake.limit && "resetAt" in fake.limit && !name) {
+      return Response.json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(fake.limit.resetAt) } });
+    }
     if (kind === "pulls") {
       fake.attemptsSeen.push((await env.DB.prepare("SELECT attempts FROM github_backfill_queue WHERE repo_id = ?").bind(REPO_ID).first<{ attempts: number }>())?.attempts ?? -1);
       if (fake.down) return Response.json({ message: "Server Error" }, { status: 500 });
@@ -81,6 +89,9 @@ beforeEach(() => {
     }
     if (!name) {
       fake.branchLists.push(`page ${page}`);
+      const during = fake.duringRun;
+      fake.duringRun = null;
+      await during?.();
       return Response.json(fake.branches.slice((page - 1) * perPage, page * perPage).map((branch) => ({ name: branch.name, commit: { sha: branch.sha } })));
     }
     fake.branchReads.push(decodeURIComponent(name));
@@ -375,6 +386,18 @@ describe("GitHub's rate limits", () => {
     await backfillDone();
     expect(await prNumbers(board)).toEqual([1]);
   });
+
+  // GitHub's primary limit answers 403 with no Retry-After, only `x-ratelimit-reset`: retrying every minute until then is wasted.
+  it("holds a repo that used up the primary limit until the limit resets", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    fake.limit = { resetAt: Math.floor(Date.now() / 1000) + 3600 };
+    await install();
+    const queued = () => env.DB.prepare("SELECT run_after AS at, attempts FROM github_backfill_queue WHERE repo_id = ?").bind(REPO_ID).first<{ at: number; attempts: number }>();
+    await expect.poll(async () => (await queued())?.at ?? 0).toBeGreaterThan(Date.now() + 3_500_000);
+    expect((await queued())?.attempts).toBe(0);
+    // Storage is shared between tests: the next one starts from an empty queue, not this held repo.
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+  });
 });
 
 describe("a repo whose backfill keeps failing", () => {
@@ -519,5 +542,77 @@ describe("the free plan's subrequest cap", () => {
     ]);
     expect((await queue())[0].at).toBeLessThanOrEqual(Date.now());
     expect(asked.every((path) => path.startsWith(`/repos/${REPO_NAME}/`))).toBe(true);
+  });
+});
+
+describe("a repo queued again while its backfill runs", () => {
+  const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; at: number }>()).results;
+  const states = async (board: TestBoard) => (await developmentOf(board)).pullRequests.map((pr) => pr.state);
+
+  // The run read PR #7 as open; then #7 merged and its webhook failed, so `repairLater` queued the repo again. Finishing
+  // the run must not take that request with it, or the card shows #7 open until something else repairs it.
+  it("keeps the row, due as fresh work behind the others, and the next run brings the card up to date", async () => {
+    const board = await newBoard(1);
+    const OTHER_ID = 102;
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: OTHER_ID, fullName: `${OWNER}/other`, private: false },
+    ]);
+    await enqueueBackfill(env, [REPO_ID, OTHER_ID]);
+    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = CASE repo_id WHEN ${REPO_ID} THEN 1 ELSE 2 END`);
+    fake.pulls = [{ number: 7, title: `${board.key}-1 work`, state: "open", updated: daysAgo(1), repo: REPO_NAME }];
+    fake.duringRun = async () => {
+      fake.pulls = [{ number: 7, title: `${board.key}-1 work`, state: "closed", updated: daysAgo(0), closed: daysAgo(0), merged: true, repo: REPO_NAME }];
+      await enqueueBackfill(env, [REPO_ID]);
+      // The repo behind it is rate limited, which ends the drain before it could take the first repo again.
+      fake.limit = { retryAfter: 120 };
+    };
+
+    await drainBackfill(env);
+    expect(await states(board)).toEqual(["open"]);
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: 0 },
+      { id: OTHER_ID, attempts: 0, at: expect.any(Number) },
+    ]);
+
+    fake.limit = null;
+    await env.DB.exec("UPDATE github_backfill_queue SET run_after = 0");
+    await drainBackfill(env);
+    expect(await states(board)).toEqual(["merged"]);
+    // A run that nothing queued again deletes its row.
+    expect(await queue()).toEqual([]);
+  });
+
+  it("keeps its place and hold-off when queued again while it only waits", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    const held = Date.now() + 3_600_000;
+    await env.DB.exec(`INSERT INTO github_backfill_queue(repo_id, queued_at, run_after, attempts, requested_at) VALUES (${REPO_ID}, 1, ${held}, 2, ${held})`);
+    // Two requests in the same millisecond still each move it forward.
+    await enqueueBackfill(env, [REPO_ID]);
+    await enqueueBackfill(env, [REPO_ID]);
+    const row = await env.DB.prepare("SELECT queued_at AS queuedAt, run_after AS at, attempts, requested_at AS requestedAt FROM github_backfill_queue").all();
+    expect(row.results).toEqual([{ queuedAt: 1, at: held, attempts: 2, requestedAt: held + 2 }]);
+  });
+});
+
+describe("the cap of 100 key-naming pull requests per repo", () => {
+  // Version bumps and hashes look like task keys (node-20, SHA-256) but name no board, so they must not use up the cap.
+  it("counts only pull requests that name a real board, so a real one after many noisy ones is still loaded", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    const board = await newBoard(1);
+    fake.pulls = [
+      ...Array.from({ length: 110 }, (_, index): FakePull => ({
+        number: 100 + index,
+        title: `Bump node-20 to SHA-${index + 1}`,
+        state: "open",
+        updated: new Date(Date.now() - (index + 1) * 60_000).toISOString(),
+      })),
+      { number: 1, title: `${board.key}-1 real work`, state: "open", updated: daysAgo(1) },
+    ];
+    await install();
+    await backfillDone();
+    expect(await prNumbers(board)).toEqual([1]);
   });
 });

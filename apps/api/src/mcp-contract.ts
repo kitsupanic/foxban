@@ -228,7 +228,7 @@ export const McpBoardReadRequestSchema = z.strictObject({
   labels: PageInputSchema.optional(),
 });
 
-export const TaskIdentitySchema = z.strictObject({
+const TaskIdentitySchema = z.strictObject({
   id: Identifier, boardId: Identifier, taskNumber: z.number().int().positive(),
   key: TaskKeySchema, url: z.url(),
 });
@@ -245,21 +245,21 @@ export const TaskRecordSchema = TaskSummarySchema.extend({
 });
 export type TaskRecord = z.infer<typeof TaskRecordSchema>;
 
-export const McpErrorCodeSchema = z.enum([
+const McpErrorCodeSchema = z.enum([
   "forbidden", "unauthorized", "invalid_cursor", "task_not_found", "invalid_task_key",
   "column_not_found", "label_not_found", "label_assignment_not_found", "assignee_not_member",
   "task_archived", "transfer_conflict", "subtask_unavailable",
   "invalid_placement", "position_conflict", "idempotency_conflict",
   "board_deleted", "result_too_large", "internal_error",
 ]);
-export const McpErrorSchema = z.strictObject({ code: McpErrorCodeSchema, message: z.string(), retryable: z.boolean() });
+const McpErrorSchema = z.strictObject({ code: McpErrorCodeSchema, message: z.string(), retryable: z.boolean() });
 export type McpError = z.infer<typeof McpErrorSchema>;
 export const McpFailureSchema = z.strictObject({ ok: z.literal(false), error: McpErrorSchema });
-export const McpSuccessSchema = z.strictObject({ ok: z.literal(true), data: z.unknown() });
+const McpSuccessSchema = z.strictObject({ ok: z.literal(true), data: z.unknown() });
 export const McpToolResultSchema = z.union([McpSuccessSchema, McpFailureSchema]);
 export type McpToolResult<T = unknown> = { ok: true; data: T } | { ok: false; error: McpError };
 
-export const McpCommentResultSchema = z.strictObject({
+const McpCommentResultSchema = z.strictObject({
   operationKey: z.uuid(), task: TaskIdentitySchema, comment: CommentSchema,
 });
 

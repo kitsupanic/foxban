@@ -124,6 +124,22 @@ describe("agent credentials", () => {
     expect(count?.count).toBe(0);
   });
 
+  it("lists and revokes only the caller's own credentials", async () => {
+    const a = await signup(`credential-a-${crypto.randomUUID()}@foxban.test`);
+    const b = await signup(`credential-b-${crypto.randomUUID()}@foxban.test`);
+    const issued = await issue(a, { name: "A's", boardIds: [await createBoard(a)], scopes: ["boards:read"], currentPassword: PASSWORD });
+    expect(issued.status).toBe(201);
+    const { credential, token } = await issued.json<{ credential: { id: string }; token: string }>();
+
+    const listed = await SELF.fetch(`${ORIGIN}/me/agent-credentials`, { headers: { cookie: b } });
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ credentials: [], nextCursor: null });
+    // B naming A's id answers like any revoke, and revokes nothing.
+    expect((await SELF.fetch(`${ORIGIN}/me/agent-credentials/${credential.id}`, { method: "DELETE", headers: { cookie: b } })).status).toBe(204);
+    expect(await activeCount(a)).toBe(1);
+    expect((await callMcp(token)).status).not.toBe(401);
+  });
+
   it("refuses a cross-origin browser write with the app-wide origin check", async () => {
     const cookie = await signup(`credential-origin-${crypto.randomUUID()}@foxban.test`);
     const boardId = await createBoard(cookie);

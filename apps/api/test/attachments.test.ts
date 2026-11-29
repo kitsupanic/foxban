@@ -422,6 +422,27 @@ describe("attachment serving", () => {
     expect(await response.json()).toEqual({ error: "not found" });
   });
 });
+describe("a board whose access is changing", () => {
+  // While an access change fences the board its DO answers 503 with Retry-After; the Worker passes that retry on.
+  it("answers the board's reads and an upload with the retry, not a 500", async () => {
+    const owner = await signup(`att-frozen-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(owner, "Frozen");
+    const card = crypto.randomUUID();
+    const reads = ["development", `cards/${card}/development`, `cards/${card}/activity`, `cards/${card}/comments`].map((path) => `/boards/${boardId}/${path}`);
+    expect(await Promise.all(reads.map(async (path) => (await get(path, owner)).status))).toEqual([200, 404, 200, 200]);
+
+    await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(boardId)), (_instance, state) => {
+      state.storage.sql.exec(`UPDATE board_access_state SET generation=generation+1,frozen=1,pending_operation_id='frozen-test' WHERE id=1`);
+    });
+
+    for (const response of [...(await Promise.all(reads.map((path) => get(path, owner)))), await upload(boardId, PNG_1X1, "image/png", owner)]) {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("2");
+      expect(await response.json()).toMatchObject({ code: "access_change_pending" });
+    }
+    expect((await env.ATTACHMENTS.list({ prefix: `${boardId}/` })).objects).toEqual([]);
+  });
+});
 describe("board deletion teardown", () => {
   it("closes live sockets, deletes R2 objects and content, clears alarms, and durably refuses subsequent access", async () => {
     const owner = await signup("del-lifecycle-owner@foxban.test", "Lifecycle Owner");

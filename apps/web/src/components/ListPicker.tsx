@@ -1,27 +1,46 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import type { Column } from "@foxban/shared";
+import { PRIORITIES, PRIORITY_META } from "../lib/priority";
+import { TASK_TYPES, TASK_TYPE_META } from "../lib/task-type";
 import { usePickerMenuStyle } from "../lib/picker-menu";
 import { Button } from "./ui/button";
 
+export type ListPickerOption<T extends string> = { id: T; text: string; mark?: ReactNode };
+
+export const PRIORITY_OPTIONS = PRIORITIES.map((id) => {
+  const { icon: Icon, className, label } = PRIORITY_META[id];
+  return { id, text: label, mark: <Icon aria-hidden="true" className={`size-3.5 shrink-0 ${className}`} /> };
+});
+
+export const TASK_TYPE_OPTIONS = TASK_TYPES.map((id) => ({
+  id,
+  text: TASK_TYPE_META[id].label,
+  mark: <span aria-hidden="true" className={`size-3 rounded-full shrink-0 ${TASK_TYPE_META[id].swatch}`} />,
+}));
+
 /**
- * Jira-style status listbox: a bordered trigger showing the card's current
- * column title, opening a panel of the board's columns with a check on the current one.
+ * Jira-style listbox for status, type and priority: a bordered trigger showing
+ * the current option, opening a panel of options with a check on the current one.
  *
- * The value renders straight off the prop (or current column) — no local mirror —
- * so a broadcast from another client moves the trigger while the panel is open.
+ * A native `<select>` cannot colour its options, which is the point of the
+ * marks. The value renders straight off the prop — no local mirror — so a
+ * broadcast from another client moves the trigger while the panel is open.
  *
- * The open/close shell (outside pointerdown, Escape rung, roving arrows)
- * matches PriorityPicker directly.
+ * The ~15-line open/close shell below is duplicated in AssigneePicker rather
+ * than abstracted: the two panels differ (search input vs plain list) and a
+ * shared primitive would be all props and no behaviour.
  */
-export function StatusPicker({
-  columnId,
-  columns,
+export function ListPicker<T extends string>({
+  label,
+  value,
+  options,
   onChange,
 }: {
-  columnId: string;
-  columns: Column[];
-  onChange: (columnId: string) => void;
+  /** The trigger's accessible name. */
+  label: string;
+  value: T;
+  options: readonly ListPickerOption<T>[];
+  onChange: (id: T) => void;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -76,9 +95,8 @@ export function StatusPicker({
     items[next].focus();
   };
 
-  const currentColumn = columns.find((c) => c.id === columnId);
-  const label = currentColumn?.title ?? "Unknown";
-
+  // A status can name a column a peer just deleted.
+  const current = options.find((option) => option.id === value);
   return (
     <div ref={rootRef} className="relative" onKeyDown={onKeyDown}>
       <Button
@@ -86,13 +104,14 @@ export function StatusPicker({
         type="button"
         variant="outline"
         size="sm"
-        aria-label="Status"
+        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="h-8 w-full min-w-0 justify-start px-2 font-normal text-foreground"
       >
-        <span className="truncate">{label}</span>
+        {current?.mark}
+        <span className="truncate">{current?.text ?? "Unknown"}</span>
         <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground" />
       </Button>
       {open && (
@@ -101,12 +120,13 @@ export function StatusPicker({
           role="listbox"
           className="max-h-60 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-popover"
         >
-          {columns.map((col) => {
-            const selected = col.id === columnId;
+          {options.map((option) => {
+            const selected = option.id === value;
             return (
-              <li key={col.id}>
-                {/* Check is aria-hidden so an option's accessible name
-                    is exactly the column title. */}
+              <li key={option.id}>
+                {/* Mark and check are aria-hidden so an option's accessible name
+                    is exactly its text: "High" must not read as "High check"
+                    or collide with "Highest". */}
                 <Button
                   type="button"
                   role="option"
@@ -115,19 +135,20 @@ export function StatusPicker({
                   aria-selected={selected}
                   autoFocus={selected}
                   onClick={() => {
-                    onChange(col.id);
+                    onChange(option.id);
                     close();
                   }}
-          className="h-8 pointer-coarse:h-11 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none"
-        >
-                  <span className="truncate">{col.title}</span>
+                  className="h-8 pointer-coarse:h-11 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none"
+                >
+                  {option.mark}
+                  <span className="truncate">{option.text}</span>
                   {selected && (
                     <Check aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
-      )}
-              </Button>
-            </li>
-          );
-        })}
+                  )}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

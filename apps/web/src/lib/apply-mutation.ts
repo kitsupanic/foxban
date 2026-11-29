@@ -675,12 +675,13 @@ export function applyMutation(
     }
     case "relation.delete": {
       const relation = state.relations.find((candidate) => candidate.id === msg.id);
+      const unlinked = relation?.kind === "subtask" ? relation.targetCardId : undefined;
       return {
         ...state,
-        cards:
-          relation?.kind === "subtask"
-            ? state.cards.map((card) => card.id === relation.targetCardId ? { ...card, taskType: "task" as const } : card)
-            : state.cards,
+        cards: unlinked ? state.cards.map((card) => card.id === unlinked ? { ...card, taskType: "task" as const } : card) : state.cards,
+        archivedCards: unlinked
+          ? state.archivedCards.map((card) => card.id === unlinked ? { ...card, taskType: "task" as const } : card)
+          : state.archivedCards,
         relations: state.relations.filter((relation) => relation.id !== msg.id),
       };
     }

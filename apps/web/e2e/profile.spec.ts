@@ -396,6 +396,14 @@ test("timezone section supports automatic browser timezone, saving override, rel
   await expect(tokyoOption).toBeVisible();
   // Other non-matching zones are filtered out
   await expect(listbox.getByRole("option", { name: "Europe/London" })).toHaveCount(0);
+  // A query inside the word "automatic" but not its start leaves Automatic out,
+  // so the first option (Enter's pick) is the zone the user is typing.
+  // (Automatic also matches a query inside the browser's own zone, so a host in such a zone skips this.)
+  const hostZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  if (!hostZone.toLowerCase().includes("mat")) {
+    await searchInput.fill("mat");
+    await expect(listbox.getByRole("option").first()).toHaveText("America/Matamoros");
+  }
 
   // No-result message on unmatched query
   await searchInput.fill("nonexistent-timezone-xyz");
