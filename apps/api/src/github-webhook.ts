@@ -48,6 +48,29 @@ async function ownsInstallation(env: Env, app: InstanceApp, account: string): Pr
   return owner !== null && owner.login.toLowerCase() === account.toLowerCase();
 }
 
+/**
+ * A "removed" can arrive after a later "added" for the same repo (deselected, then reselected): drop the repos only
+ * when GitHub says the installation can no longer reach them. A scoped token is refused (404/422) if any one is gone,
+ * so then all are dropped and a re-read reconnects the ones still reachable, as the add path does. Only repos this
+ * installation connected are checked, so a stranger's installation costs no GitHub call. GitHub does not redeliver a
+ * failed delivery, so when it cannot answer the removal is applied as delivered rather than lost.
+ */
+async function applyRemoved(env: Env, app: InstanceApp, installationId: number, removedIds: number[]): Promise<void> {
+  const { results } = await env.DB.prepare("SELECT repo_id AS id FROM github_repos WHERE installation_id = ?1 AND repo_id IN (SELECT value FROM json_each(?2))")
+    .bind(installationId, JSON.stringify(removedIds))
+    .all<{ id: number }>();
+  const repoIds = results.map((row) => row.id);
+  if (repoIds.length === 0) return;
+  try {
+    await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, repoIds);
+    return;
+  } catch (error) {
+    await disconnectRepos(env, installationId, repoIds);
+    if (!(error instanceof GitHubApiError && (error.status === 404 || error.status === 422))) return;
+    if (repoIds.length > 1 && (await refreshConnectedRepos(env)) === null) throw error;
+  }
+}
+
 async function handleInstallation(
   env: Env,
   app: InstanceApp,
@@ -55,12 +78,12 @@ async function handleInstallation(
   payload: unknown,
 ): Promise<WebhookResult> {
   const { action, installation, repositories, repositories_added, repositories_removed } = InstallationEventSchema.parse(payload);
-  // Only an owned installation was ever connected, so removing needs no ownership proof (and no GitHub call).
+  // Only an owned installation was ever connected, so removing needs no ownership proof (and an uninstall no GitHub call).
   if (event === "installation" && (action === "deleted" || action === "suspend")) {
     await disconnectInstallation(env, installation.id);
     return "applied";
   }
-  await disconnectRepos(env, installation.id, repositories_removed.map((repo) => repo.id));
+  if (repositories_removed.length > 0) await applyRemoved(env, app, installation.id, repositories_removed.map((repo) => repo.id));
   // Every other `installation` action (created, unsuspend, new_permissions_accepted) lists the repos it can reach.
   const added = event === "installation" ? repositories : repositories_added;
   if (added.length === 0) return "applied";

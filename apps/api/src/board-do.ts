@@ -185,12 +185,30 @@ function inheritedColumns(
   hierarchy: SubtaskHierarchy,
 ): Map<string, string> {
   const stored = new Map(cards.map((card) => [card.id, card.columnId]));
-  return new Map(
-    cards.map((card) => [
-      card.id,
-      stored.get(hierarchy.rootByCard.get(card.id) ?? card.id) ?? card.columnId,
-    ]),
-  );
+  // Memoized upward walks to each chain's highest active ancestor: each card is resolved once.
+  const rootByCard = new Map<string, string>();
+  const rootOf = (cardId: string): string => {
+    const chain: string[] = [];
+    let node = cardId;
+    let root = cardId;
+    for (;;) {
+      const known = rootByCard.get(node);
+      if (known !== undefined) {
+        root = known;
+        break;
+      }
+      chain.push(node);
+      const parent = hierarchy.parentByChild.get(node);
+      if (parent === undefined) {
+        root = node;
+        break;
+      }
+      node = parent;
+    }
+    for (const member of chain) rootByCard.set(member, root);
+    return root;
+  };
+  return new Map(cards.map((card) => [card.id, stored.get(rootOf(card.id)) ?? card.columnId]));
 }
 
 /** A key that sorts after `tail`. A migration must not throw, or the board never wakes. */
@@ -1305,7 +1323,7 @@ export class BoardDO extends DurableObject<Env> {
     }
     if (!["committed","aborted","completed"].includes(participant.phase)) return new Response("operation is not terminal",{status:409});
     this.ctx.storage.transactionSync(()=>{
-      const state=this.ctx.storage.sql.exec<{generation:number;pendingOperationId:string|null}>(`SELECT generation,pending_operation_id AS pendingOperationId FROM board_access_state WHERE id=1`).toArray()[0];
+      const state=this.policyBoundary();
       if (!state || state.generation > generation || (state.pendingOperationId!==null&&state.pendingOperationId!==operationId)) return;
       this.ctx.storage.sql.exec(`UPDATE board_access_state SET generation=?,pending_operation_id=NULL,frozen=0 WHERE id=1`,generation);
     });
@@ -3571,9 +3589,10 @@ export class BoardDO extends DurableObject<Env> {
       ...(activities.length ? [JSON.stringify({ type: "activity.recorded", mutationId: message.mutationId, activities } satisfies ServerMessage)] : []),
       ...(rebalanced ? [JSON.stringify(rebalanced satisfies ServerMessage)] : []),
     ];
+    const state = this.policyBoundary();
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        for (const frame of frames) this.sendFrame(socket, frame);
+        for (const frame of frames) this.sendFrame(socket, frame, state);
       } catch {
         // A socket that missed a frame must not stay open silently behind: closing it makes the client reconnect for the authoritative snapshot.
         closeForResync(socket);
@@ -3592,6 +3611,12 @@ export class BoardDO extends DurableObject<Env> {
       raw = JSON.parse(message);
     } catch {
       this.sendDirective(ws, { type: "error", mutationId: null, message: "invalid JSON" });
+      return;
+    }
+    // The accepted frame is relayed verbatim to every socket (ADR 0010), so padding
+    // around valid JSON would be multiplied by the peer count: refuse it here.
+    if (message.length > JSON.stringify(raw).length + 1024) {
+      this.sendDirective(ws, { type: "error", mutationId: null, message: "frame too large" });
       return;
     }
 
@@ -3817,9 +3842,8 @@ export class BoardDO extends DurableObject<Env> {
    * generation may receive application frames. `getWebSockets()` can still list a
    * socket that is closing, and `send` on one throws, so the state is checked here.
    */
-  private sendFrame(ws: WebSocket, raw: string): void {
+  private sendFrame(ws: WebSocket, raw: string, state = this.policyBoundary()): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const state=this.ctx.storage.sql.exec<{generation:number;frozen:number}>(`SELECT generation,frozen FROM board_access_state WHERE id=1`).toArray()[0];
     const attachment:unknown=ws.deserializeAttachment();
     if(typeof attachment!=="object"||attachment===null||!("protocolVersion" in attachment)||attachment.protocolVersion!==REALTIME_PROTOCOL_VERSION){ws.close(1012,"Board protocol changed. Reload the app.");return;}
     if(!state||state.frozen===1||!("generation" in attachment)||attachment.generation!==state.generation)return;
@@ -3837,7 +3861,7 @@ export class BoardDO extends DurableObject<Env> {
    */
   private sendDirective(ws: WebSocket, message: ServerMessage): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const state=this.ctx.storage.sql.exec<{frozen:number}>(`SELECT frozen FROM board_access_state WHERE id=1`).toArray()[0];
+    const state=this.policyBoundary();
     if(!state||state.frozen===1)return;
     ws.send(JSON.stringify(message));
   }
@@ -3845,9 +3869,11 @@ export class BoardDO extends DurableObject<Env> {
   /** Best-effort fan-out: a socket that dies mid-loop must not abort the rest. The message is serialized once, not per socket: a snapshot is megabytes. */
   private broadcast(message: ServerMessage): void {
     const raw = JSON.stringify(message);
+    // One policy read per fan-out, not per socket: nothing in the loop yields or writes it.
+    const state = this.policyBoundary();
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        this.sendFrame(socket, raw);
+        this.sendFrame(socket, raw, state);
       } catch {
         closeForResync(socket);
       }

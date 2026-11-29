@@ -402,7 +402,6 @@ export function isAccessChangePending(error: unknown): boolean {
 export type AccessProbe = "pending" | "ready" | "unknown";
 
 export const BOARD_ACCESS_TRANSITION_CLOSE = 4010;
-export const BOARD_ACCESS_DENIED_CLOSE = 4003;
 /** The client closes its own socket with this code to resync after an authored operation timed out (ADR 0069). */
 export const BOARD_AUTHORED_RESYNC_CLOSE = 4000;
 const FAILED_SYNCHRONIZATION_LIMIT = 3;
@@ -412,7 +411,7 @@ const RECONNECT_MAX_MS = 8_000;
 export const STABLE_CONNECTION_MS = 10_000;
 
 export type BoardReconnectPlan = {
-  mode: "denied" | "transition" | "transport" | "stopped";
+  mode: "transition" | "transport" | "stopped";
   /** Delay before the next attempt, or null when the loop stops. */
   delayMs: number | null;
   attempt: number;
@@ -438,8 +437,6 @@ export function planBoardReconnect(input: {
   inTransition: boolean;
   probe: AccessProbe;
 }): BoardReconnectPlan {
-  if (input.code === BOARD_ACCESS_DENIED_CLOSE)
-    return { mode: "denied", delayMs: null, attempt: input.attempt, failures: 0, inTransition: false };
   if (input.code === BOARD_ACCESS_TRANSITION_CLOSE || input.probe === "pending")
     return { mode: "transition", delayMs: ACCESS_ATTEMPT_POLL_MS, attempt: input.attempt, failures: 0, inTransition: true };
   if (input.inTransition && input.probe === "unknown" && input.failures + 1 < FAILED_SYNCHRONIZATION_LIMIT)

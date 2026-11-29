@@ -1,4 +1,6 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler, type TypedResponse } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { PASSWORD_MAX_LENGTH } from "@foxban/shared";
 import {
@@ -38,6 +40,14 @@ const CredentialListQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(2048).optional(),
 });
 const PersistedStringArraySchema = z.array(z.string()).min(1);
+const TOO_LARGE = { error: "request too large" } as const;
+/** `bodyLimit` types no response of its own; this states its 413, which the client's error handling counts on. */
+const issueBodyLimit = bodyLimit({ maxSize: BODY_LIMIT, onError: (c) => c.json(TOO_LARGE, 413) }) as MiddlewareHandler<
+  AppEnv,
+  string,
+  {},
+  Response & TypedResponse<typeof TOO_LARGE, 413, "json">
+>;
 
 export type CredentialMetadata = {
   id: string;
@@ -156,45 +166,42 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
   .use("*", requireAuth)
   // A credential reaches the user's boards long after the session that issued it ends, so issuing one takes the current
   // password, behind the same limits as the password routes (ADR 0090): a stolen session alone cannot mint one.
-  .post("/", rateLimitAuth, async (c) => {
-    const bytes = await readBoundedBody(c.req.raw, BODY_LIMIT);
-    if (bytes === null) return c.json({ error: "request too large" } as const, 413);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(new TextDecoder().decode(bytes));
-    } catch {
-      return c.json({ error: "invalid request" } as const, 400);
-    }
-    const parsed = IssueCredentialSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: "invalid request" } as const, 400);
-    const user = c.get("user");
-    // An account with no password has nothing to prove (ADR 0081); setting its first password revokes what it issued.
-    const refused = await refuseWithoutCurrentPassword(c, user, parsed.data.currentPassword);
-    if (refused) return refused;
-    // The ids are distinct (schema), so one row per id means every board opens.
-    if ((await listAuthorizedBoards(c.env, { user, boardIds: parsed.data.boardIds })).length !== parsed.data.boardIds.length) {
-      return c.json({ error: "forbidden" } as const, 403);
-    }
-    const token = TOKEN_PREFIX + createInviteToken();
-    const now = Date.now();
-    const credential: CredentialMetadata = {
-      id: crypto.randomUUID(), name: parsed.data.name, boardIds: parsed.data.boardIds,
-      scopes: parsed.data.scopes, createdAt: now,
-      expiresAt: now + parsed.data.expiresInDays * DAY_MS, revokedAt: null,
-    };
-    // Only while this session still exists: a password change or GitHub disconnect that deleted it since requireAuth
-    // revoked the user's credentials in its own batch, and one written after that must not outlive it.
-    const { meta } = await c.env.DB.prepare(
-      `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ?)`,
-    ).bind(
-      credential.id, user.id, credential.name, await sha256Hex(token),
-      JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
-      await requestSessionHash(c), user.id,
-    ).run();
-    if (meta.changes !== 1) return c.json({ error: "unauthorized" } as const, 401);
-    return c.json({ credential, token }, 201);
-  })
+  .post(
+    "/",
+    rateLimitAuth,
+    issueBodyLimit,
+    zValidator("json", IssueCredentialSchema),
+    async (c) => {
+      const input = c.req.valid("json");
+      const user = c.get("user");
+      // An account with no password has nothing to prove (ADR 0081); setting its first password revokes what it issued.
+      const refused = await refuseWithoutCurrentPassword(c, user, input.currentPassword);
+      if (refused) return refused;
+      // The ids are distinct (schema), so one row per id means every board opens.
+      if ((await listAuthorizedBoards(c.env, { user, boardIds: input.boardIds })).length !== input.boardIds.length) {
+        return c.json({ error: "forbidden" } as const, 403);
+      }
+      const token = TOKEN_PREFIX + createInviteToken();
+      const now = Date.now();
+      const credential: CredentialMetadata = {
+        id: crypto.randomUUID(), name: input.name, boardIds: input.boardIds,
+        scopes: input.scopes, createdAt: now,
+        expiresAt: now + input.expiresInDays * DAY_MS, revokedAt: null,
+      };
+      // Only while this session still exists: a password change or GitHub disconnect that deleted it since requireAuth
+      // revoked the user's credentials in its own batch, and one written after that must not outlive it.
+      const { meta } = await c.env.DB.prepare(
+        `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ?)`,
+      ).bind(
+        credential.id, user.id, credential.name, await sha256Hex(token),
+        JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
+        await requestSessionHash(c), user.id,
+      ).run();
+      if (meta.changes !== 1) return c.json({ error: "unauthorized" } as const, 401);
+      return c.json({ credential, token }, 201);
+    },
+  )
   .get("/", async (c) => {
     const parsed = CredentialListQuerySchema.safeParse({ limit: c.req.query("limit"), cursor: c.req.query("cursor") });
     if (!parsed.success) return c.json({ error: "invalid request" } as const, 400);

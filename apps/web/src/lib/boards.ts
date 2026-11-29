@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import type { BoardColor, BoardIcon } from "@foxban/shared";
 import type { BoardAccessMode } from "./workspaces";
+import { AccessChangePendingError } from "./access-attempt";
 
 export type Board = {
   id: string;
@@ -19,6 +20,37 @@ export type Board = {
   /** The viewer is on this Private board only as an admin of its workspace (not added to it). */
   viaWorkspaceAdmin: boolean;
 };
+
+/**
+ * The board route's metadata read: `null` means the viewer cannot open this board.
+ * A key that no longer resolves may only have been renamed, so the board this
+ * route last showed (`previousBoardId`) is read by id before that counts as a
+ * denial; the caller follows a returned board whose key differs.
+ */
+export async function loadBoardMetaByKey(
+  boardKey: string,
+  previousBoardId: string | null,
+  fetchBoard: (path: string) => Promise<Response> = (path) => fetch(path),
+): Promise<Board | null> {
+  const read = async (path: string): Promise<Board | null> => {
+    const response = await fetchBoard(path);
+    if (response.status === 403 || response.status === 404) return null;
+    if (response.status === 503) throw new AccessChangePendingError();
+    if (!response.ok) throw new Error("board_load_failed");
+    return response.json() as Promise<Board>;
+  };
+  const board = await read(`/boards/by-key/${encodeURIComponent(boardKey)}`);
+  if (board || previousBoardId === null) return board;
+  return read(`/boards/${encodeURIComponent(previousBoardId)}`);
+}
+
+/**
+ * Moves a task key (`${boardKey}-${number}`) from a board's old key to its new
+ * one; a value that is not a task key under `fromKey` is returned unchanged.
+ */
+export function rekeyTaskKey(value: string, fromKey: string, toKey: string): string {
+  return value.startsWith(`${fromKey}-`) ? `${toKey}-${value.slice(fromKey.length + 1)}` : value;
+}
 
 async function loadBoards(workspaceId?: string): Promise<Board[]> {
   const suffix = workspaceId === undefined ? "" : `?workspaceId=${encodeURIComponent(workspaceId)}`;

@@ -116,6 +116,8 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
       const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, id);
       const { repos, truncated: reposTruncated } = await listInstallationRepositories(env.GITHUB_API_BASE, token);
       truncated ||= reposTruncated;
+      // shortcut: a "removed" webhook landing between the list above and this upsert is undone (a removal leaves no row to
+      // compare against); the window is one GitHub list call and the next re-read drops the repo. Keep a removal tombstone if that ever bites.
       await connectRepos(env, id, repos);
       await enqueueBackfill(env, repos.filter((repo) => !known.has(repo.id)).map((repo) => repo.id));
       kept.push(...repos.map((repo) => repo.id));

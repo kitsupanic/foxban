@@ -170,9 +170,10 @@ export const workspacesRouter = new Hono<AppEnv>()
       // to the role it was issued for: a lost response replays its recorded
       // resolution instead of re-deriving one from a later request.
       const resumed=await resolveAccessChangeAttempt(c.env,actor,parsed.data.operationId,"workspace-member-add",{workspaceId:id,userId:parsed.data.userId,role});
+      const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.memberNotFound?c.json({error:"user not found"} as const,404):c.json({error:"forbidden"} as const,403);
       if(resumed){
         if(resumed.state!=="completed")return c.json(resumed,202);
-        return resumed.outcome==="aborted"?c.json({error:resumed.result===ACCESS_CHANGE_ABORT.memberNotFound?"user not found":"forbidden"} as const,resumed.result===ACCESS_CHANGE_ABORT.memberNotFound?404:403):c.json(resumed);
+        return resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed);
       }
       const workspace=await requireWorkspaceAdmin(c.env,actor.id,id);if(!workspace)return c.json({error:"forbidden"} as const,403);
       // Only an account that already exists can be added. The reservation re-asserts
@@ -185,7 +186,7 @@ export const workspacesRouter = new Hono<AppEnv>()
       if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-member-add",payload:{workspaceId:id,userId:parsed.data.userId,role},workspaceIds:[id],inheritWorkspaceBoards:true});
       if(result.state!=="completed")return c.json(result,202);
-      if(result.outcome==="aborted")return c.json({error:result.result===ACCESS_CHANGE_ABORT.memberNotFound?"user not found":"forbidden"} as const,result.result===ACCESS_CHANGE_ABORT.memberNotFound?404:403);
+      if(result.outcome==="aborted")return refused(result.result);
       return c.json(result);
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
@@ -280,13 +281,15 @@ export const workspacesRouter = new Hono<AppEnv>()
      // A repeated acceptance with the same attempt id is answered from the journal:
      // the invite may already be consumed by that very attempt.
      const resumed=await resolveAccessChangeAttempt(c.env,actor,parsed.data.operationId,"workspace-invite-accept",{workspaceId:id,inviteHash:hash});
-     if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?c.json(INVITE_UNAVAILABLE,400):c.json(resumed);}
+     // A replay answers what the first attempt answered.
+     const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json(INVITE_UNAVAILABLE,400);
+     if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed);}
      const invite=await c.env.DB.prepare(`SELECT wi.id,wi.workspace_id AS workspaceId,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt,wi.revoked_at AS revokedAt FROM workspace_invites wi WHERE wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`).bind(id,hash,Date.now()).first<InviteRecord>();if(!invite)return c.json(INVITE_UNAVAILABLE,400);
      if(await isSettledMember(c.env,id,actor.id))return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id}));
      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
      const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-invite-accept",payload:{workspaceId:id,inviteId:invite.id,inviteHash:hash},workspaceIds:[id],inheritWorkspaceBoards:true});
      if(result.state!=="completed")return c.json(result,202);
-     if(result.outcome==="aborted")return result.result===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json(INVITE_UNAVAILABLE,400);
+     if(result.outcome==="aborted")return refused(result.result);
      return c.json(result);
    }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   });

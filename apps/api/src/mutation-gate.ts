@@ -181,7 +181,7 @@ function checkCommentTime(at: number, now: number): void {
  */
 export const BOARD_DESCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
 
-const BLOB_BYTES = "length(CAST(description AS BLOB))";
+const BLOB_BYTES = "octet_length(description)";
 
 /**
  * Whether `added` more description bytes on the active cards would take the board past its bound; shrinking always

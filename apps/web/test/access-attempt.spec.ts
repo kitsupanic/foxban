@@ -347,13 +347,6 @@ test("three ordinary closes still stop reconnecting", () => {
   expect(mode).toBe("stopped");
 });
 
-test("a denied close stops reconnecting", () => {
-  expect(planBoardReconnect({ code: 4003, attempt: 3, failures: 2, inTransition: true, probe: "ready" })).toMatchObject({
-    mode: "denied",
-    delayMs: null,
-  });
-});
-
 test("denial cleanup removes every board-private key and leaves other context alone", () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const identity = { boardId: "board-1", boardKey: "KEY" };

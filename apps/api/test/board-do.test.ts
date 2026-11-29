@@ -2214,6 +2214,26 @@ describe("BoardDO", () => {
     expect(snapshot.cards).toEqual([]);
   });
 
+  it("refuses a valid mutation padded far past its JSON, which would be relayed verbatim to every peer", async () => {
+    const a = await connect("board-padded");
+    const b = await connect("board-padded");
+    await snapshotOf(a);
+    await snapshotOf(b);
+
+    const padded = " ".repeat(4096) + JSON.stringify({ type: "column.create", mutationId: "pad", id: "col-pad", title: "Padded", position: "a0" });
+    a.sendRaw(padded);
+    expect(await awaitError(a, null)).toEqual({ type: "error", mutationId: null, message: "frame too large" });
+
+    // FIFO on the DO: B seeing the compact mutation first proves the padded one was never broadcast.
+    const compact = JSON.stringify({ type: "column.create", mutationId: "ok", id: "col-1", title: "Live", position: "a0" });
+    a.sendRaw(compact);
+    const seenByB = await b.next();
+    expect(seenByB.raw).toBe(compact);
+
+    const snapshot = await snapshotOf(await connect("board-padded"));
+    expect(snapshot.columns.map((column) => column.id)).toEqual(["col-1"]);
+  });
+
   it("answers unparseable JSON with a null-mutationId error and writes nothing", async () => {
     const a = await connect("board-badjson");
     const b = await connect("board-badjson");
@@ -11140,5 +11160,57 @@ describe("transfer settlement on the source board", () => {
     expect(after.map((m) => m.type)).not.toContain("archive.purged");
     expect(after.map((m) => m.type)).not.toContain("snapshot");
     s.client.close();
+  });
+
+  it("the access fence answers 503 while a transfer cannot settle, keeps the board frozen, and prepares once it does", async () => {
+    const board = "settle-fence";
+    const destination = "settle-fence-dst";
+    const s = await lockedCard(board, "x-fence", destination);
+    const operationId = "fence-settle-op";
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO access_change_operations(id,actor_id,kind,payload_json,payload_hash,phase,created_at,updated_at)
+         VALUES(?,'test-user','board-member-remove','{}','hash','preparing',?,?)`,
+      ).bind(operationId, now, now),
+      env.DB.prepare(
+        `INSERT INTO access_change_boards(operation_id,board_id,expected_version,next_version,prepared,released) VALUES(?,?,0,1,0,0)`,
+      ).bind(operationId, board),
+    ]);
+    const prepare = () =>
+      s.stub.fetch("https://board.internal/internal/access/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [INTERNAL_BOARD_ID_HEADER]: board },
+        body: JSON.stringify({ operationId, generation: 1 }),
+      });
+    const accessState = () =>
+      runInDurableObject(s.stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ generation: number; pendingOperationId: string | null; frozen: number }>(
+            "SELECT generation, pending_operation_id AS pendingOperationId, frozen FROM board_access_state WHERE id = 1",
+          )
+          .toArray()[0],
+      );
+    // The destination's storage fails, so its abort throws: the fence cannot learn the transfer's outcome.
+    const destinationStub = env.BOARD_DO.get(env.BOARD_DO.idFromName(destination));
+    const receipts = (from: string, to: string) =>
+      runInDurableObject(destinationStub, (_instance, state) => {
+        state.storage.sql.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+      });
+    await receipts("card_transfer_receipts", "card_transfer_receipts_hidden");
+
+    const pending = await prepare();
+    expect(pending.status).toBe(503);
+    expect(await pending.text()).toBe("transfer settlement pending");
+    expect(await accessState()).toEqual({ generation: 1, pendingOperationId: operationId, frozen: 1 });
+    expect(await s.facts()).toEqual({ card: true, lock: true, op: "prepared" });
+
+    // The destination answers again: the retried prepare settles the lock and the board is prepared.
+    await receipts("card_transfer_receipts_hidden", "card_transfer_receipts");
+    const prepared = await prepare();
+    expect(prepared.status).toBe(200);
+    expect(await prepared.json()).toEqual({ prepared: true });
+    expect(await accessState()).toEqual({ generation: 1, pendingOperationId: operationId, frozen: 1 });
+    expect(await s.facts()).toEqual({ card: true, lock: false, op: "aborted" });
   });
 });
