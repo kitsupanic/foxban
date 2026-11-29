@@ -54,6 +54,16 @@ export class PresenceDO extends DurableObject<Env> {
           timezone TEXT
         )
       `);
+      // A restart (deploy, eviction) drops sockets without running their close handlers, so a user left
+      // online would read `lastSeenAt: null` forever. This also runs on every wake from hibernation, including
+      // the wake that dispatches a close: a user with any socket here, open or closing, is left to that
+      // socket's handler, which stamps and broadcasts the transition.
+      ctx.storage.sql.exec(
+        `UPDATE presence SET last_seen_at = ?1
+          WHERE last_seen_at IS NULL AND user_id NOT IN (SELECT value FROM json_each(?2))`,
+        Date.now(),
+        JSON.stringify(this.ctx.getWebSockets().flatMap((ws) => this.getAttachment(ws)?.userId ?? [])),
+      );
     });
   }
 

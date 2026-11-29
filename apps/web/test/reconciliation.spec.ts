@@ -11,7 +11,7 @@ import type {
 } from "@foxban/shared";
 import type { BoardState } from "../src/lib/apply-mutation";
 import { createBoardReconciler } from "./reconciler-helpers";
-import { isMutationPresentInBoardState } from "../src/lib/reconciliation";
+import { isMutationPresentInBoardState, isWrittenSinceSent } from "../src/lib/reconciliation";
 
 function createInitialState(): BoardState {
   const col1: Column = { id: "col-1", title: "Column 1", position: "a0" };
@@ -637,4 +637,44 @@ test.describe("positions.rebalanced through the reconciler (ADR 0076)", () => {
     });
     expect(session.getCacheState()!.columns.map((c) => [c.id, c.position])).toEqual([["col-1", "a0"], ["col-2", "a1"], ["col-3", "a2"]]);
   });
+});
+
+test("a card save the snapshot does not show is lost only if nothing wrote the card since it was sent", () => {
+  const sentOver = createInitialState().cards[0]!;
+  const save: ClientMessage = { type: "card.update", mutationId: "mut-save", id: "card-1", description: "Mine" };
+  const withCard = (fields: Partial<Card>): BoardState => ({ ...createInitialState(), cards: [{ ...sentOver, ...fields }] });
+
+  // Untouched since the send: the save never landed, and resending it overwrites nothing newer.
+  expect(isMutationPresentInBoardState(withCard({}), save)).toBe(false);
+  expect(isWrittenSinceSent(withCard({}), save, sentOver)).toBe(false);
+
+  // Accepted, then a peer saved over it before this socket saw the echo: not offered as lost.
+  const overwritten = withCard({ description: "Peer", updatedAt: 2000 });
+  expect(isMutationPresentInBoardState(overwritten, save)).toBe(false);
+  expect(isWrittenSinceSent(overwritten, save, sentOver)).toBe(true);
+
+  // A peer's attachment deletion stripped an embed from the saved text: written since, too. Equality, not order.
+  expect(isWrittenSinceSent(withCard({ description: "Mine, stripped", updatedAt: 999 }), save, sentOver)).toBe(true);
+
+  // Nothing to compare with, a deleted card, or another kind of write: the plain verdict stands.
+  expect(isWrittenSinceSent(overwritten, save, undefined)).toBe(false);
+  expect(isWrittenSinceSent({ ...createInitialState(), cards: [] }, save, sentOver)).toBe(false);
+  expect(isWrittenSinceSent(overwritten, { type: "card.move", mutationId: "mut-move", id: "card-1", columnId: "col-2", position: "a5" }, sentOver)).toBe(false);
+});
+
+test("a card keeps its server stamp only until a frame touches it, so a second save is not misread as overwritten", () => {
+  const session = createBoardReconciler("board-1", null);
+  session.applySnapshot(createInitialState());
+  const fresh = session.getBaseState()!.cards[0]!;
+  expect(session.isUnchangedSinceSnapshot(fresh)).toBe(true);
+
+  // An echo is applied with this client's clock: that stamp is never comparable with a snapshot's, so the
+  // next save on this card records no `sentOver` and falls back to the plain verified-retry verdict.
+  session.applyServerMessage({ type: "card.update", mutationId: "mut-title", id: fresh.id, title: "Renamed" });
+  const touched = session.getBaseState()!.cards.find((card) => card.id === fresh.id)!;
+  expect(session.isUnchangedSinceSnapshot(touched)).toBe(false);
+
+  // A later snapshot gives the card a server stamp again.
+  session.rebaseOnSnapshot({ ...createInitialState(), cards: [{ ...touched, updatedAt: 5000 }] });
+  expect(session.isUnchangedSinceSnapshot(session.getBaseState()!.cards[0]!)).toBe(true);
 });

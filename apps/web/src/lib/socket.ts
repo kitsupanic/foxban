@@ -4,6 +4,7 @@ import {
   REALTIME_PROTOCOL_VERSION,
   SESSION_REVOKED_CLOSE,
   ServerMessageSchema,
+  type Card,
   type ClientMessage,
   type Comment,
   type ServerMessage,
@@ -21,7 +22,7 @@ import {
   type AccessProbe,
 } from "./access-attempt";
 import type { BoardState } from "./apply-mutation";
-import { BoardReconciler, isMutationPresentInBoardState } from "./reconciliation";
+import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } from "./reconciliation";
 
 /** An optimistic mutation is rolled back if neither its echo nor an error arrives in time. */
 const PENDING_TIMEOUT_MS = 5_000;
@@ -126,12 +127,14 @@ export function useBoardSocket(
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
-  const reconcilerRef = useRef(new BoardReconciler(boardId));
+  // Built once by the lazy initializer; like the ref it replaces, it keeps the first boardId's reconciler.
+  const [reconcilerRef] = useState(() => ({ current: new BoardReconciler(boardId) }));
   // False from connect() until this socket's snapshot lands: before it, the base is the previous socket's.
   const snapshotSeenRef = useRef(false);
   const pendingTimersRef = useRef(new Map<string, number>());
   const mutationSubscribersRef = useRef(new Map<string, Set<MutationSettledCallback>>());
-  const pendingSentMutationsRef = useRef(new Map<string, ClientMessage>());
+  // `sentOver`: a `card.update`'s card as last confirmed when it was sent, so a snapshot can tell lost from written over.
+  const pendingSentMutationsRef = useRef(new Map<string, { msg: ClientMessage; sentOver?: Card }>());
   // Bumped by every comment frame for a card and by every snapshot: a comment read that saw either land mid-flight is retried.
   const commentReadsRef = useRef({ snapshots: 0, byCard: new Map<string, number>() });
 
@@ -348,7 +351,7 @@ export function useBoardSocket(
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), snapshotState);
         const base = reconciler.getBaseState()!;
         // Check the tracked mutations no longer in flight (left by a disconnect or a timeout), each once
-        for (const [mutationId, sentMsg] of Array.from(pendingSentMutationsRef.current.entries())) {
+        for (const [mutationId, { msg: sentMsg, sentOver }] of Array.from(pendingSentMutationsRef.current.entries())) {
           if (reconciler.isPending(mutationId)) continue;
           if (isCommentMessage(sentMsg) && mutationSubscribersRef.current.has(mutationId)) {
             void verifyComment(mutationId, sentMsg);
@@ -357,6 +360,9 @@ export function useBoardSocket(
           const present = isMutationPresentInBoardState(base, sentMsg);
           if (present) {
             notifyMutation(mutationId, "accepted");
+          } else if (isWrittenSinceSent(base, sentMsg, sentOver)) {
+            // Maybe accepted and then overwritten: not offered as a plain "retry", which would replace the newer text.
+            notifyMutation(mutationId, "rejected", "The card changed after this save was sent, so it could not be verified. Retrying replaces the card's current text.");
           } else {
             notifyMutation(mutationId, "verified-retry");
           }
@@ -534,7 +540,10 @@ export function useBoardSocket(
         return false;
       }
       eventsRef.current?.sent?.(msg, current, outcome.cacheState);
-      pendingSentMutationsRef.current.set(msg.mutationId, msg);
+      // Only a server stamp can be compared with the next snapshot's; a card a frame touched since has none.
+      const baseCard = msg.type === "card.update" ? baseState.cards.find((card) => card.id === msg.id) : undefined;
+      const sentOver = baseCard && reconcilerRef.current.isUnchangedSinceSnapshot(baseCard) ? baseCard : undefined;
+      pendingSentMutationsRef.current.set(msg.mutationId, { msg, sentOver });
       queryClient.setQueryData<BoardState>(boardQueryKey(boardId), outcome.cacheState);
       const timer = window.setTimeout(() => rollback(msg.mutationId), PENDING_TIMEOUT_MS);
       pendingTimersRef.current.set(msg.mutationId, timer);

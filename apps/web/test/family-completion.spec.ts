@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Card } from "@foxban/shared";
 import { applyMutation, type BoardState } from "../src/lib/apply-mutation";
 import { completionFamily, finishMessage } from "../src/lib/family-completion";
+import { isMutationPresentInBoardState } from "../src/lib/reconciliation";
 
 const card = (id: string, columnId: string, position: string): Card => ({ id, columnId, position, title: id, description: "", taskNumber: 1, taskType: "task", subtaskDone: false, priority: "medium", assigneeId: null, dueDate: null, createdAt: 0, updatedAt: 0 });
 function fixture(): BoardState {
@@ -29,4 +30,18 @@ test("family rollback restores placements while retaining unrelated peer edits",
   const restored = session.rollback(message.mutationId).cacheState!;
   expect(restored.cards.map(c => [c.id, c.columnId, c.position])).toEqual(state.cards.map(c => [c.id, c.columnId, c.position]));
   expect(restored.cards.find(c => c.id === "z-first")?.title).toBe("Peer edit");
+});
+test("a finish the server re-keyed by a rebalance is still confirmed by the snapshot", () => {
+  const state = fixture();
+  const message = finishMessage(state, "parent", "done", "a1", "family");
+  const session = createBoardReconciler("board", state);
+  session.applyServerMessage(message);
+  // The finish wrote a key past the limit, so the server re-keyed the whole column (ADR 0076).
+  session.applyServerMessage({ type: "positions.rebalanced", table: "cards", positions: ["finished", "parent", "z-first", "a-second"].map((id, index) => ({ id, position: `b${index}` })) });
+  const snapshot = session.getBaseState()!;
+  expect(snapshot.cards.find(c => c.id === "parent")?.position).not.toBe(message.position);
+  expect(isMutationPresentInBoardState(snapshot, message)).toBe(true);
+  // A child left behind means the finish did not land.
+  const partial = { ...snapshot, cards: snapshot.cards.map(c => c.id === "a-second" ? { ...c, columnId: "work" } : c) };
+  expect(isMutationPresentInBoardState(partial, message)).toBe(false);
 });

@@ -269,6 +269,30 @@ test("a retry re-diffs against the live card and drops a field a peer already sa
   expect(both.draft.getState().saveLane).toMatchObject({ pending: false, error: null, recovery: null });
 });
 
+test("a retry drops the embed of an attachment deleted since the first attempt", () => {
+  // The first attempt carried the embed; a peer then deleted the attachment, and the server stripped it.
+  const stripped = setup();
+  stripped.draft.setDescription("New notes [embed]");
+  stripped.draft.save();
+  stripped.fake.fire(stripped.last(), "verified-retry");
+  stripped.env.stripped = ["[embed]"];
+  stripped.env.card = { ...stripped.env.card, description: "New notes " };
+  stripped.draft.retry();
+  // What is left is already the card's text: nothing to send, and no dead embed resent.
+  expect(stripped.fake.sends).toHaveLength(1);
+  expect(stripped.draft.getState().saveLane).toMatchObject({ pending: false, recovery: null });
+
+  // Where the card also moved on, the retry sends the stripped text.
+  const moved = setup();
+  moved.draft.setDescription("New notes [embed]");
+  moved.draft.save();
+  moved.fake.fire(moved.last(), "verified-retry");
+  moved.env.stripped = ["[embed]"];
+  moved.env.card = { ...moved.env.card, description: "Peer notes" };
+  moved.draft.retry();
+  expect(moved.fake.sends[1]).toEqual(update(moved.last(), { description: "New notes " }));
+});
+
 test("a retry after discard is not sent", () => {
   const { fake, draft, last } = setup();
   draft.setTitle("New title");

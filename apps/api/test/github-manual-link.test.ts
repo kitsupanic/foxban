@@ -424,3 +424,99 @@ describe("an unlink when its card moves to another board", () => {
     expect((await response.json<{ pullRequests: unknown[] }>()).pullRequests).toEqual([]);
   });
 });
+
+describe("the routing pointer", () => {
+  const pointed = async (board: TestBoard, number: number) =>
+    (await env.DB.prepare("SELECT 1 FROM github_pr_routes WHERE repo_id = ? AND pr_number = ? AND board_id = ?").bind(REPO_ID, number, board.id).first()) !== null;
+
+  /**
+   * Gives the board's DO a D1 whose writes to the pull request routing table first wait on `gate`
+   * (which may throw), until the returned restore runs. Everything else reaches the real D1.
+   */
+  async function gateRouteWrites(board: TestBoard, gate: (sql: string) => Promise<void>): Promise<() => Promise<void>> {
+    type WithEnv = { env: typeof env };
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board.id));
+    const real = await runInDurableObject(stub, (instance) => {
+      const target = instance as unknown as WithEnv;
+      const original = target.env;
+      const db = new Proxy(original.DB, {
+        get(inner, property) {
+          if (property === "prepare") {
+            return (sql: string) => {
+              const statement = inner.prepare(sql);
+              if (!/^(INSERT OR IGNORE INTO|DELETE FROM) github_pr_routes/.test(sql)) return statement;
+              return { bind: (...values: unknown[]) => ({ run: async () => (await gate(sql), statement.bind(...values).run()) }) };
+            };
+          }
+          const value = Reflect.get(inner, property);
+          return typeof value === "function" ? value.bind(inner) : value;
+        },
+      });
+      target.env = { ...original, DB: db };
+      return original;
+    });
+    return () => runInDurableObject(stub, (instance) => {
+      (instance as unknown as WithEnv).env = real;
+    });
+  }
+  const unavailable = async () => {
+    throw new Error("D1_ERROR: simulated failure");
+  };
+
+  it("is written before a link commits, so a link whose pointer cannot be written links nothing", async () => {
+    const board = await newBoard();
+    await connect();
+    pulls.set(5, { title: "Fork work" });
+
+    const restore = await gateRouteWrites(board, unavailable);
+    const response = await link(board, 0, { pullRequest: "5", repositoryId: REPO_ID });
+    await restore();
+
+    expect(response.status).toBe(502);
+    expect(await pullRequestsOn(board)).toEqual([]);
+  });
+
+  it("left stale by an unlink that could not drop it does not fail the unlink, and the next event drops it", async () => {
+    const board = await newBoard();
+    await connect();
+    pulls.set(5, { title: "No key here" });
+    expect((await link(board, 0, { pullRequest: "5", repositoryId: REPO_ID })).status).toBe(200);
+
+    const restore = await gateRouteWrites(board, unavailable);
+    const response = await unlink(board, 0, 5);
+    await restore();
+
+    expect(response.status).toBe(200);
+    expect(await numbersOn(board)).toEqual([]);
+    expect(await pointed(board, 5)).toBe(true);
+    expect(await (await deliver("pull_request", pullRequestEvent({ title: "No key here", updatedAt: at(10) }))).json()).toEqual({ result: "dropped" });
+    expect(await pointed(board, 5)).toBe(false);
+  });
+
+  it("is put back when a link of the same pull request commits while an unlink's delete is in flight", async () => {
+    const board = await newBoard(2);
+    await connect();
+    pulls.set(9, { title: "No key here" });
+    expect((await link(board, 0, { pullRequest: "9", repositoryId: REPO_ID })).status).toBe(200);
+
+    // Flags, not promises: a promise one side resolves would carry the other's I/O context with it.
+    let held = false;
+    let released = false;
+    const restore = await gateRouteWrites(board, async (sql) => {
+      if (held || !sql.startsWith("DELETE")) return;
+      held = true;
+      while (!released) await scheduler.wait(5);
+    });
+    const unlinking = unlink(board, 0, 9);
+    await expect.poll(() => held).toBe(true);
+    // The other card's link writes its pointer and commits while the unlink's delete waits; the delete then lands last.
+    expect((await link(board, 1, { pullRequest: "9", repositoryId: REPO_ID })).status).toBe(200);
+    released = true;
+    expect((await unlinking).status).toBe(200);
+    await restore();
+
+    expect(await numbersOn(board, 0)).toEqual([]);
+    expect(await numbersOn(board, 1)).toEqual([9]);
+    expect(await pointed(board, 9)).toBe(true);
+  });
+});

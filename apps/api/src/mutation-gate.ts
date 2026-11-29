@@ -183,28 +183,34 @@ export const BOARD_DESCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
 
 const BLOB_BYTES = "length(CAST(description AS BLOB))";
 
-/** Refuses an edit or restore that would grow the active cards' descriptions past the board bound; shrinking always passes. */
+/**
+ * Whether `added` more description bytes on the active cards would take the board past its bound; shrinking always
+ * passes. The gate asks it for an edit or a restore, a transfer import for the card it brings in.
+ */
+export function exceedsBoardDescriptionBound(sql: SqlStorage, added: number): boolean {
+  if (added <= 0) return false;
+  const total = sql
+    .exec<{ total: number | null }>(`SELECT SUM(${BLOB_BYTES}) AS total FROM cards WHERE archived_at IS NULL`)
+    .toArray()[0]?.total ?? 0;
+  return total + added > BOARD_DESCRIPTION_MAX_BYTES;
+}
+
+/** Refuses an edit or restore that would grow the active cards' descriptions past the board bound. */
 function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): void {
-  let current: number;
-  let next: number;
+  let added: number;
   if (message.type === "card.update" && message.description !== undefined) {
-    current = sql
+    const current = sql
       .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NULL`, message.id)
       .toArray()[0]?.bytes ?? 0;
-    next = descriptionByteLength(message.description);
+    added = descriptionByteLength(message.description) - current;
   } else if (message.type === "card.restore") {
-    current = 0;
-    next = sql
+    added = sql
       .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NOT NULL`, message.id)
       .toArray()[0]?.bytes ?? 0;
   } else {
     return;
   }
-  if (next <= current) return;
-  const total = sql
-    .exec<{ total: number | null }>(`SELECT SUM(${BLOB_BYTES}) AS total FROM cards WHERE archived_at IS NULL`)
-    .toArray()[0]?.total ?? 0;
-  if (total - current + next > BOARD_DESCRIPTION_MAX_BYTES) {
+  if (exceedsBoardDescriptionBound(sql, added)) {
     throw new MutationRefusal(
       "forbidden",
       "This board's task descriptions are at their size limit. Shorten or archive other tasks first.",

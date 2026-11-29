@@ -51,6 +51,7 @@ import {
   createsLifecycleWork,
   deleteCards,
   endColumns,
+  isStagedLease,
   markRolesExplicit,
   readCardComments,
   rolesExplicit,
@@ -63,6 +64,7 @@ import {
   MutationRefusal,
   checkCardWritable,
   checkMutation,
+  exceedsBoardDescriptionBound,
   isCardLocked,
   type MutationContext,
 } from "./mutation-gate";
@@ -755,6 +757,29 @@ type ProtectedAdmission =
   | { kind: "denied" }
   | { kind: "unavailable" };
 
+/** The card's identity while it is active (numbered and not archived), or undefined. */
+function activeCard(sql: SqlStorage, cardId: string): WriteBackCard | undefined {
+  return sql
+    .exec<WriteBackCard>(
+      "SELECT id, title, task_number AS taskNumber FROM cards WHERE id = ? AND task_number IS NOT NULL AND archived_at IS NULL",
+      cardId,
+    )
+    .toArray()[0];
+}
+
+/** This board's receipt for a transfer operation, committed or an abort tombstone (`taskNumber` -1), or undefined. */
+function readReceipt(sql: SqlStorage, transferId: string): CardTransferReceipt | undefined {
+  return sql
+    .exec<CardTransferReceipt>(
+      `SELECT source_board_id AS sourceBoardId, card_id AS cardId,
+              transfer_id AS transferId, task_number AS taskNumber
+         FROM card_transfer_receipts
+        WHERE transfer_id = ?`,
+      transferId,
+    )
+    .toArray()[0];
+}
+
 /**
  * One instance per board. Owns the board's state (SQLite-backed DO storage —
  * board state never lives in D1) and every live connection to that board.
@@ -765,8 +790,7 @@ type ProtectedAdmission =
  */
 /** Why a member's link change cannot run on this card now, or null: the card must be active and not in a transfer. */
 function linkChangeRefusal(sql: SqlStorage, cardId: string) {
-  const active = sql.exec("SELECT 1 FROM cards WHERE id = ? AND task_number IS NOT NULL AND archived_at IS NULL", cardId).toArray().length > 0;
-  if (!active) return { status: 404, code: "card_unavailable", error: "card not found or archived" } as const;
+  if (!activeCard(sql, cardId)) return { status: 404, code: "card_unavailable", error: "card not found or archived" } as const;
   if (isCardLocked(sql, cardId)) return { status: 409, code: "card_transfer_locked", error: "card transfer in progress" } as const;
   return null;
 }
@@ -1050,8 +1074,8 @@ export class BoardDO extends DurableObject<Env> {
     mcpTasks: (_, input) => this.mcpResponse(() => this.readMcpTasks(input)),
     mcpTask: (_, input) => this.mcpResponse(() => this.readMcpTask(input)),
     mcpCommand: (ctx, input) => this.mcpResponse(() => this.executeMcpRequest(ctx, input)),
-    pullRequestLink: ({ boardId, params }, input) => this.changePullRequestLink(boardId, params.cardId, input),
-    pullRequestUnlink: ({ boardId, params }, input) => this.changePullRequestLink(boardId, params.cardId, input),
+    pullRequestLink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
+    pullRequestUnlink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
     branchUnlink: ({ boardId, params }, input) => this.unlinkBranch(boardId, params.cardId, input),
     attachmentStage: ({ boardId }, input) => this.stageAttachment(boardId, input),
     transferPrepare: ({ boardId, userId }, input) => this.prepareTransfer(boardId, userId, input),
@@ -1339,27 +1363,16 @@ export class BoardDO extends DurableObject<Env> {
     if (!cardId) {
       return new Response("invalid card id", { status: 400 });
     }
-    const card = this.ctx.storage.sql
-      .exec<{ id: string; title: string; taskNumber: number }>(
-        `SELECT id, title, task_number AS taskNumber
-           FROM cards
-          WHERE id = ? AND task_number IS NOT NULL AND archived_at IS NULL`,
-        cardId,
-      )
-      .toArray()[0];
-
+    const card = activeCard(this.ctx.storage.sql, cardId);
     if (!card) {
       return Response.json({ error: "card not found" }, { status: 404 });
     }
-    return Response.json({ id: card.id, title: card.title, taskNumber: card.taskNumber } satisfies WriteBackCard);
+    return Response.json(card satisfies WriteBackCard);
   }
 
   private readCardDevelopment(cardId: string): Response {
     const sql = this.ctx.storage.sql;
-    const active = sql
-      .exec("SELECT 1 FROM cards WHERE id = ? AND task_number IS NOT NULL AND archived_at IS NULL", cardId)
-      .toArray().length > 0;
-    if (!active) return Response.json({ error: "card not found" }, { status: 404 });
+    if (!activeCard(sql, cardId)) return Response.json({ error: "card not found" }, { status: 404 });
     // `legacy` is for the Worker only: old manual links it should read from GitHub and write back.
     return Response.json({
       pullRequests: readCardPullRequests(sql, cardId),
@@ -1369,33 +1382,49 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   private async acceptPullRequestWrite(boardId: string, input: RouteInput<"pullRequestWrite">): Promise<Response> {
-    const { changedCardIds, linked } = this.ctx.storage.transactionSync(() =>
-      writePullRequest(this.ctx.storage.sql, input),
-    );
+    const { changedCardIds } = this.ctx.storage.transactionSync(() => writePullRequest(this.ctx.storage.sql, input));
     // An accepted write is announced; the receiver answers with an authoritative read.
     for (const cardId of changedCardIds) {
       this.broadcast({ type: "github.invalidated", scope: "card", cardId, revision: null });
     }
     const { repositoryId, number } = input.pullRequest;
-    await syncPullRequestRoute(this.env, boardId, repositoryId, number, linked);
+    await this.settleDevelopmentRoutes({ pullRequests: [{ repositoryId, number }], branches: [] }, boardId);
     return Response.json({ changed: changedCardIds.length > 0 });
   }
 
   private async acceptBranchWrite(boardId: string, input: RouteInput<"branchWrite">): Promise<Response> {
-    const { changedCardIds, linked } = this.ctx.storage.transactionSync(() => writeBranch(this.ctx.storage.sql, input));
+    const { changedCardIds } = this.ctx.storage.transactionSync(() => writeBranch(this.ctx.storage.sql, input));
     for (const cardId of changedCardIds) {
       this.broadcast({ type: "github.invalidated", scope: "card", cardId, revision: null });
     }
-    await syncBranchRoute(this.env, boardId, input.repositoryId, input.name, linked);
+    await this.settleDevelopmentRoutes({ pullRequests: [], branches: [{ repositoryId: input.repositoryId, name: input.name }] }, boardId);
     return Response.json({ changed: changedCardIds.length > 0 });
   }
 
-  /** A member links a pull request by hand (POST) or unlinks one (DELETE), on the boundary the dispatcher admitted, after the Worker's GitHub round trip. */
+  /**
+   * A member links a pull request by hand (POST) or unlinks one (DELETE), after the Worker's GitHub round trip.
+   * The routing pointer then follows what the board holds; a failure to drop one only leaves a stale pointer,
+   * which the next event for that PR drops.
+   */
   private async changePullRequestLink(
     boardId: string,
+    userId: string,
     cardId: string,
     change: RouteInput<"pullRequestLink"> | RouteInput<"pullRequestUnlink">,
   ): Promise<Response> {
+    if ("pullRequest" in change) {
+      // The pointer first, as an import writes it: for a fork PR it is the only way webhooks reach the card, so a
+      // D1 failure fails the link instead of leaving a card nothing updates. A pointer to a link that never
+      // commits is harmless. The write awaited, so the actor is admitted again right against the transaction.
+      const { repositoryId, number } = change.pullRequest;
+      try {
+        await syncPullRequestRoute(this.env, boardId, repositoryId, number, true);
+      } catch (err) {
+        return Response.json({ error: err instanceof Error ? err.message : "could not route the pull request" }, { status: 500 });
+      }
+      const admission = await this.admitProtectedPath(boardId, userId);
+      if (!admission.admitted) return admission.response;
+    }
     const outcome = this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
       const refusal = linkChangeRefusal(sql, cardId);
@@ -1403,18 +1432,19 @@ export class BoardDO extends DurableObject<Env> {
       if ("pullRequest" in change) {
         const { pullRequest } = change;
         const { changed } = linkPullRequestToCard(sql, cardId, pullRequest);
-        return { status: 200, changed, linked: true, ref: pullRequest } as const;
+        return { status: 200, changed, ref: pullRequest } as const;
       }
       const { repositoryId, number } = change;
-      const { unlinked, stillLinked } = unlinkPullRequestFromCard(sql, cardId, repositoryId, number);
-      if (!unlinked) return { status: 404, code: "not_linked", error: "this card does not link that pull request" } as const;
-      return { status: 200, changed: true, linked: stillLinked, ref: { repositoryId, number } } as const;
+      if (!unlinkPullRequestFromCard(sql, cardId, repositoryId, number).unlinked) {
+        return { status: 404, code: "not_linked", error: "this card does not link that pull request" } as const;
+      }
+      return { status: 200, changed: true, ref: { repositoryId, number } } as const;
     });
     if (outcome.status !== 200) {
       return Response.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
     }
     if (outcome.changed) this.broadcast({ type: "github.invalidated", scope: "card", cardId, revision: null });
-    await syncPullRequestRoute(this.env, boardId, outcome.ref.repositoryId, outcome.ref.number, outcome.linked);
+    await this.settleDevelopmentRoutes({ pullRequests: [outcome.ref], branches: [] }, boardId);
     const sql = this.ctx.storage.sql;
     return Response.json({ pullRequests: readCardPullRequests(sql, cardId), branches: readCardBranches(sql, cardId) } satisfies CardDevelopment);
   }
@@ -1426,22 +1456,24 @@ export class BoardDO extends DurableObject<Env> {
       const sql = this.ctx.storage.sql;
       const refusal = linkChangeRefusal(sql, cardId);
       if (refusal) return refusal;
-      const { unlinked, stillLinked } = unlinkBranchFromCard(sql, cardId, repositoryId, name);
-      if (!unlinked) return { status: 404, code: "not_linked", error: "this card does not link that branch" } as const;
-      return { status: 200, stillLinked } as const;
+      if (!unlinkBranchFromCard(sql, cardId, repositoryId, name).unlinked) {
+        return { status: 404, code: "not_linked", error: "this card does not link that branch" } as const;
+      }
+      return { status: 200 } as const;
     });
     if (outcome.status !== 200) {
       return Response.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
     }
     this.broadcast({ type: "github.invalidated", scope: "card", cardId, revision: null });
-    await syncBranchRoute(this.env, boardId, repositoryId, name, outcome.stillLinked);
+    await this.settleDevelopmentRoutes({ pullRequests: [], branches: [{ repositoryId, name }] }, boardId);
     const sql = this.ctx.storage.sql;
     return Response.json({ pullRequests: readCardPullRequests(sql, cardId), branches: readCardBranches(sql, cardId) } satisfies CardDevelopment);
   }
 
   private readAttachmentKey(attId: string): Response {
     if (!ATTACHMENT_ID.test(attId)) return new Response("not found", { status: 404 });
-    const row = this.ctx.storage.sql
+    const sql = this.ctx.storage.sql;
+    const row = sql
       .exec<{ object_key: string | null }>(
         "SELECT object_key FROM attachments WHERE id = ?",
         attId,
@@ -1450,16 +1482,12 @@ export class BoardDO extends DurableObject<Env> {
     if (row && row.object_key) {
       return Response.json({ objectKey: row.object_key });
     }
-    const stagedRow = this.ctx.storage.sql
-      .exec<{ object_key: string }>(
-        "SELECT object_key FROM attachment_cleanup WHERE attachment_id = ? AND reason = 'staged' AND delete_after > ? AND claim_token IS NULL AND deleted_at IS NULL",
-        attId,
-        Date.now(),
-      )
-      .toArray()[0];
-    if (stagedRow && stagedRow.object_key) {
-      return Response.json({ objectKey: stagedRow.object_key });
-    }
+    const now = Date.now();
+    const staged = sql
+      .exec<{ objectKey: string }>("SELECT object_key AS objectKey FROM attachment_cleanup WHERE attachment_id = ?", attId)
+      .toArray()
+      .find((lease) => isStagedLease(sql, lease.objectKey, now));
+    if (staged) return Response.json({ objectKey: staged.objectKey });
     return new Response("not found", { status: 404 });
   }
 
@@ -1563,7 +1591,7 @@ export class BoardDO extends DurableObject<Env> {
 
       if (isOwned > 0) continue;
 
-      if (this.isStagedLease(item.objectKey, now)) continue;
+      if (isStagedLease(this.ctx.storage.sql, item.objectKey, now)) continue;
 
       const isTombstone = this.ctx.storage.sql
         .exec<{ count: number }>(
@@ -1951,15 +1979,7 @@ export class BoardDO extends DurableObject<Env> {
       const importOutcome = this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
 
-        const existingReceipt = sql
-          .exec<CardTransferReceipt>(
-            `SELECT source_board_id AS sourceBoardId, card_id AS cardId,
-                    transfer_id AS transferId, task_number AS taskNumber
-               FROM card_transfer_receipts
-              WHERE transfer_id = ?`,
-            transferId,
-          )
-          .toArray()[0];
+        const existingReceipt = readReceipt(sql, transferId);
         if (existingReceipt) {
           if (
             existingReceipt.sourceBoardId !== sourceBoardId ||
@@ -1989,16 +2009,20 @@ export class BoardDO extends DurableObject<Env> {
         if (!column) {
           throw new ImportConflictError(400, "destination column not found");
         }
+        // Not terminal: the saga fences this operation and releases the source, so the card stays where it was.
+        if (exceedsBoardDescriptionBound(sql, descriptionByteLength(bundle.card.description))) {
+          throw new ImportConflictError(409, "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.");
+        }
 
         const nowMs = Date.now();
         const resolvedDestKeys = new Map<string, string>();
         for (const att of bundle.attachments) {
           const transferKey = attachmentTransferObjectKey(boardId, transferId, att.id);
-          if (this.isStagedLease(transferKey, nowMs)) {
+          if (isStagedLease(sql, transferKey, nowMs)) {
             resolvedDestKeys.set(att.id, transferKey);
           } else {
             const legacyKey = attachmentObjectKey(boardId, att.id);
-            if (this.isStagedLease(legacyKey, nowMs)) {
+            if (isStagedLease(sql, legacyKey, nowMs)) {
               resolvedDestKeys.set(att.id, legacyKey);
             } else {
               throw new ImportConflictError(409, "attachment staging lease expired before import");
@@ -2318,15 +2342,7 @@ export class BoardDO extends DurableObject<Env> {
 
   private readTransferReceipt(input: RouteInput<"transferReceipt">): Response {
     const { transferId, sourceBoardId, cardId } = input;
-    const receipt = this.ctx.storage.sql
-      .exec<CardTransferReceipt>(
-        `SELECT source_board_id AS sourceBoardId, card_id AS cardId,
-                transfer_id AS transferId, task_number AS taskNumber
-           FROM card_transfer_receipts
-          WHERE transfer_id = ?`,
-        transferId,
-      )
-      .toArray()[0];
+    const receipt = readReceipt(this.ctx.storage.sql, transferId);
     if (!receipt) {
       return Response.json({ error: "not found" }, { status: 404 });
     }
@@ -2343,15 +2359,7 @@ export class BoardDO extends DurableObject<Env> {
     const { transferId, sourceBoardId, cardId } = input;
     const outcome = this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
-      const receipt = sql
-        .exec<CardTransferReceipt>(
-          `SELECT source_board_id AS sourceBoardId, card_id AS cardId,
-                  transfer_id AS transferId, task_number AS taskNumber
-             FROM card_transfer_receipts
-            WHERE transfer_id = ?`,
-          transferId,
-        )
-        .toArray()[0];
+      const receipt = readReceipt(sql, transferId);
 
       if (receipt) {
         if (receipt.sourceBoardId !== sourceBoardId || receipt.cardId !== cardId) {
@@ -2652,47 +2660,42 @@ export class BoardDO extends DurableObject<Env> {
   /**
    * Makes the D1 routing pointers match what this board holds for these pull requests and
    * branches: a pointer while any card links one, none otherwise. It reads the rows after the
-   * caller's transaction has settled, so a rolled-back change leaves the pointer alone.
-   * Best effort: a stale pointer is dropped by the next event for its PR or branch, and a missing
-   * one is re-added by the next event that names one of its cards' keys.
+   * caller's transaction has settled, so a rolled-back change leaves the pointer alone, and once
+   * more after its write lands: a link or unlink of the same one that committed meanwhile may have
+   * landed its own write first, so a pointer that no longer matches is written again.
+   * Best effort, and logged: a stale pointer is dropped by the next event for its PR or branch, and
+   * a missing one is re-added by the next event that names one of its cards' keys.
    */
-  private async settleDevelopmentRoutes(held: {
-    pullRequests: ReadonlyArray<{ repositoryId: number; number: number }>;
-    branches: ReadonlyArray<{ repositoryId: number; name: string }>;
-  }): Promise<void> {
+  private async settleDevelopmentRoutes(
+    held: {
+      pullRequests: ReadonlyArray<{ repositoryId: number; number: number }>;
+      branches: ReadonlyArray<{ repositoryId: number; name: string }>;
+    },
+    knownBoardId?: string,
+  ): Promise<void> {
     await Promise.resolve();
     const sql = this.ctx.storage.sql;
-    const boardId = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'").toArray()[0]?.value;
+    const boardId = knownBoardId ?? sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'").toArray()[0]?.value;
     if (!boardId) return;
-    const holds = (table: string, column: string, repositoryId: number, ref: number | string) =>
-      sql.exec(`SELECT 1 FROM ${table} WHERE repository_id = ? AND ${column} = ? LIMIT 1`, repositoryId, ref).toArray().length > 0;
-    await Promise.allSettled([
+    const settle = async (table: string, column: string, repositoryId: number, ref: number | string, sync: (linked: boolean) => Promise<void>) => {
+      const holds = () => sql.exec(`SELECT 1 FROM ${table} WHERE repository_id = ? AND ${column} = ? LIMIT 1`, repositoryId, ref).toArray().length > 0;
+      const linked = holds();
+      await sync(linked);
+      if (holds() !== linked) await sync(!linked);
+    };
+    const results = await Promise.allSettled([
       ...held.pullRequests.map(({ repositoryId, number }) =>
-        syncPullRequestRoute(this.env, boardId, repositoryId, number, holds("card_development_pull_requests", "number", repositoryId, number)),
+        settle("card_development_pull_requests", "number", repositoryId, number, (linked) => syncPullRequestRoute(this.env, boardId, repositoryId, number, linked)),
       ),
       ...held.branches.map(({ repositoryId, name }) =>
-        syncBranchRoute(this.env, boardId, repositoryId, name, holds("card_development_branches", "name", repositoryId, name)),
+        settle("card_development_branches", "name", repositoryId, name, (linked) => syncBranchRoute(this.env, boardId, repositoryId, name, linked)),
       ),
     ]);
-  }
-
-  /** True while `objectKey` holds a live staging lease: staged, unexpired, unclaimed and not tombstoned. */
-  private isStagedLease(objectKey: string, now: number): boolean {
-    return (
-      (this.ctx.storage.sql
-        .exec<{ count: number }>(
-          `SELECT COUNT(*) AS count
-             FROM attachment_cleanup
-            WHERE object_key = ?
-              AND reason = 'staged'
-              AND delete_after > ?
-              AND claim_token IS NULL
-              AND deleted_at IS NULL`,
-          objectKey,
-          now,
-        )
-        .toArray()[0]?.count ?? 0) > 0
-    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.warn("[board] could not sync a routing pointer:", result.reason instanceof Error ? result.reason.message : result.reason);
+      }
+    }
   }
 
   /** When the attachment queue next needs the alarm: its earliest pending `delete_after` later than `after`, or null when nothing is pending. */
@@ -2741,7 +2744,7 @@ export class BoardDO extends DurableObject<Env> {
           )
           .toArray()[0]?.count ?? 0;
 
-        if (deletedAt === null && (isOwned > 0 || this.isStagedLease(objectKey, now))) {
+        if (deletedAt === null && (isOwned > 0 || isStagedLease(this.ctx.storage.sql, objectKey, now))) {
           obsoleteCleanup.push({ objectKey, claimToken });
         } else if (claimToken !== null) {
           // Previously claimed row (abandoned claim, retry, or tombstone redelete): keep exact claimToken and retry idempotent R2 delete

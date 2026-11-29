@@ -12,8 +12,7 @@ import {
   boardOpenSql,
   isAdminEmail,
   toSessionUser,
-  underAccountLimit,
-  verifyUserPassword,
+  refuseWithoutCurrentPassword,
   type AppEnv,
   type RawBoardRecord,
   type SessionUser,
@@ -169,12 +168,9 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
     const parsed = IssueCredentialSchema.safeParse(raw);
     if (!parsed.success) return c.json({ error: "invalid request" } as const, 400);
     const user = c.get("user");
-    if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
     // An account with no password has nothing to prove (ADR 0081); setting its first password revokes what it issued.
-    const { currentPassword } = parsed.data;
-    if (user.hasPassword && (currentPassword === undefined || !(await verifyUserPassword(c.env, user.id, currentPassword)))) {
-      return c.json({ error: "invalid credentials" } as const, 401);
-    }
+    const refused = await refuseWithoutCurrentPassword(c, user, parsed.data.currentPassword);
+    if (refused) return refused;
     // The ids are distinct (schema), so one row per id means every board opens.
     if ((await listAuthorizedBoards(c.env, { user, boardIds: parsed.data.boardIds })).length !== parsed.data.boardIds.length) {
       return c.json({ error: "forbidden" } as const, 403);

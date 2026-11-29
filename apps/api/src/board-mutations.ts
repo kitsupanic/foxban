@@ -341,6 +341,20 @@ function insertCard(
   return taskNumber;
 }
 
+/** True while `objectKey` holds a live staging lease: staged, unexpired, unclaimed and not tombstoned. */
+export function isStagedLease(sql: SqlStorage, objectKey: string, now: number): boolean {
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM attachment_cleanup
+          WHERE object_key = ? AND reason = 'staged' AND delete_after > ? AND claim_token IS NULL AND deleted_at IS NULL`,
+        objectKey,
+        now,
+      )
+      .toArray().length > 0
+  );
+}
+
 /**
  * A child row needs a live card to belong to. The gate refuses archived and locked
  * cards but lets a missing one through (a card a transfer finalized away): there are
@@ -623,20 +637,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
         throw new Error("board identity unknown");
       }
       const expectedKey = attachmentObjectKey(effectiveBoardId, message.id);
-      const lease = sql
-        .exec<{ object_key: string; delete_after: number; claim_token: string | null; reason: string; deleted_at: number | null }>(
-          "SELECT object_key, delete_after, claim_token, reason, deleted_at FROM attachment_cleanup WHERE object_key = ?",
-          expectedKey,
-        )
-        .toArray()[0];
-
-      if (
-        !lease ||
-        lease.reason !== "staged" ||
-        lease.delete_after <= now ||
-        lease.claim_token !== null ||
-        lease.deleted_at !== null
-      ) {
+      if (!isStagedLease(sql, expectedKey, now)) {
         throw new Error("attachment staging lease is expired, claimed, or missing");
       }
 

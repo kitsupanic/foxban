@@ -16,18 +16,19 @@ export interface SubtaskHierarchy {
   rootByCard: ReadonlyMap<string, string>;
 }
 
-/** Position strings can collide; the id tiebreak matches `byPosition` in the web reducer. */
-function byPosition(
-  positionOf: ReadonlyMap<string, string>,
-  a: string,
-  b: string,
-): number {
-  const positionA = positionOf.get(a) ?? "";
-  const positionB = positionOf.get(b) ?? "";
-  if (positionA !== positionB) return positionA < positionB ? -1 : 1;
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
+/**
+ * Position strings can legitimately collide when two clients insert against the
+ * same neighbours; the id tiebreak keeps the resulting order identical
+ * everywhere (ADR 0010).
+ */
+export const byPosition = (
+  a: { id: string; position: string },
+  b: { id: string; position: string },
+): number => {
+  if (a.position !== b.position) return a.position < b.position ? -1 : 1;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+};
 
 /**
  * Derives the hierarchy from active cards and the board's stored relations.
@@ -43,8 +44,8 @@ export function buildSubtaskHierarchy(
   cards: readonly Pick<Card, "id" | "columnId" | "position">[],
   relations: readonly CardRelation[],
 ): SubtaskHierarchy {
-  const storedPosition = new Map<string, string>();
-  for (const card of cards) storedPosition.set(card.id, card.position);
+  const storedCard = new Map<string, Pick<Card, "id" | "position">>();
+  for (const card of cards) storedCard.set(card.id, card);
 
   const parentsByChild = new Map<string, Set<string>>();
   for (const relation of relations) {
@@ -52,7 +53,7 @@ export function buildSubtaskHierarchy(
     const parent = relation.sourceCardId;
     const child = relation.targetCardId;
     if (parent === child) continue;
-    if (!storedPosition.has(parent) || !storedPosition.has(child)) continue;
+    if (!storedCard.has(parent) || !storedCard.has(child)) continue;
     const parents = parentsByChild.get(child) ?? new Set<string>();
     parents.add(parent);
     parentsByChild.set(child, parents);
@@ -96,7 +97,7 @@ export function buildSubtaskHierarchy(
   }
   const childrenByParent = new Map<string, readonly string[]>();
   for (const [parent, children] of pendingChildren) {
-    children.sort((a, b) => byPosition(storedPosition, a, b));
+    children.sort((a, b) => byPosition(storedCard.get(a)!, storedCard.get(b)!));
     childrenByParent.set(parent, children);
   }
 

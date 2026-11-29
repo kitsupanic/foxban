@@ -99,3 +99,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0089 — The snapshot lists archived cards without their description](0089-archived-card-description-not-in-snapshot.md) (extends 0073, 0078)
 - [0090 — Agent credentials need the current password and end with it; a board move takes the creator's seat; a no-op membership write changes nothing](0090-agent-credentials-need-password-and-no-op-access-changes.md) (amends 0055, 0081, 0087)
 - [0091 — Access changes are rate limited per actor; a board bounds its description bytes; card activity is paged](0091-access-change-limit-board-size-bound-paged-activity.md) (amends 0064, 0073, 0090)
+- [0092 — A transfer import meets the board description bound; routing pointers settle after the write; unconfirmed access transitions count toward the reconnect budget](0092-import-description-bound-route-settle-reconnect-budget.md) (amends 0041, 0088, 0091)
