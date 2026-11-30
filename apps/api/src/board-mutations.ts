@@ -34,6 +34,10 @@ export type HeldRoutes = {
 /** SQLite has no boolean type: `subtask_done` reads back as 0/1, so a SELECT declares this row shape and maps it. */
 export type ArchivedCardRow = Omit<ArchivedCard, "subtaskDone"> & { subtaskDone: number };
 
+/** A read card row with its 0/1 `subtaskDone` as the wire's boolean. */
+export const withSubtaskDone = <T extends { subtaskDone: number }>(row: T): Omit<T, "subtaskDone"> & { subtaskDone: boolean } =>
+  ({ ...row, subtaskDone: row.subtaskDone === 1 });
+
 const archivedCardSelect = (description: string) => `SELECT id, column_id AS columnId, title, ${description} AS description, position,
        task_number AS taskNumber, subtask_done AS subtaskDone,
        assignee_id AS assigneeId, priority, task_type AS taskType, due_date AS dueDate,
@@ -42,7 +46,7 @@ const archivedCardSelect = (description: string) => `SELECT id, column_id AS col
   FROM cards`;
 
 /** The SELECT that reads an `ArchivedCardRow` with its description; callers append their own WHERE. */
-export const ARCHIVED_CARD_SELECT = archivedCardSelect("description");
+const ARCHIVED_CARD_SELECT = archivedCardSelect("description");
 
 /** The same row with an empty description: the snapshot's archived cards, whose text nothing shows (ADR 0089). */
 export const ARCHIVED_CARD_LIST_SELECT = archivedCardSelect("''");
@@ -491,7 +495,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       const archivedCards = sql
         .exec<ArchivedCardRow>(`${ARCHIVED_CARD_SELECT} WHERE column_id = ? AND archived_at = ?`, message.id, now)
         .toArray()
-        .map((row) => ({ ...row, subtaskDone: row.subtaskDone === 1 }));
+        .map(withSubtaskDone);
 
       sql.exec("DELETE FROM columns WHERE id = ?", message.id);
       syncAutoRoles(sql);
@@ -616,7 +620,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       const archivedCards = sql
         .exec<ArchivedCardRow>(`${ARCHIVED_CARD_SELECT} WHERE id = ?`, message.id)
         .toArray()
-        .map((row) => ({ ...row, subtaskDone: row.subtaskDone === 1 }));
+        .map(withSubtaskDone);
       return { archivedCards, purgedCardIds: [] };
     }
     case "card.purge": {

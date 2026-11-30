@@ -124,9 +124,23 @@ export async function readPullRequest(
   repo: { id: number; fullName: string; installationId: number },
   number: number,
 ): Promise<{ pullRequest: DevelopmentPullRequest; baseRepositoryId: number } | null> {
+  const token = await repoReadToken(env, repo);
+  return token === null ? null : fetchPullRequest(env, repo, token, number);
+}
+
+/** A token that reads this one connected repo, or null when the instance has no App. */
+async function repoReadToken(env: Env, repo: { id: number; installationId: number }): Promise<string | null> {
   const app = await loadInstanceGitHubApp(env);
-  if (!app) return null;
-  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, repo.installationId, [repo.id]);
+  return app && createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, repo.installationId, [repo.id]);
+}
+
+/** The pull request read with a token already minted, so a refusal here is GitHub's answer about the pull request itself. */
+async function fetchPullRequest(
+  env: Env,
+  repo: { id: number; fullName: string },
+  token: string,
+  number: number,
+): Promise<{ pullRequest: DevelopmentPullRequest; baseRepositoryId: number }> {
   const [owner = "", name = ""] = repo.fullName.split("/");
   const parsed = PullRequestReadSchema.safeParse(await getPullRequestPayload(env.GITHUB_API_BASE, token, owner, name, number));
   if (!parsed.success || parsed.data.number !== number) throw new GitHubApiError(502, "malformed pull request response from GitHub");
@@ -137,16 +151,32 @@ export async function readPullRequest(
  * Pull requests an old per-board integration linked by hand (ADR 0041 section 6) are
  * read from GitHub and written back as ordinary links, once their repo is connected:
  * the write goes through the same path as a webhook, naming the card by its task number.
- * Best effort: one that cannot be read now is tried again on the next read.
+ * Best effort: one that cannot be read now is tried again on the next read. One GitHub
+ * says can never be adopted (no such pull request, 404 or 422, or one whose base is
+ * another repo) is dropped from the board, so opening the card stops asking GitHub.
  */
-async function adoptLegacyLinks(env: Env, boardId: string, legacy: Array<{ repositoryId: number; number: number; taskNumber: number }>): Promise<boolean> {
+async function adoptLegacyLinks(
+  env: Env,
+  boardId: string,
+  cardId: string,
+  legacy: Array<{ repositoryId: number; number: number; taskNumber: number }>,
+): Promise<boolean> {
+  const board = boardClient(env, boardId);
   const results = await Promise.all(
     legacy.map(async ({ repositoryId, number, taskNumber }) => {
       try {
         const repo = await findConnectedRepo(env, { id: repositoryId });
-        const read = repo && (await readPullRequest(env, repo, number));
-        if (!read || read.baseRepositoryId !== repo.id) return false;
-        return await boardClient(env, boardId).writePullRequest({ pullRequest: read.pullRequest, taskNumbers: [taskNumber] } satisfies PullRequestWrite);
+        const token = repo && (await repoReadToken(env, repo));
+        if (!repo || !token) return false;
+        const read = await fetchPullRequest(env, repo, token, number).catch((error: unknown) => {
+          if (error instanceof GitHubApiError && (error.status === 404 || error.status === 422)) return null;
+          throw error;
+        });
+        if (!read || read.baseRepositoryId !== repo.id) {
+          await board.dropLegacyPullRequest(cardId, { repositoryId, number });
+          return false;
+        }
+        return await board.writePullRequest({ pullRequest: read.pullRequest, taskNumbers: [taskNumber] } satisfies PullRequestWrite);
       } catch (error) {
         console.warn("[github-development] could not adopt an old pull request link:", error instanceof Error ? error.message : error);
         return false;
@@ -160,6 +190,6 @@ async function adoptLegacyLinks(env: Env, boardId: string, legacy: Array<{ repos
 export async function readCardDevelopment(env: Env, boardId: string, cardId: string): Promise<CardDevelopment | null> {
   const board = boardClient(env, boardId);
   let read = await board.cardDevelopment(cardId);
-  if (read && read.legacy.length > 0 && (await adoptLegacyLinks(env, boardId, read.legacy))) read = await board.cardDevelopment(cardId);
+  if (read && read.legacy.length > 0 && (await adoptLegacyLinks(env, boardId, cardId, read.legacy))) read = await board.cardDevelopment(cardId);
   return read && { pullRequests: read.pullRequests, branches: read.branches };
 }

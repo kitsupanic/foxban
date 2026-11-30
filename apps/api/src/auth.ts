@@ -212,6 +212,23 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_TTL_MS = 30 * DAY_MS;
 
 /**
+ * One of our cookies as this request names it, with the attributes that name needs. On https it is `__Host-<name>`, which a
+ * browser keeps only when this host set it Secure, with Path=/ and no Domain: a sibling subdomain can set a `Domain=<parent>`
+ * cookie, but never one of these, so it cannot fix a victim's session to its own account or plant a GitHub flow state.
+ * Plain http (local development and tests, where a Secure cookie would be dropped) keeps the bare name. Every set, read and
+ * delete of these cookies names them through this, so an https request never reads the bare name.
+ */
+export function hostCookie(c: Context, name: string) {
+  const secure = new URL(c.req.url).protocol === "https:";
+  return { name: secure ? `__Host-${name}` : name, attributes: { httpOnly: true, sameSite: "Lax", path: "/", secure } as const };
+}
+
+/** The request's session cookie value, if it carries one. */
+function readSessionCookie(c: Context): string | undefined {
+  return getCookie(c, hostCookie(c, SESSION_COOKIE).name);
+}
+
+/**
  * PBKDF2 over WebCrypto: the Workers runtime has no bcrypt/argon2, and pulling
  * a JS implementation in would be both slower and unaudited.
  */
@@ -553,14 +570,8 @@ export async function startSession(
   // Expired rows are already rejected on read; sweeping them here keeps the table from growing forever, and closes
   // the sockets they still hold. Each sign-in sweeps more rows than it adds. Lazy: only a sweep that ends a row touches the context.
   await sweepExpiredSessions(c.env, { waitUntil: (work) => c.executionCtx.waitUntil(work) }, now, SWEEP_BATCH.signIn);
-  setCookie(c, SESSION_COOKIE, id, {
-    httpOnly: true,
-    sameSite: "Lax",
-    path: "/",
-    // Local development is plain http, where a Secure cookie would be dropped.
-    secure: new URL(c.req.url).protocol === "https:",
-    maxAge: SESSION_TTL_MS / 1000,
-  });
+  const cookie = hostCookie(c, SESSION_COOKIE);
+  setCookie(c, cookie.name, id, { ...cookie.attributes, maxAge: SESSION_TTL_MS / 1000 });
   return true;
 }
 
@@ -595,18 +606,19 @@ export async function sweepExpiredSessions(env: Env, ctx: Pick<ExecutionContext,
 }
 
 export async function endSession(c: Context<AppEnv>): Promise<void> {
-  if (getCookie(c, SESSION_COOKIE)) {
+  if (readSessionCookie(c)) {
     const hash = await requestSessionHash(c);
     const ended = await c.env.DB.prepare("DELETE FROM sessions WHERE id = ? RETURNING user_id AS userId").bind(hash).first<{ userId: string }>();
     // The row is gone, so the session's open sockets must go too (ADR 0082).
     if (ended) revokeRealtimeSessions(c.env, c.executionCtx, ended.userId, { sessionHashes: [hash] });
   }
-  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+  const cookie = hostCookie(c, SESSION_COOKIE);
+  deleteCookie(c, cookie.name, cookie.attributes);
 }
 
 /** The SHA-256 of the request's session cookie: the `sessions.id` row key (ADR 0084), and how a socket names its session to a Durable Object without handing it the bearer secret (ADR 0082). */
 export function requestSessionHash(c: Context<AppEnv>): Promise<string> {
-  return sha256Hex(getCookie(c, SESSION_COOKIE) ?? "");
+  return sha256Hex(readSessionCookie(c) ?? "");
 }
 
 /** How long one board (or the presence object) may take to close the sockets a revocation names. */
@@ -767,7 +779,7 @@ export function recheckSessionAfterUpgrade(c: Context<AppEnv>, response: Respons
 
 /** Resolves the session cookie to a user, or answers 401. */
 export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
-  if (!getCookie(c, SESSION_COOKIE)) return c.json({ error: "unauthorized" } as const, 401);
+  if (!readSessionCookie(c)) return c.json({ error: "unauthorized" } as const, 401);
 
   const row = await c.env.DB.prepare(
     `SELECT ${SESSION_USER_COLS}

@@ -10,6 +10,7 @@ import {
   endSession,
   fetchGitHubUser,
   hashPassword,
+  hostCookie,
   isAdminEmail,
   NO_PASSWORD_HASH,
   rateLimitAuth,
@@ -105,31 +106,45 @@ export const passwordRequired = (error: string) => ({ error, code: "PASSWORD_REQ
 /** A password-less account sets its first password, or issues an agent credential, only after approving its own GitHub account on this session (ADR 0081); the web says so and offers the GitHub step again. */
 export const GITHUB_REAUTH_REQUIRED = { error: "confirm with GitHub first", code: "GITHUB_REAUTH_REQUIRED" } as const;
 
+/**
+ * Refuses a password-less account whose session holds no live GitHub confirmation (ADR 0081); an account with a password
+ * passes, it proves itself with that. The caller checks the confirmation again in the write that uses it, and spends it there.
+ */
+export async function refuseWithoutGitHubReauth(c: Context<AppEnv>, user: SessionUser, sessionHash: string) {
+  if (user.hasPassword || (await c.env.DB.prepare("SELECT 1 FROM sessions WHERE id = ? AND github_reauth_until > ?").bind(sessionHash, Date.now()).first())) {
+    return null;
+  }
+  return c.json(GITHUB_REAUTH_REQUIRED, 401);
+}
+
 /** A fresh instance with no `ADMIN_EMAILS` can never admit its first user; say so. */
 const ADMIN_NOT_CONFIGURED = { error: "no admin is configured", code: "ADMIN_NOT_CONFIGURED" } as const;
 
-/** A cookie that lives for the GitHub round trip. Lax, so it comes back on GitHub's redirect to the callback. */
-function githubFlowCookie(c: Context<AppEnv>) {
-  return { httpOnly: true, sameSite: "Lax", path: "/", secure: new URL(c.req.url).protocol === "https:", maxAge: GITHUB_FLOW_TTL_SECONDS } as const;
+/** Keeps `value` in a flow cookie for the GitHub round trip. Lax, so it comes back on GitHub's redirect to the callback. */
+function setFlowCookie(c: Context<AppEnv>, name: string, value: string) {
+  const cookie = hostCookie(c, name);
+  setCookie(c, cookie.name, value, { ...cookie.attributes, maxAge: GITHUB_FLOW_TTL_SECONDS });
 }
 
 /** Keeps `value` in a flow cookie for the round trip; with none, clears what an abandoned attempt left behind. */
 function carryInFlowCookie(c: Context<AppEnv>, name: string, value: string | undefined) {
-  if (value) setCookie(c, name, value, githubFlowCookie(c));
-  else if (getCookie(c, name)) deleteCookie(c, name, { path: "/" });
+  const cookie = hostCookie(c, name);
+  if (value) setFlowCookie(c, name, value);
+  else if (getCookie(c, cookie.name)) deleteCookie(c, cookie.name, cookie.attributes);
 }
 
 /** Reads a flow cookie and clears it, so it is good for one callback. */
 function takeFlowCookie(c: Context<AppEnv>, name: string): string | undefined {
-  const value = getCookie(c, name);
-  if (value !== undefined) deleteCookie(c, name, { path: "/" });
+  const cookie = hostCookie(c, name);
+  const value = getCookie(c, cookie.name);
+  if (value !== undefined) deleteCookie(c, cookie.name, cookie.attributes);
   return value;
 }
 
 /** Starts a GitHub round trip: a fresh `state` also kept in `stateCookie` (the pairing the callback checks), and the authorize URL that carries it. */
 function beginGitHubFlow(c: Context<AppEnv>, clientId: string, stateCookie: string, callbackPath: string) {
   const state = crypto.randomUUID();
-  setCookie(c, stateCookie, state, githubFlowCookie(c));
+  setFlowCookie(c, stateCookie, state);
   const url = new URL("/login/oauth/authorize", c.env.GITHUB_OAUTH_BASE);
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", `${appOrigin(c.env, c.req.url)}${callbackPath}`);
@@ -306,9 +321,8 @@ export const authRouter = new Hono<AppEnv>()
       // password is a new sign-in credential. It has to have approved its own GitHub account on this session
       // just now (ADR 0081, amending 0065); the callback leaves that proof, and the batch below spends it.
       // The compare-and-set against the marker lets only one first password win. Anything else must present the current one.
-      if (!user.hasPassword && !(await c.env.DB.prepare("SELECT 1 FROM sessions WHERE id = ? AND github_reauth_until > ?").bind(sessionHash, Date.now()).first())) {
-        return c.json(GITHUB_REAUTH_REQUIRED, 401);
-      }
+      const unconfirmed = await refuseWithoutGitHubReauth(c, user, sessionHash);
+      if (unconfirmed) return unconfirmed;
       const verifiedHash = user.hasPassword
         ? currentPassword === undefined ? null : await verifyUserPassword(c.env, user.id, currentPassword)
         : NO_PASSWORD_HASH;

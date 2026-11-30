@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import type { ClientMessage } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
 import {
+  cardFamily,
   checkFinish,
   checkSubtaskLink,
   checkSubtaskParent,
@@ -71,6 +72,55 @@ describe("subtask family", () => {
       (sql) => {
         expect(loadFamily(sql, "active").parentByChild.has("kid")).toBe(false);
         expect(loadFamily(sql, "retained").parentByChild.get("kid")).toBe("gone");
+      },
+    ));
+
+  it("reads one card's family exactly as the whole forest resolves it", () =>
+    onBoard(
+      {
+        cards: [
+          { id: "p", column: "todo", position: "a" },
+          { id: "k1", column: "todo", position: "c", type: "subtask" },
+          { id: "k2", column: "done", position: "b", type: "subtask" },
+          { id: "q", column: "todo", position: "d" },
+          { id: "both", column: "todo", position: "e", type: "subtask" },
+          { id: "cyc1", column: "todo", position: "f" },
+          { id: "cyc2", column: "todo", position: "g" },
+          { id: "tail", column: "todo", position: "h" },
+          { id: "g", column: "todo", position: "i" },
+          { id: "h", column: "todo", position: "j" },
+          { id: "i", column: "todo", position: "k" },
+          { id: "gone", column: "todo", position: "l", archived: true },
+          { id: "orphan", column: "todo", position: "m", type: "subtask" },
+          { id: "gonekid", column: "todo", position: "n", type: "subtask", archived: true },
+          { id: "self", column: "todo", position: "o" },
+        ],
+        links: [
+          ["p", "k1"], ["p", "k1"], ["p", "k2"], ["p", "gonekid"],
+          ["p", "both"], ["q", "both"],
+          ["cyc1", "cyc2"], ["cyc2", "cyc1"], ["cyc1", "tail"],
+          ["g", "h"], ["h", "i"],
+          ["gone", "orphan"],
+          ["self", "self"],
+        ],
+      },
+      (sql) => {
+        sql.exec("INSERT INTO card_relations(id, source_card_id, target_card_id, kind) VALUES ('rel-x', 'q', 'k1', 'relates')");
+        for (const scope of ["active", "retained"] as const) {
+          const forest = loadFamily(sql, scope);
+          for (const id of ["p", "k1", "k2", "q", "both", "cyc1", "cyc2", "tail", "g", "h", "i", "gone", "orphan", "gonekid", "self", "missing"]) {
+            expect({ id, scope, ...cardFamily(sql, id, scope) }).toEqual({
+              id, scope, parentId: forest.parentByChild.get(id), childIds: [...(forest.childrenByParent.get(id) ?? [])],
+            });
+          }
+        }
+        // Not vacuous: each rule shows up in the answers compared above.
+        expect(cardFamily(sql, "p", "active")).toEqual({ parentId: undefined, childIds: ["k2", "k1"] });
+        expect(cardFamily(sql, "p", "retained").childIds).toEqual(["k2", "k1", "gonekid"]);
+        expect(cardFamily(sql, "both", "active").parentId).toBeUndefined();
+        expect([cardFamily(sql, "cyc1", "active"), cardFamily(sql, "tail", "active").parentId]).toEqual([{ parentId: undefined, childIds: ["tail"] }, "cyc1"]);
+        expect([cardFamily(sql, "h", "active"), cardFamily(sql, "orphan", "retained").parentId]).toEqual([{ parentId: "g", childIds: ["i"] }, "gone"]);
+        expect(cardFamily(sql, "orphan", "active").parentId).toBeUndefined();
       },
     ));
 

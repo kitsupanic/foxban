@@ -41,6 +41,65 @@ export function loadFamily(sql: SqlStorage, scope: "active" | "retained"): Subta
   return buildSubtaskHierarchy(placements(sql, scope), relations(sql));
 }
 
+/**
+ * One card's place in the forest without loading it: the same answer
+ * `loadFamily(sql, scope)` gives for this card, read through the card's own
+ * subtask relations. A card's parent counts only when it is the one distinct
+ * in-scope parent, and an edge on a cycle counts for no one, so the walk goes
+ * up from this card only: the card is on a cycle when the walk comes back to
+ * it, and a child is when the walk passes through that child.
+ */
+export function cardFamily(
+  sql: SqlStorage,
+  cardId: string,
+  scope: "active" | "retained",
+): { parentId: string | undefined; childIds: string[] } {
+  const live = (alias: string) => (scope === "active" ? ` AND ${alias}.archived_at IS NULL` : "");
+  const parentOf = (childId: string): string | undefined => {
+    const parents = sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT r.source_card_id AS id FROM card_relations r
+           JOIN cards s ON s.id = r.source_card_id
+           JOIN cards t ON t.id = r.target_card_id
+          WHERE r.kind = 'subtask' AND r.target_card_id = ? AND r.source_card_id != r.target_card_id${live("s")}${live("t")}
+          LIMIT 2`,
+        childId,
+      )
+      .toArray();
+    return parents.length === 1 ? parents[0]!.id : undefined;
+  };
+  const above = new Set<string>([cardId]);
+  const parentId = parentOf(cardId);
+  let onCycle = false;
+  for (let node = parentId; node !== undefined; node = parentOf(node)) {
+    if (node === cardId) {
+      onCycle = true;
+      break;
+    }
+    if (above.has(node)) break;
+    above.add(node);
+  }
+  const childIds = sql
+    .exec<{ id: string }>(
+      `SELECT DISTINCT r.target_card_id AS id, t.position AS position FROM card_relations r
+         JOIN cards s ON s.id = r.source_card_id
+         JOIN cards t ON t.id = r.target_card_id
+        WHERE r.kind = 'subtask' AND r.source_card_id = ? AND r.target_card_id != ?${live("s")}${live("t")}
+          AND NOT EXISTS (
+            SELECT 1 FROM card_relations o JOIN cards os ON os.id = o.source_card_id
+             WHERE o.kind = 'subtask' AND o.target_card_id = r.target_card_id
+               AND o.source_card_id != ? AND o.source_card_id != o.target_card_id${live("os")})
+        ORDER BY t.position, t.id`,
+      cardId,
+      cardId,
+      cardId,
+    )
+    .toArray()
+    .map((row) => row.id)
+    .filter((id) => !above.has(id));
+  return { parentId: onCycle ? undefined : parentId, childIds };
+}
+
 /** The column holding a workflow role, or undefined while the board has none (fewer than two columns). */
 export function roleColumn(sql: SqlStorage, role: "starting" | "completed"): string | undefined {
   return sql.exec<{ id: string }>(`SELECT id FROM columns WHERE ${role} = 1 LIMIT 1`).toArray()[0]?.id;
@@ -75,7 +134,7 @@ export function checkFinish(sql: SqlStorage, message: Extract<ClientMessage, { t
  * leaves the link inactive.
  */
 export function completionFor(sql: SqlStorage, cardId: string, done: boolean): string {
-  if (!loadFamily(sql, "active").parentByChild.has(cardId)) {
+  if (cardFamily(sql, cardId, "active").parentId === undefined) {
     throw new MutationRefusal("subtask_unavailable", "Subtask is unavailable.");
   }
   const destination = roleColumn(sql, done ? "completed" : "starting");

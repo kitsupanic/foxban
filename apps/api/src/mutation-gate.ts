@@ -30,7 +30,7 @@ export type MutationContext = {
   isAdmin?: boolean;
 };
 
-export function isCardArchived(sql: SqlStorage, cardId: string): boolean {
+function isCardArchived(sql: SqlStorage, cardId: string): boolean {
   return sql
     .exec<{ id: string }>("SELECT id FROM cards WHERE id = ? AND archived_at IS NOT NULL", cardId)
     .toArray().length > 0;
@@ -283,6 +283,23 @@ function checkBoardRowBounds(sql: SqlStorage, message: ClientMessage): void {
   if (full) throw new MutationRefusal("forbidden", ROW_LIMIT_REFUSALS[full]);
 }
 
+/**
+ * The most comment rows one card may hold, a deleted root kept for its replies included. A card's comments load a
+ * page at a time, but an agent commenting on every run would otherwise grow one card without end.
+ */
+export const CARD_COMMENT_LIMIT = 1_000;
+
+function checkCardCommentBound(sql: SqlStorage, message: Extract<ClientMessage, { type: "comment.create" }>): void {
+  // A retry of a comment that landed adds nothing: `apply` answers it.
+  if (sql.exec("SELECT 1 FROM comments WHERE id = ?", message.id).toArray().length > 0) return;
+  const count = sql
+    .exec<{ count: number }>("SELECT COUNT(*) AS count FROM comments WHERE card_id = ?", message.cardId)
+    .toArray()[0]?.count ?? 0;
+  if (count >= CARD_COMMENT_LIMIT) {
+    throw new MutationRefusal("forbidden", "This task holds the most comments it can (1,000). Delete some first.");
+  }
+}
+
 /** Throws MutationRefusal when `message` must not reach `apply`. */
 export function checkMutation(sql: SqlStorage, message: ClientMessage, context: MutationContext, now = Date.now()): void {
   switch (message.type) {
@@ -321,6 +338,7 @@ export function checkMutation(sql: SqlStorage, message: ClientMessage, context: 
   refuseIfBlocked(sql, touchedCards(sql, message));
   checkBoardDescriptionBytes(sql, message);
   checkBoardRowBounds(sql, message);
+  if (message.type === "comment.create") checkCardCommentBound(sql, message);
   if (
     message.type === "attachment.delete" &&
     context.boardId === null &&

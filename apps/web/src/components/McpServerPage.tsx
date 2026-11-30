@@ -196,6 +196,7 @@ export function McpServerPage() {
           throw new Error(body?.error === "invalid credentials" ? "Current password is incorrect." : "Your session ended. Sign in again.");
         }
         if (response.status === 403) throw new Error("One or more selected boards are no longer available.");
+        if (response.status === 409) throw new Error("You have the most active tokens allowed (50). Revoke one, then try again.");
         if (response.status === 429) throw new Error("Too many attempts. Try again later.");
         throw new Error(`Could not generate token (${response.status}).`);
       }

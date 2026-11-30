@@ -6,6 +6,7 @@ import {
   appOrigin,
   createInviteToken,
   GITHUB_LOGIN_RE,
+  hostCookie,
   INVITE_TTL_MS,
   requireAdmin,
   requireAuth,
@@ -22,7 +23,7 @@ import {
   replaceInstanceGitHubAppSecrets,
 } from "./github-app";
 import { GitHubApiError, createGitHubAppJwt, getAppOwner } from "./github";
-import { listConnectedRepos, refreshConnectedRepos } from "./github-repos";
+import { enqueueBackfill, listConnectedRepos, refreshConnectedRepos } from "./github-repos";
 
 const GITHUB_APP_MANIFEST_STATE_COOKIE = "github_app_manifest_state";
 
@@ -105,7 +106,11 @@ export const adminRouter = new Hono<AppEnv>()
           return c.json({ error: "GitHub could not be asked to check the key; try again" }, 502);
         }
       }
-      return (await replaceInstanceGitHubAppSecrets(c.env, secrets)) ? c.json({ ok: true }) : c.json({ error: "no GitHub App" }, 404);
+      if (!(await replaceInstanceGitHubAppSecrets(c.env, secrets))) return c.json({ error: "no GitHub App" }, 404);
+      // Every delivery between the secret changing on GitHub and here failed its signature, and GitHub does not retry
+      // them: a backfill of every connected repo reads back what those deliveries carried.
+      if (secrets.webhookSecret !== undefined) await enqueueBackfill(c.env, (await listConnectedRepos(c.env)).map((repo) => repo.id));
+      return c.json({ ok: true });
     },
   )
   // The browser posts the manifest to GitHub from a form, so the Admin page gets the
@@ -121,13 +126,8 @@ export const adminRouter = new Hono<AppEnv>()
         return c.json({ error: "GitHub App setup needs GITHUB_APP_ENCRYPTION_KEY (base64 of 32 bytes: openssl rand -base64 32); redeploy with pnpm run deploy" }, 503);
       if (await getInstanceGitHubAppSummary(c.env)) return c.json({ error: "this instance already has a GitHub App" }, 409);
       const state = crypto.randomUUID();
-      setCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE, state, {
-        httpOnly: true,
-        sameSite: "Lax",
-        path: "/",
-        secure: new URL(c.req.url).protocol === "https:",
-        maxAge: 3600, // GitHub gives the whole manifest flow an hour
-      });
+      const cookie = hostCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE);
+      setCookie(c, cookie.name, state, { ...cookie.attributes, maxAge: 3600 }); // GitHub gives the whole manifest flow an hour
       const { organization } = c.req.valid("json");
       const target = new URL(
         organization ? `/organizations/${organization}/settings/apps/new` : "/settings/apps/new",
@@ -144,8 +144,9 @@ export const adminRouter = new Hono<AppEnv>()
     const fail = () => c.redirect(`${adminPage}?githubApp=error`);
     const state = c.req.query("state");
     const code = c.req.query("code");
-    const expected = getCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE);
-    deleteCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE, { path: "/" });
+    const cookie = hostCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE);
+    const expected = getCookie(c, cookie.name);
+    deleteCookie(c, cookie.name, cookie.attributes);
     if (!state || !code || !expected || state !== expected || !(await canCreateGitHubApp(c.env))) return fail();
     try {
       return (await createInstanceGitHubApp(c.env, code)) ? c.redirect(`${adminPage}?githubApp=created`) : fail();

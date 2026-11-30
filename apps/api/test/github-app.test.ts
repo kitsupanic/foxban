@@ -75,7 +75,7 @@ describe("starting the GitHub App creation", () => {
     const start = await response.json<ManifestStart>();
 
     expect(start.url.startsWith("https://github.example/settings/apps/new?state=")).toBe(true);
-    expect(response.headers.get("set-cookie")).toContain(`github_app_manifest_state=${stateOf(start)}`);
+    expect(response.headers.get("set-cookie")).toContain(`__Host-github_app_manifest_state=${stateOf(start)}`);
 
     expect(start.manifest).toMatchObject({
       url: APP_ORIGIN,
@@ -153,7 +153,7 @@ async function finishCreation(admin: string, code = "good-code", cookieState?: s
     "GET",
     `/auth/github-app/manifest/callback?code=${code}&state=${state}`,
     undefined,
-    `${admin}; github_app_manifest_state=${cookieState ?? state}`,
+    `${admin}; __Host-github_app_manifest_state=${cookieState ?? state}`,
   );
 }
 
@@ -212,6 +212,15 @@ describe("a creation that must not store anything", () => {
       const start = await (await request("POST", "/github-app/manifest", {}, admin)).json<ManifestStart>();
       const noCookie = await request("GET", `/auth/github-app/manifest/callback?code=good-code&state=${stateOf(start)}`, undefined, admin);
       expect(noCookie.headers.get("location")).toBe(failure);
+      // On https only the `__Host-` cookie counts: a bare-named one could come from a sibling subdomain.
+      const again = await (await request("POST", "/github-app/manifest", {}, admin)).json<ManifestStart>();
+      const bare = await request(
+        "GET",
+        `/auth/github-app/manifest/callback?code=good-code&state=${stateOf(again)}`,
+        undefined,
+        `${admin}; github_app_manifest_state=${stateOf(again)}`,
+      );
+      expect(bare.headers.get("location")).toBe(failure);
       expect(github.calls).toEqual([]);
     } finally {
       github.restore();
@@ -230,7 +239,7 @@ describe("a creation that must not store anything", () => {
         "GET",
         `/auth/github-app/manifest/callback?code=good-code&state=${state}`,
         undefined,
-        `${user}; github_app_manifest_state=${state}`,
+        `${user}; __Host-github_app_manifest_state=${state}`,
       );
       expect(response.status).toBe(403);
       expect(github.calls).toEqual([]);
@@ -269,7 +278,7 @@ describe("a creation that must not store anything", () => {
           "GET",
           `/auth/github-app/manifest/callback?code=${code}&state=${stateOf(start)}`,
           undefined,
-          `${admin}; github_app_manifest_state=${stateOf(start)}`,
+          `${admin}; __Host-github_app_manifest_state=${stateOf(start)}`,
         );
       expect((await finish(first, "good-code")).headers.get("location")).toBe(`${APP_ORIGIN}/account-github?githubApp=created`);
       expect((await finish(second, "other-code")).headers.get("location")).toBe(failure);

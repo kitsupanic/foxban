@@ -177,6 +177,20 @@ export function unlinkPullRequestFromCard(
   return { unlinked: removed };
 }
 
+/** An old association (ADR 0041) GitHub says can never be adopted: the pull request is gone, or not of that repo. */
+export const LegacyPullRequestDropSchema = z.strictObject({
+  repositoryId: z.number().int().positive(),
+  number: z.number().int().positive(),
+});
+
+/** Deletes the card's old association to this pull request, so no later read asks GitHub for it again. */
+export function dropLegacyAssociation(sql: SqlStorage, cardId: string, repositoryId: number, number: number): boolean {
+  return sql.exec(
+    "DELETE FROM card_github_pull_requests WHERE card_id = ? AND repository_id = ? AND pull_number = ?",
+    cardId, repositoryId, number,
+  ).rowsWritten > 0;
+}
+
 /**
  * Pull requests an old per-board integration linked to the card (ADR 0041 section 6)
  * that the card's development info does not hold yet, and that nobody has unlinked.

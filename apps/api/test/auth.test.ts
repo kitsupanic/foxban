@@ -34,7 +34,7 @@ function sessionCookie(response: Response): string {
 
 /** The `sessions.id` of a cookie: the row is keyed by the cookie value's SHA-256 (ADR 0084). */
 function sessionRowId(cookie: string): Promise<string> {
-  return sha256Hex(cookie.slice("session=".length));
+  return sha256Hex(cookie.slice("__Host-session=".length));
 }
 
 /**
@@ -157,7 +157,7 @@ describe("signup and login", () => {
     expect(await response.json()).toMatchObject({ email: "signup@foxban.test", name: "Signup" });
 
     const cookie = response.headers.get("set-cookie")!;
-    expect(cookie).toMatch(/^session=[0-9a-f]{64};/);
+    expect(cookie).toMatch(/^__Host-session=[0-9a-f]{64};/);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Lax");
     expect(cookie).toContain("Path=/");
@@ -263,6 +263,40 @@ describe("signup and login", () => {
     expect(await streamed.json()).toEqual({ error: "payload too large" });
   });
 
+  it("names the session cookie __Host- on https, with no Domain, and reads no bare-named one there", async () => {
+    const response = await post("/auth/signup", { email: "host-prefix@foxban.test", name: "Host", password: PASSWORD });
+    expect(response.status).toBe(200);
+    const header = response.headers.get("set-cookie")!;
+    expect(header).toMatch(/^__Host-session=[0-9a-f]{64};/);
+    expect(header).not.toMatch(/Domain=/i);
+    const value = sessionCookie(response).slice("__Host-session=".length);
+    expect((await get("/me", `__Host-session=${value}`)).status).toBe(200);
+    // A sibling subdomain can set a bare `session` cookie for the parent domain; on https it is never read.
+    expect((await get("/me", `session=${value}`)).status).toBe(401);
+    // A browser drops a `__Host-` Set-Cookie without Secure and Path=/, the clearing one included.
+    const logout = await post("/auth/logout", {}, `__Host-session=${value}`);
+    const cleared = logout.headers.getSetCookie().find((cookie) => cookie.startsWith("__Host-session=;"));
+    expect(cleared).toContain("Secure");
+    expect(cleared).toContain("Path=/");
+    expect((await get("/me", `__Host-session=${value}`)).status).toBe(401);
+  });
+
+  it("keeps the bare session cookie name, without Secure, on plain http (local development)", async () => {
+    const http = "http://foxban.test";
+    const response = await SELF.fetch(`${http}/auth/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "plain-http@foxban.test", name: "Plain", password: PASSWORD }),
+    });
+    expect(response.status).toBe(200);
+    const header = response.headers.get("set-cookie")!;
+    expect(header).toMatch(/^session=[0-9a-f]{64};/);
+    expect(header).not.toContain("Secure");
+    const cookie = header.split(";")[0]!;
+    expect((await SELF.fetch(`${http}/me`, { headers: { cookie } })).status).toBe(200);
+    expect((await SELF.fetch(`${http}/me`, { headers: { cookie: `__Host-${cookie}` } })).status).toBe(401);
+  });
+
   it("invalidates the session on logout", async () => {
     const cookie = await signup("logout@foxban.test");
     expect((await post("/auth/logout", {}, cookie)).status).toBe(200);
@@ -271,7 +305,7 @@ describe("signup and login", () => {
 
   it("stores the session's hash, not the cookie value (ADR 0084)", async () => {
     const cookie = await signup("hashed@foxban.test");
-    const raw = cookie.slice("session=".length);
+    const raw = cookie.slice("__Host-session=".length);
     expect(await env.DB.prepare("SELECT 1 FROM sessions WHERE id = ?").bind(raw).first()).toBeNull();
     expect(await env.DB.prepare("SELECT 1 FROM sessions WHERE id = ?").bind(await sha256Hex(raw)).first()).not.toBeNull();
   });
@@ -1112,7 +1146,7 @@ async function createGitHubApp(admin: string): Promise<void> {
   const start = await (await post("/github-app/manifest", {}, admin)).json<{ url: string }>();
   const state = new URL(start.url).searchParams.get("state")!;
   const done = await SELF.fetch(`${ORIGIN}/auth/github-app/manifest/callback?code=good-code&state=${state}`, {
-    headers: { cookie: `${admin}; github_app_manifest_state=${state}` },
+    headers: { cookie: `${admin}; __Host-github_app_manifest_state=${state}` },
     redirect: "manual",
   });
   expect(done.headers.get("location")).toContain("githubApp=created");
@@ -1131,7 +1165,7 @@ async function linkState(start: Response): Promise<string> {
 /** The callback GitHub sends the browser back to, carrying `state` in both the query and the cookie. */
 function githubLinkCallback(cookie: string, code: string, state: string): Promise<Response> {
   return SELF.fetch(`${ORIGIN}/auth/github/callback?code=${code}&state=${state}`, {
-    headers: { cookie: `${cookie}; github_oauth_state=${state}` },
+    headers: { cookie: `${cookie}; __Host-github_oauth_state=${state}` },
     redirect: "manual",
   });
 }
@@ -1209,8 +1243,8 @@ describe("profile", () => {
 
     // The state travels in an httpOnly cookie too: that pairing is the CSRF check.
     const setCookie = response.headers.get("set-cookie")!;
-    expect(setCookie.startsWith("github_oauth_state=")).toBe(true);
-    expect(setCookie.split(";")[0]!.slice("github_oauth_state=".length)).toBe(state);
+    expect(setCookie.startsWith("__Host-github_oauth_state=")).toBe(true);
+    expect(setCookie.split(";")[0]!.slice("__Host-github_oauth_state=".length)).toBe(state);
 
     // And the server keeps only its hash, with an expiry ten minutes out, against this session.
     const stored = (await storedLinkState(cookie))!;
@@ -1236,7 +1270,7 @@ describe("profile", () => {
     );
     expect(new URL((await start.json<{ url: string }>()).url).searchParams.get("redirect_uri")).toBe(`${ORIGIN}/auth/github/callback`);
 
-    const callback = await worker.fetch!(new Request(`${ORIGIN}/auth/github/callback?code=x&state=wrong`, { headers: { cookie: `${cookie}; github_oauth_state=right` } }), bare, createExecutionContext());
+    const callback = await worker.fetch!(new Request(`${ORIGIN}/auth/github/callback?code=x&state=wrong`, { headers: { cookie: `${cookie}; __Host-github_oauth_state=right` } }), bare, createExecutionContext());
     expect(callback.headers.get("location")).toBe(`${ORIGIN}/profile?github=error`);
 
     // The MCP host check compares against the request's own host, so it passes
@@ -1252,7 +1286,7 @@ describe("profile", () => {
 
     for (const query of ["?code=x&state=wrong", "?code=x"]) {
       const response = await SELF.fetch(`${ORIGIN}/auth/github/callback${query}`, {
-        headers: { cookie: `${cookie}; github_oauth_state=right` },
+        headers: { cookie: `${cookie}; __Host-github_oauth_state=right` },
         redirect: "manual",
       });
       expect(response.status).toBe(302);
@@ -1815,7 +1849,7 @@ const githubEmail = (email: string, flags: { primary?: boolean; verified?: boole
 
 /** The session cookie a response sets, or null: the callback also clears its state cookie, so it is not the first one. */
 function signedInCookie(response: Response): string | null {
-  const header = response.headers.getSetCookie().find((cookie) => cookie.startsWith("session=") && !cookie.startsWith("session=;"));
+  const header = response.headers.getSetCookie().find((cookie) => cookie.startsWith("__Host-session=") && !cookie.startsWith("__Host-session=;"));
   return header?.split(";")[0] ?? null;
 }
 
@@ -1851,11 +1885,11 @@ describe("log in with GitHub", () => {
     expect(location.searchParams.get("redirect_uri")).toBe("https://app.example/auth/github/login/callback");
     // The state travels in an httpOnly cookie of its own, so it cannot be mixed up with the Profile link's.
     const state = location.searchParams.get("state")!;
-    expect(start.headers.get("set-cookie")!.split(";")[0]).toBe(`github_login_state=${state}`);
+    expect(start.headers.get("set-cookie")!.split(";")[0]).toBe(`__Host-github_login_state=${state}`);
 
     github.tokenRequests.length = 0;
     const callback = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=${state}`, {
-      headers: { cookie: `github_login_state=${state}` },
+      headers: { cookie: `__Host-github_login_state=${state}` },
       redirect: "manual",
     });
     expect(callback.status).toBe(302);
@@ -1892,6 +1926,20 @@ describe("log in with GitHub", () => {
     expect(await (await get("/me", signedInCookie(owner)!)).json()).toMatchObject({ id: userId, githubLogin: "octocat-renamed" });
   });
 
+  it("ignores a bare-named state cookie on https, which a sibling subdomain could have planted", async () => {
+    await linkedUser("gh-sibling@foxban.test", "sibling", { id: 583231, login: "octocat" });
+    const start = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { redirect: "manual" });
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    github.tokenRequests.length = 0;
+    const callback = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=sibling&state=${state}`, {
+      headers: { cookie: `github_login_state=${state}` },
+      redirect: "manual",
+    });
+    expect(callback.headers.get("location")).toBe("https://app.example/login?github=error");
+    expect(signedInCookie(callback)).toBeNull();
+    expect(github.tokenRequests).toEqual([]);
+  });
+
   describe("a workspace invitation the login page holds", () => {
     const joinPage = "https://app.example/join-workspace/personal_5c1d-2e#invite=tok_en-9";
     const continuation = "personal_5c1d-2e.tok_en-9";
@@ -1902,14 +1950,14 @@ describe("log in with GitHub", () => {
 
       const start = await SELF.fetch(`${ORIGIN}/auth/github/login/start?workspaceInvite=${continuation}`, { redirect: "manual" });
       // An httpOnly cookie of its own, so the invitation is not readable by scripts or put in GitHub's URL.
-      expect(cookieOf(start, "github_login_workspace_invite")).toMatch(/^github_login_workspace_invite=personal_5c1d-2e\.tok_en-9;.*HttpOnly/i);
+      expect(cookieOf(start, "__Host-github_login_workspace_invite")).toMatch(/^__Host-github_login_workspace_invite=personal_5c1d-2e\.tok_en-9;.*HttpOnly/i);
       expect(new URL(start.headers.get("location")!).search).not.toContain("tok_en-9");
 
       const callback = await logInWithGitHub("octo", undefined, undefined, continuation);
       expect(callback.headers.get("location")).toBe(joinPage);
       expect(signedInCookie(callback)).not.toBeNull();
       // It is single use: the callback clears it.
-      expect(cookieOf(callback, "github_login_workspace_invite")).toMatch(/^github_login_workspace_invite=;/);
+      expect(cookieOf(callback, "__Host-github_login_workspace_invite")).toMatch(/^__Host-github_login_workspace_invite=;/);
       expect((await logInWithGitHub("octo")).headers.get("location")).toBe("https://app.example/");
     });
 
@@ -1929,7 +1977,7 @@ describe("log in with GitHub", () => {
       const start = await SELF.fetch(`${ORIGIN}/auth/github/login/start?workspaceInvite=${continuation}`, { redirect: "manual" });
       const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
       const cancelled = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?error=access_denied&state=${state}`, {
-        headers: { cookie: `github_login_state=${state}; github_login_workspace_invite=${continuation}` },
+        headers: { cookie: `__Host-github_login_state=${state}; __Host-github_login_workspace_invite=${continuation}` },
         redirect: "manual",
       });
       expect(cancelled.headers.get("location")).toBe(`https://app.example/login?github=cancelled#workspaceInvite=${continuation}`);
@@ -1946,12 +1994,12 @@ describe("log in with GitHub", () => {
       for (const value of forged) {
         // Refused at the start: nothing is stored.
         const refused = await SELF.fetch(`${ORIGIN}/auth/github/login/start?workspaceInvite=${encodeURIComponent(value)}`, { redirect: "manual" });
-        expect(cookieOf(refused, "github_login_workspace_invite")).toBeUndefined();
+        expect(cookieOf(refused, "__Host-github_login_workspace_invite")).toBeUndefined();
 
         // And a cookie forged without the start is refused at the callback.
         const state = new URL(refused.headers.get("location")!).searchParams.get("state")!;
         const callback = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=${state}`, {
-          headers: { cookie: `github_login_state=${state}; github_login_workspace_invite=${encodeURIComponent(value)}` },
+          headers: { cookie: `__Host-github_login_state=${state}; __Host-github_login_workspace_invite=${encodeURIComponent(value)}` },
           redirect: "manual",
         });
         expect(callback.headers.get("location")).toBe("https://app.example/");
@@ -1971,7 +2019,7 @@ describe("log in with GitHub", () => {
     const sessionsBefore = await sessionCount();
     const start = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { redirect: "manual" });
     const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
-    const callback = (query: string, cookie = `github_login_state=${state}`) =>
+    const callback = (query: string, cookie = `__Host-github_login_state=${state}`) =>
       SELF.fetch(`${ORIGIN}/auth/github/login/callback${query}`, { headers: { cookie }, redirect: "manual" });
     const outcomes: Array<[string, Response]> = [
       // GitHub sends this when the person presses Cancel on its approval page.
@@ -2044,7 +2092,7 @@ describe("log in with GitHub", () => {
     const sessions = async () => (await env.DB.prepare("SELECT count(*) AS n FROM sessions WHERE user_id = ?").bind(userId).first<{ n: number }>())!.n;
     // The callback's own call, reached directly: a race between its lookup and its insert cannot be staged over HTTP.
     const app = new Hono<AppEnv>().post("/start", async (c) => c.json(await startSession(c, userId, { githubUserId: Number(c.req.query("github")) })));
-    const start = (githubUserId: number) => app.request(`/start?github=${githubUserId}`, { method: "POST" }, env);
+    const start = (githubUserId: number) => app.request(`${ORIGIN}/start?github=${githubUserId}`, { method: "POST" }, env);
     const before = await sessions();
 
     const wrongAccount = await start(583298);
@@ -2283,9 +2331,9 @@ describe("sign up with GitHub", () => {
 
     // The invite travels in a cookie of its own; a start without one clears what an abandoned attempt left.
     const abandoned = await SELF.fetch(`${ORIGIN}/auth/github/login/start?invite=${unused}`, { redirect: "manual" });
-    expect(abandoned.headers.getSetCookie().some((cookie) => cookie.startsWith(`github_login_invite=${unused};`))).toBe(true);
-    const restarted = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { headers: { cookie: `github_login_invite=${unused}` }, redirect: "manual" });
-    expect(restarted.headers.getSetCookie().some((cookie) => cookie.startsWith("github_login_invite=;"))).toBe(true);
+    expect(abandoned.headers.getSetCookie().some((cookie) => cookie.startsWith(`__Host-github_login_invite=${unused};`))).toBe(true);
+    const restarted = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { headers: { cookie: `__Host-github_login_invite=${unused}` }, redirect: "manual" });
+    expect(restarted.headers.getSetCookie().some((cookie) => cookie.startsWith("__Host-github_login_invite=;"))).toBe(true);
   });
 });
 
@@ -2471,7 +2519,7 @@ describe("GitHub-only accounts", () => {
     const state = await linkState(start);
 
     const callback = await SELF.fetch(`${ORIGIN}/auth/github/callback?error=access_denied&state=${state}`, {
-      headers: { cookie: `${solo.cookie}; github_oauth_state=${state}` },
+      headers: { cookie: `${solo.cookie}; __Host-github_oauth_state=${state}` },
       redirect: "manual",
     });
     expect(callback.headers.get("location")).toBe("https://app.example/profile?github=reauth-error");
@@ -2588,7 +2636,7 @@ describe("GitHub-only accounts", () => {
     // A state cookie that does not match is still this session's MCP flow: back to that page, not Profile.
     const mismatched = await linkState(await post("/auth/github/reauth?returnTo=mcp-server", {}, solo.cookie));
     const callback = await SELF.fetch(`${ORIGIN}/auth/github/callback?code=solo&state=${mismatched}`, {
-      headers: { cookie: `${solo.cookie}; github_oauth_state=other-state` },
+      headers: { cookie: `${solo.cookie}; __Host-github_oauth_state=other-state` },
       redirect: "manual",
     });
     expect(callback.headers.get("location")).toBe("https://app.example/mcp-server?github=reauth-error");
@@ -2684,7 +2732,7 @@ describe("linking GitHub proves the account first (ADR 0081)", () => {
 
     // A state that is right but whose cookie is not (the double-submit pairing) fails too, and spends the stored one.
     const wrongCookie = await SELF.fetch(`${ORIGIN}/auth/github/callback?code=attacker&state=${state}`, {
-      headers: { cookie: `${owner}; github_oauth_state=other` },
+      headers: { cookie: `${owner}; __Host-github_oauth_state=other` },
       redirect: "manual",
     });
     expect(wrongCookie.headers.get("location")).toBe("https://app.example/profile?github=error");
@@ -3439,7 +3487,7 @@ describe("user avatar endpoints and lifecycle", () => {
     expect(serveRes.status).toBe(200);
     expect(serveRes.headers.get("content-type")).toBe("image/png");
     expect(serveRes.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(serveRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(serveRes.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
     const servedBytes = new Uint8Array(await serveRes.arrayBuffer());
     expect(servedBytes).toEqual(PNG_1X1);
 

@@ -241,6 +241,8 @@ describe("board refusals reach the browser", () => {
     const page = await get(`/boards/${boardId}/cards/card/comments?before=1700000000000:x`, cookie);
     expect(page.status).toBe(200);
     expect(await page.json()).toEqual({ comments: [], nextBefore: null });
+    // An id may hold a newline; the cursor must still pass (ADR 0098).
+    expect((await get(`/boards/${boardId}/cards/card/comments?before=1700000000000:a%0Ab`, cookie)).status).toBe(200);
   });
 });
 

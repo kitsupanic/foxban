@@ -365,6 +365,41 @@ describe("presence live protocol and multi-tab lifecycle", () => {
     for (const client of [...clients, ownerClient]) client.close();
   });
 
+  it("resyncs who sees whom when an access change is announced, without a reconnect", async () => {
+    const { join, board, joinWorkspace, snapshotIds } = await scene();
+    const carol = await join("carol-resync@user.test");
+    const dave = await join("dave-resync@user.test");
+    await board(carol);
+    const invalidate = (userIds: string[]) =>
+      env.PRESENCE_DO.get(env.PRESENCE_DO.idFromName("global")).fetch("https://presence.internal/internal/workspaces/invalidate", {
+        method: "POST",
+        body: JSON.stringify({ targets: userIds.map((userId) => ({ userId, workspaceIds: [], boardIds: ["b"] })) }),
+      });
+
+    const carolClient = await connectPresenceWs(carol.cookie);
+    expect(await snapshotIds(carolClient)).toEqual([carol.id]);
+    const daveClient = await connectPresenceWs(dave.cookie);
+    expect(await snapshotIds(daveClient)).toEqual([dave.id]);
+
+    // Dave joins: both sides get the hint, then a snapshot that now holds the other one, online.
+    await joinWorkspace(carol, dave.id);
+    expect((await invalidate([carol.id, dave.id])).status).toBe(200);
+    for (const [client, other] of [[carolClient, dave.id], [daveClient, carol.id]] as const) {
+      await client.nextMatching((m) => m.type === "workspace.invalidated");
+      const frame = (await client.nextMatching((m) => m.type === "presence.snapshot")).message;
+      if (frame.type !== "presence.snapshot") throw new Error("expected a snapshot");
+      expect(frame.members.find((m) => m.userId === other)).toMatchObject({ online: true });
+    }
+
+    // Dave leaves: Carol's next snapshot drops him, which replaces her map on the client.
+    await env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?").bind(await firstWorkspaceId(carol.cookie), dave.id).run();
+    expect((await invalidate([carol.id])).status).toBe(200);
+    const after = (await carolClient.nextMatching((m) => m.type === "presence.snapshot")).message;
+    expect(after.type === "presence.snapshot" && after.members.map((m) => m.userId)).toEqual([carol.id]);
+    carolClient.close();
+    daveClient.close();
+  });
+
   it("two tabs for one user maintain online after one closes; final close broadcasts offline with persisted timestamp", async () => {
     const multiCookie = await signup("multi-tab@foxban.test", "Multi Tab User");
     const multiUserId = (await (await get("/me", multiCookie)).json<{ id: string }>()).id;

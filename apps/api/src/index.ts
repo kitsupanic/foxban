@@ -76,7 +76,7 @@ import {
 } from "./github";
 import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
-import { agentCredentialsRouter, readBoundedBody } from "./agent-credentials";
+import { agentCredentialsRouter, pruneAgentCredentials, readBoundedBody } from "./agent-credentials";
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict } from "./access-changes";
 import { workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
@@ -763,7 +763,8 @@ const app = new Hono<AppEnv>()
     const headers = new Headers();
     headers.set("Content-Type", contentType);
     headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    // A session reads it, so a shared cache must not keep a copy; the browser may, and the version in the URL changes with the image.
+    headers.set("Cache-Control", "private, max-age=31536000, immutable");
     if (object.httpEtag) {
       headers.set("ETag", object.httpEtag);
     }
@@ -1313,7 +1314,7 @@ const app = new Hono<AppEnv>()
     requireAuth,
     requireMember,
     // `<createdAt>:<id>` (ADR 0096): an older bare-id cursor is a 400, not a 500 from the board. 15 digits stay a safe integer, which the board requires.
-    zValidator("query", z.object({ before: z.string().max(128).regex(/^\d{1,15}:.+$/).optional() })),
+    zValidator("query", z.object({ before: z.string().max(128).regex(/^\d{1,15}:.+$/s).optional() })),
     async (c) =>
       c.json(await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )
@@ -1457,6 +1458,7 @@ const worker: ExportedHandler<Env> = {
       ctx.waitUntil(recoverAccessChanges(env));
       // Sign-ins sweep too, but a quiet instance must still close expired sessions' sockets.
       ctx.waitUntil(sweepExpiredSessions(env, ctx));
+      ctx.waitUntil(pruneAgentCredentials(env));
     } else if (controller.cron === "*/2 * * * *") {
       ctx.waitUntil(drainBackfill(env));
     } else if (controller.cron === "17 3 * * *") {

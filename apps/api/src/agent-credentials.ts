@@ -21,12 +21,19 @@ import {
   type SessionUser,
   type SessionUserRow,
 } from "./auth";
-import { GITHUB_REAUTH_REQUIRED } from "./auth-routes";
+import { refuseWithoutGitHubReauth } from "./auth-routes";
 import { AgentScopeSchema, decodeCursor, encodeCursor, type AgentScope } from "./mcp-contract";
 
 const TOKEN_PREFIX = "foxban_mcp_";
 const TOKEN_RE = /^foxban_mcp_[A-Za-z0-9_-]{43}$/;
 const BODY_LIMIT = 16_384;
+/** The most live (not revoked, not expired) credentials one user holds at once; past it, issuing one is refused until one is revoked. */
+export const LIVE_CREDENTIAL_CAP = 50;
+const CREDENTIAL_LIMIT = { error: `at most ${LIVE_CREDENTIAL_CAP} agent credentials can be live at once; revoke one first`, code: "AGENT_CREDENTIAL_LIMIT" } as const;
+/** A revoked or expired credential stays listed (and refused) this long before the cron deletes it. */
+const ENDED_CREDENTIAL_RETENTION_MS = 30 * DAY_MS;
+/** The most ended credentials one cron pass deletes; a backlog drains over passes. */
+const CREDENTIAL_PRUNE_BATCH = 500;
 
 const IssueCredentialSchema = z.strictObject({
   name: z.string().trim().min(1).max(80),
@@ -180,9 +187,8 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
       const refused = await refuseWithoutCurrentPassword(c, user, input.currentPassword);
       if (refused) return refused;
       const sessionHash = await requestSessionHash(c);
-      if (!user.hasPassword && !(await c.env.DB.prepare("SELECT 1 FROM sessions WHERE id = ? AND github_reauth_until > ?").bind(sessionHash, Date.now()).first())) {
-        return c.json(GITHUB_REAUTH_REQUIRED, 401);
-      }
+      const unconfirmed = await refuseWithoutGitHubReauth(c, user, sessionHash);
+      if (unconfirmed) return unconfirmed;
       // The ids are distinct (schema), so one row per id means every board opens.
       if ((await listAuthorizedBoards(c.env, { user, boardIds: input.boardIds })).length !== input.boardIds.length) {
         return c.json({ error: "forbidden" } as const, 403);
@@ -197,19 +203,31 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
       // Only while this session still exists: a password change or GitHub disconnect that deleted it since requireAuth
       // revoked the user's credentials in its own batch, and one written after that must not outlive it. A password-less
       // account's GitHub confirmation is checked again here and spent with the insert: it is good for one credential.
+      // The live cap is counted in the same statement, so concurrent issues cannot pass it together.
       const insert = c.env.DB.prepare(
         `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND (? = 1 OR github_reauth_until > ?))`,
+          WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND (? = 1 OR github_reauth_until > ?))
+            AND (SELECT COUNT(*) FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?`,
       ).bind(
         credential.id, user.id, credential.name, await sha256Hex(token),
         JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
         sessionHash, user.id, user.hasPassword ? 1 : 0, now,
+        user.id, now, LIVE_CREDENTIAL_CAP,
       );
       const [inserted] = await c.env.DB.batch(
-        user.hasPassword ? [insert] : [insert, c.env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ?").bind(sessionHash)],
+        user.hasPassword
+          ? [insert]
+          // Spent only by the credential it bought: one the cap refused leaves the confirmation for the next try.
+          : [insert, c.env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ? AND EXISTS (SELECT 1 FROM agent_credentials WHERE id = ?)").bind(sessionHash, credential.id)],
       );
-      if (inserted?.meta.changes !== 1) return c.json({ error: "unauthorized" } as const, 401);
+      if (inserted?.meta.changes !== 1) {
+        const live = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?")
+          .bind(user.id, now)
+          .first<{ n: number }>();
+        if ((live?.n ?? 0) >= LIVE_CREDENTIAL_CAP) return c.json(CREDENTIAL_LIMIT, 409);
+        return c.json({ error: "unauthorized" } as const, 401);
+      }
       return c.json({ credential, token }, 201);
     },
   )
@@ -259,6 +277,20 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
     ).bind(Date.now(), c.req.param("credentialId"), c.get("user").id).run();
     return c.body(null, 204);
   });
+
+/**
+ * Deletes credentials revoked or expired more than the retention window ago, `CREDENTIAL_PRUNE_BATCH` per pass. MCP
+ * refuses an unknown token as it refuses an ended one, so a deleted row changes nothing for a caller still holding it.
+ */
+export async function pruneAgentCredentials(env: Env, now = Date.now()): Promise<void> {
+  const cutoff = now - ENDED_CREDENTIAL_RETENTION_MS;
+  await env.DB.prepare(
+    `DELETE FROM agent_credentials WHERE rowid IN
+       (SELECT rowid FROM agent_credentials WHERE revoked_at < ? OR expires_at < ? LIMIT ${CREDENTIAL_PRUNE_BATCH})`,
+  )
+    .bind(cutoff, cutoff)
+    .run();
+}
 
 export async function listAuthorizedBoards(env: Env, principal: Pick<AgentPrincipal, "user" | "boardIds">): Promise<RawBoardRecord[]> {
   if (principal.boardIds.length === 0) return [];
