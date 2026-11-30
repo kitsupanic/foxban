@@ -7,6 +7,7 @@ import { generateNKeysBetween } from "fractional-indexing";
 import {
   REBALANCE_MAX_POSITIONS,
   removeAttachmentReferences,
+  stripControlCharacters,
   type Activity,
   type ArchivedCard,
   type Card,
@@ -900,7 +901,8 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
         if (!item || item.cardId !== message.parentCardId) {
           throw new Error("Checklist item is unavailable.");
         }
-        if (item.text !== message.title) {
+        // The client strips control characters from what it sends, so a legacy item holding one still converts.
+        if (stripControlCharacters(item.text) !== message.title) {
           throw new Error("Checklist item changed. Try converting it again.");
         }
         subtaskDone = item.done === 1;

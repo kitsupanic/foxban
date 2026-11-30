@@ -327,6 +327,37 @@ describe("installing the App", () => {
     expect(await connectedRepos(admin)).toEqual([`${OWNER}/web`]);
   });
 
+  // A stale "removed" (web was reselected since) whose re-read cannot read GitHub would leave web disconnected for good:
+  // the delivery fails and nothing is dropped, so the Admin page's re-read still sees both.
+  it("on a 'removed' naming several repos, fails without dropping any when the re-read cannot read GitHub", async () => {
+    const admin = await adminSession();
+    const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
+    await deliver("installation", { action: "created", installation: installation(7), repositories: repos });
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 102, full_name: `${OWNER}/web` }] }];
+    honorTokenScopes();
+    github.listingDown = true;
+
+    const late = await deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: repos });
+    expect(late.status).toBe(502);
+    expect(await connectedRepos(admin, { listingDown: true })).toEqual([`${OWNER}/api`, `${OWNER}/web`]);
+  });
+
+  // A re-read past the page cap drops nothing (ADR 0088), so on a big installation the removal would never land:
+  // it is applied as delivered instead.
+  it("on a 'removed' naming several repos, disconnects them as delivered when the re-read ran past the page cap", async () => {
+    const admin = await adminSession();
+    const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [...repos, repo(103, `${OWNER}/keep`)] });
+    // api and web are gone; 100 installations per page for 10 pages hits the cap with a full last page.
+    const strangers = Array.from({ length: 999 }, (_, i) => ({ id: 1000 + i, account: `Stranger${i}`, repos: [] }));
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 103, full_name: `${OWNER}/keep` }] }, ...strangers];
+    honorTokenScopes();
+
+    const late = await deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: repos });
+    expect(late.status).toBe(200);
+    expect(await connectedRepos(admin, { listingDown: true })).toEqual([`${OWNER}/keep`]);
+  });
+
   // GitHub does not redeliver a failed delivery, so a removal it cannot check is applied rather than lost.
   it("applies a 'removed' as delivered when GitHub cannot answer the reachability check", async () => {
     const admin = await adminSession();

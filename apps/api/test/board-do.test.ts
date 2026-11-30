@@ -1111,7 +1111,8 @@ describe("BoardDO", () => {
     a.send({ type: "card.update", mutationId: "db3", id: "k", description: "abcd" });
     await awaitBroadcast(a, "db3");
 
-    // Filler cards holding the whole bound between them leave the board 4 bytes over it (a SQLite value tops out at 2 MB).
+    // Filler cards holding the whole bound between them, each counted with its two JSON quotes, leave the board 22 bytes
+    // over it with the card's own description (a SQLite value tops out at 2 MB).
     await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
       const now = Date.now();
       const fillerBytes = 1024 * 1024;
@@ -1150,7 +1151,7 @@ describe("BoardDO", () => {
     a.send({ type: "card.delete", mutationId: "rb4", id: "k" });
     await awaitBroadcast(a, "rb4");
 
-    // Filler cards hold the whole bound between them, so the archived card's 4 bytes would take the board past it.
+    // Filler cards hold the whole bound between them (and their JSON quotes), so the archived card's description would take the board past it.
     await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
       const now = Date.now();
       const fillerBytes = 1024 * 1024;
@@ -1182,7 +1183,7 @@ describe("BoardDO", () => {
     b.send({ type: "column.create", mutationId: "bound-column", id: "col-1", title: "Todo", position: "a0" });
     await awaitBroadcast(b, "bound-column");
     const destinationStub = env.BOARD_DO.get(env.BOARD_DO.idFromName(destination));
-    // Filler cards hold the whole bound between them, so the moved card's 4 bytes would take the destination past it.
+    // Filler cards hold the whole bound between them (and their JSON quotes), so the moved card's description would take the destination past it.
     await runInDurableObject(destinationStub, (_instance, state) => {
       const now = Date.now();
       const fillerBytes = 1024 * 1024;

@@ -25,6 +25,7 @@ import {
 } from "./access-attempt";
 import type { BoardState } from "./apply-mutation";
 import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } from "./reconciliation";
+import { withoutControlText } from "./outgoing-text";
 
 /** An optimistic mutation is rolled back if neither its echo nor an error arrives in time. */
 const PENDING_TIMEOUT_MS = 5_000;
@@ -175,13 +176,15 @@ export function useBoardSocket(
         const generation = () => commentReadGeneration(commentReadsRef.current, cardId);
         for (let attempt = 0; attempt < 3; attempt++) {
           const before = generation();
+          const loadedTo = commentCursorsRef.current.get(cardId);
           // Down to where the thread was loaded, so every comment shown (and any write to it) is reread.
           const { comments, cursor } = await readCommentPages(
             (page) => fetchCommentPage(cardId, page, signal),
-            commentCursorsRef.current.get(cardId),
+            loadedTo,
           );
-          // A frame or snapshot that landed mid-read may or may not be in it: read again.
-          if (generation() !== before) continue;
+          // A frame or snapshot that landed mid-read may or may not be in it, and an older page loaded
+          // mid-read would be dropped by installing this one: read again.
+          if (generation() !== before || commentCursorsRef.current.get(cardId) !== loadedTo) continue;
           const cacheState = reconcilerRef.current.installCardComments(cardId, comments);
           if (!cacheState) throw new Error("The board is not loaded yet.");
           commentCursorsRef.current.set(cardId, cursor);
@@ -604,7 +607,8 @@ export function useBoardSocket(
   }, [attemptEpoch, boardId, queryClient, rollback, retry, cardCommentsQuery, notifyMutation]);
 
   const sendMutation = useCallback<SendMutation>(
-    (msg) => {
+    (sent) => {
+      const msg = withoutControlText(sent);
       const ws = socketRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         // Disconnected mutations fail fast; nothing is queued.

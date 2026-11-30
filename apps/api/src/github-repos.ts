@@ -90,10 +90,11 @@ const enqueueStatement = (env: Env, repoIds: number[]) =>
  * Only the App owner's active installations count; the others are returned as `ignoredAccounts`
  * so the Admin page can say why their repos are missing.
  * Returns null (changing nothing) when GitHub cannot be asked, so a caller shows the last known list.
- * A list GitHub paged past our cap is partial: what it shows is still connected, but nothing is dropped (ADR 0088).
+ * A list GitHub paged past our cap is partial: what it shows is still connected, but nothing is dropped (ADR 0088),
+ * and `complete` is false so a caller relying on the drop knows it did not happen.
  * Only rows connected before the re-read started are dropped, so a repo a webhook adds meanwhile survives.
  */
-export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; ownerIsOrganization: boolean; ignoredAccounts: string[] } | null> {
+export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; ownerIsOrganization: boolean; ignoredAccounts: string[]; complete: boolean } | null> {
   // connectRepos stamps every write, so a row stamped at or after this was written during the re-read.
   const startedAt = Date.now();
   try {
@@ -128,7 +129,7 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
         env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id NOT IN (SELECT repo_id FROM github_repos)"),
       ]);
     }
-    return { owner, ownerIsOrganization: appOwner.isOrganization, ignoredAccounts };
+    return { owner, ownerIsOrganization: appOwner.isOrganization, ignoredAccounts, complete: !truncated };
   } catch (error) {
     console.warn("[github-repos] re-read failed:", error instanceof Error ? error.message : error);
     return null;

@@ -1150,8 +1150,14 @@ const app = new Hono<AppEnv>()
     if (resolvedKey === "deleted") return c.json({ error: "not found" } as const, 404);
     // No row: the pre-lookup key an older upload still lives under.
     const targetKey = resolvedKey ?? attachmentObjectKey(boardId, key);
-    // The request's `If-None-Match` is R2's precondition: a match returns the object without its body, answered 304.
-    const object = await c.env.ATTACHMENTS.get(targetKey, { onlyIf: c.req.raw.headers });
+    // Only the request's `If-None-Match` is R2's precondition: a match returns the object without its body,
+    // answered 304. Any other conditional header is dropped, since a failed If-Match would also come back
+    // body-less and be answered as a false 304.
+    const ifNoneMatch = c.req.header("If-None-Match");
+    const object = await c.env.ATTACHMENTS.get(
+      targetKey,
+      ifNoneMatch ? { onlyIf: new Headers({ "If-None-Match": ifNoneMatch }) } : undefined,
+    );
     if (object === null) return c.json({ error: "not found" } as const, 404);
     const headers = new Headers();
     object.writeHttpMetadata(headers);

@@ -6,7 +6,6 @@ import {
   Identifier,
   REALTIME_PROTOCOL_VERSION,
   buildSubtaskHierarchy,
-  descriptionByteLength,
   type Activity,
   type ArchivedCard,
   type Attachment,
@@ -67,6 +66,7 @@ import {
   MutationRefusal,
   checkCardWritable,
   checkMutation,
+  descriptionWireBytes,
   exceedsBoardDescriptionBound,
   exceedsBoardRowBound,
   isCardLocked,
@@ -2082,7 +2082,7 @@ export class BoardDO extends DurableObject<Env> {
           throw new ImportConflictError(400, "destination column not found");
         }
         // Not terminal: the saga fences this operation and releases the source, so the card stays where it was.
-        if (exceedsBoardDescriptionBound(sql, descriptionByteLength(bundle.card.description))) {
+        if (exceedsBoardDescriptionBound(sql, descriptionWireBytes(bundle.card.description))) {
           throw new ImportConflictError(409, "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.");
         }
         // The row bounds the gate holds creates to (`BOARD_ROW_LIMITS`), for everything the card brings; same answer as above.

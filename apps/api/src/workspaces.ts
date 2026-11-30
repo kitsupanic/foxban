@@ -14,6 +14,8 @@ const RemoveSchema = z.strictObject({ operationId: OperationIdSchema });
 const InviteCreateSchema = z.strictObject({ role: z.enum(["member","admin"]).default("member") });
 const InviteTokenSchema = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), operationId: OperationIdSchema.optional() });
 const INVITE_UNAVAILABLE = { code:"workspace_invite_unavailable", error:"This workspace invitation is unavailable." } as const;
+/** An admin invite accepted by a plain member: accepting it cannot promote them. */
+const NOT_PROMOTED = { error:"You are already a member of this workspace. Ask an admin to make you an admin." } as const;
 // A workspace invite link, unlike a signup invite (`INVITE_TTL_MS`), stops working a week after it was made.
 const WORKSPACE_INVITE_TTL_MS = 7 * DAY_MS;
 // A membership that is already there changes nothing, so it runs no access change: that would close every socket of every board for a no-op.
@@ -285,12 +287,12 @@ export const workspacesRouter = new Hono<AppEnv>()
      // the invite may already be consumed by that very attempt.
      const resumed=await resolveAccessChangeAttempt(c.env,actor,parsed.data.operationId,"workspace-invite-accept",{workspaceId:id,inviteHash:hash});
      // A replay answers what the first attempt answered.
-     const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json(INVITE_UNAVAILABLE,400);
+     const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):reason===ACCESS_CHANGE_ABORT.memberNotPromoted?c.json(NOT_PROMOTED,409):c.json(INVITE_UNAVAILABLE,400);
      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed);}
      const invite=await c.env.DB.prepare(`SELECT wi.id,wi.workspace_id AS workspaceId,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt,wi.revoked_at AS revokedAt FROM workspace_invites wi WHERE wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`).bind(id,hash,Date.now()).first<InviteRecord>();if(!invite)return c.json(INVITE_UNAVAILABLE,400);
      if(await isSettledMember(c.env,id,actor.id)){
        // An admin invite promised the admin role: a plain member cannot take it by accepting.
-       if(invite.role==="admin"&&!await isSettledMember(c.env,id,actor.id,"admin"))return c.json({error:"You are already a member of this workspace. Ask an admin to make you an admin."} as const,409);
+       if(invite.role==="admin"&&!await isSettledMember(c.env,id,actor.id,"admin"))return c.json(NOT_PROMOTED,409);
        return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id}));
      }
      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
