@@ -213,26 +213,31 @@ export function boardClient(env: Env, boardId: string) {
       };
     },
 
-    /** The R2 key of an attachment the board knows (or has staged), or null when it has no such row. Throws when the board cannot answer. */
-    async attachmentKey(attachmentId: string): Promise<string | null> {
+    /**
+     * The R2 key of an attachment the board knows (or has staged), `"deleted"` when it was deleted and its object
+     * awaits the collector, or null when it has no such row. Throws when the board cannot answer.
+     */
+    async attachmentKey(attachmentId: string): Promise<string | "deleted" | null> {
       const response = await call("attachmentKey", { params: { attachmentId } });
       if (response.status === 404) return null;
+      if (response.status === 410) return "deleted";
       if (!response.ok) throw new Error(`board ${boardId} could not read an attachment key: ${response.status}`);
       const data = (await response.json()) as { objectKey?: string };
       return data.objectKey || null;
     },
 
     /** Leases the object key an upload is about to write, as `userId`; the board's answer (2xx when it admitted it, 503 while its access is changing). */
-    stageAttachment: (userId: string, attachment: { id: string }) => reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
+    stageAttachment: (userId: string, attachment: { id: string; contentType: string; size: number }) => reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
 
     /** Queues the objects R2 holds for this board that its rows no longer own; true when the board accepted them. */
     async reconcileAttachments(objects: Array<{ key: string; attachmentId: string }>): Promise<boolean> {
       return (await call("attachmentsReconcile", { body: { objects } })).ok;
     },
 
-    /** The columns a card could be transferred into. Throws when the board refuses. */
-    async transferOptions(): Promise<Array<Pick<Column, "id" | "title" | "position">>> {
+    /** The columns a card could be transferred into, or null when the board was deleted. Throws when it otherwise refuses. */
+    async transferOptions(): Promise<Array<Pick<Column, "id" | "title" | "position">> | null> {
       const response = await call("transferOptions");
+      if (response.status === 410) return null;
       if (!response.ok) throw new Error(`Failed to fetch options for board ${boardId}`);
       return ((await response.json()) as { columns: Array<Pick<Column, "id" | "title" | "position">> }).columns;
     },
@@ -266,5 +271,3 @@ export function boardClient(env: Env, boardId: string) {
     },
   };
 }
-
-export type BoardClient = ReturnType<typeof boardClient>;

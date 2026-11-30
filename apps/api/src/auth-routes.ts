@@ -68,6 +68,13 @@ const GITHUB_FLOW_TTL_SECONDS = 600;
 const GITHUB_REAUTH_TTL_MS = 600_000;
 /** Absent only for an account with no password (ADR 0065); the route decides which accounts may omit it (ADR 0081). */
 const GitHubLinkSchema = z.object({ currentPassword: PasswordSchema.min(1).optional() });
+/**
+ * Which page a reauthorization goes back to: Profile (a first password) unless the MCP page started it for an agent
+ * credential. Optional as a whole so Profile's bare call keeps its type.
+ */
+const GitHubReauthQuerySchema = z.object({ returnTo: z.literal("mcp-server").optional() }).optional();
+/** What a stored GitHub state was started for; a reauthorization's purpose also names the page it returns to. */
+type GitHubFlowPurpose = "link" | "reauth" | "reauth-mcp-server";
 
 const GITHUB_STATE_COOKIE = "github_oauth_state";
 const GITHUB_LOGIN_STATE_COOKIE = "github_login_state";
@@ -95,8 +102,8 @@ const INVITE_REQUIRED = { error: "a valid invite is required to sign up" } as co
 /** An account made with GitHub has no password until it sets one (ADR 0065); what needs a password to prove itself is refused until then. */
 export const passwordRequired = (error: string) => ({ error, code: "PASSWORD_REQUIRED" }) as const;
 
-/** A password-less account sets its first password only after approving its own GitHub account on this session (ADR 0081); the web says so and offers the GitHub step again. */
-const GITHUB_REAUTH_REQUIRED = { error: "confirm with GitHub first", code: "GITHUB_REAUTH_REQUIRED" } as const;
+/** A password-less account sets its first password, or issues an agent credential, only after approving its own GitHub account on this session (ADR 0081); the web says so and offers the GitHub step again. */
+export const GITHUB_REAUTH_REQUIRED = { error: "confirm with GitHub first", code: "GITHUB_REAUTH_REQUIRED" } as const;
 
 /** A fresh instance with no `ADMIN_EMAILS` can never admit its first user; say so. */
 const ADMIN_NOT_CONFIGURED = { error: "no admin is configured", code: "ADMIN_NOT_CONFIGURED" } as const;
@@ -135,7 +142,7 @@ function beginGitHubFlow(c: Context<AppEnv>, clientId: string, stateCookie: stri
  * anyone can set one in their own browser. This row is what the callback checks, and its purpose picks what the
  * one callback URL does, so a state started for a link never grants a reauthorization or the other way round.
  */
-async function storeGitHubFlow(c: Context<AppEnv>, state: string, purpose: "link" | "reauth") {
+async function storeGitHubFlow(c: Context<AppEnv>, state: string, purpose: GitHubFlowPurpose) {
   await c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = ?, github_link_expires_at = ?, github_link_purpose = ? WHERE id = ?")
     .bind(await sha256Hex(state), Date.now() + GITHUB_FLOW_TTL_SECONDS * 1000, purpose, await requestSessionHash(c))
     .run();
@@ -358,20 +365,20 @@ export const authRouter = new Hono<AppEnv>()
     await storeGitHubFlow(c, state, "link");
     return c.json({ url });
   })
-  // The step before a password-less account's first password (ADR 0081): the same round trip as a link, but the
-  // callback only checks that GitHub approved the account's own id. Refused for an account that has a password.
-  .post("/auth/github/reauth", requireAuth, rateLimitAuth, async (c) => {
+  // The step before a password-less account's first password or agent credential (ADR 0081): the same round trip as a
+  // link, but the callback only checks that GitHub approved the account's own id. Refused for an account that has a password.
+  .post("/auth/github/reauth", requireAuth, rateLimitAuth, zValidator("query", GitHubReauthQuerySchema), async (c) => {
     const user = c.get("user");
     if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
     if (user.hasPassword) return c.json({ error: "this account already has a password" } as const, 400);
     const githubApp = await getInstanceGitHubAppSummary(c.env);
     if (!githubApp) return c.json({ error: "GitHub is not configured" } as const, 503);
     const { state, url } = beginGitHubFlow(c, githubApp.clientId, GITHUB_STATE_COOKIE, "/auth/github/callback");
-    await storeGitHubFlow(c, state, "reauth");
+    await storeGitHubFlow(c, state, c.req.valid("query")?.returnTo === "mcp-server" ? "reauth-mcp-server" : "reauth");
     return c.json({ url });
   })
   .get("/auth/github/callback", requireAuth, async (c) => {
-    const fail = (reason: "error" | "taken" | "reauth-error" = "error") => c.redirect(`${appOrigin(c.env, c.req.url)}/profile?github=${reason}`);
+    const fail = (reason: "error" | "taken" | "reauth-error" = "error", page = "/profile") => c.redirect(`${appOrigin(c.env, c.req.url)}${page}?github=${reason}`);
     const state = c.req.query("state");
     const code = c.req.query("code");
     const expected = takeFlowCookie(c, GITHUB_STATE_COOKIE);
@@ -388,19 +395,22 @@ export const authRouter = new Hono<AppEnv>()
       c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL, github_link_purpose = NULL WHERE id = ?").bind(sessionHash),
     ]);
     const purpose = spent?.results[0]?.purpose;
-    if (purpose !== "link" && purpose !== "reauth") return fail();
-    const failure = purpose === "reauth" ? "reauth-error" : "error";
+    if (purpose !== "link" && purpose !== "reauth" && purpose !== "reauth-mcp-server") return fail();
+    const reauth = purpose !== "link";
+    const failure = reauth ? "reauth-error" : "error";
+    const page = purpose === "reauth-mcp-server" ? "/mcp-server" : "/profile";
     // The row was spent, so the purpose is known: from here a reauth failure is `reauth-error`. A state that does
-    // not match the cookie is not this person's flow and stays `error`.
-    if (!state || !expected || state !== expected) return fail();
+    // not match the cookie is not this person's flow and stays `error`, but on the page this session started from
+    // (the MCP page knows only `reauth-error`).
+    if (!state || !expected || state !== expected) return fail(purpose === "reauth-mcp-server" ? "reauth-error" : "error", page);
     // No code: GitHub sent `error=access_denied` (the person pressed Cancel) or something else.
-    if (!code) return fail(failure);
+    if (!code) return fail(failure, page);
     // A missing or unreadable App record is a misconfigured instance, not a server error to the person linking.
     const githubApp = await loadInstanceGitHubApp(c.env).catch(() => null);
-    if (!githubApp) return fail(failure);
+    if (!githubApp) return fail(failure, page);
     const account = await fetchGitHubUser(c.env, githubApp, code, `${appOrigin(c.env, c.req.url)}/auth/github/callback`);
-    if (account === null) return fail(failure);
-    if (purpose === "reauth") {
+    if (account === null) return fail(failure, page);
+    if (reauth) {
       // The proof is that GitHub approved the account this one signs in with. Nothing is linked or renamed here,
       // and an account with no stored id (nothing to match) never gets one.
       const { meta } = await c.env.DB.prepare(
@@ -408,7 +418,7 @@ export const authRouter = new Hono<AppEnv>()
       )
         .bind(Date.now() + GITHUB_REAUTH_TTL_MS, sessionHash, account.id)
         .run();
-      return meta.changes === 1 ? c.redirect(`${appOrigin(c.env, c.req.url)}/profile?github=reauthed`) : fail("reauth-error");
+      return meta.changes === 1 ? c.redirect(`${appOrigin(c.env, c.req.url)}${page}?github=reauthed`) : fail("reauth-error", page);
     }
     try {
       // Fills an empty slot or follows a rename of the same account. It never replaces another GitHub id: that

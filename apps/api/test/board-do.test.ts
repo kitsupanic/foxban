@@ -3335,7 +3335,7 @@ describe("BoardDO activity edge cases", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
           .toArray()[0]?.value,
     );
-    expect(version).toBe(31);
+    expect(version).toBe(32);
   });
 });
 
@@ -6887,7 +6887,7 @@ describe("BoardDO card details", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
         .toArray()[0]?.value,
     );
-    expect(version).toBe(31);
+    expect(version).toBe(32);
 
     // The restarted instance still writes: the tables survived intact.
     b.send({
@@ -6981,7 +6981,7 @@ describe("BoardDO card details", () => {
         },
       );
 
-      expect(version).toBe(31);
+      expect(version).toBe(32);
       expect(columnNames).toContain("archived_at");
       expect(columnNames).toContain("archived_column_title");
       expect(columnNames).toContain("subtask_done");

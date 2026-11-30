@@ -1,4 +1,4 @@
-import { useBlocker } from "@tanstack/react-router";
+import { getRouteApi, useBlocker } from "@tanstack/react-router";
 import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type UseQueryResult } from "@tanstack/react-query";
 import { Copy, KeyRound, Plug, RotateCcw, Search, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
@@ -25,6 +25,7 @@ const visibleDate = (value: number) => new Intl.DateTimeFormat(undefined, { year
 
 type Draft = { name: string; boardIds: string[]; scopes: AgentScope[]; expiresInDays: string; currentPassword: string };
 const initialDraft = (): Draft => ({ name: "", boardIds: [], scopes: ["boards:read"], expiresInDays: "30", currentPassword: "" });
+const mcpServerRouteApi = getRouteApi("/mcp-server");
 
 export function McpServerPage() {
   const queryClient = useQueryClient();
@@ -32,7 +33,20 @@ export function McpServerPage() {
   const userId = user?.id ?? "";
   const credentials = useInfiniteQuery({ ...agentCredentialsQuery(userId), enabled: Boolean(user) });
   const boards = useQuery(allBoardsQuery);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  // An account with no password proves itself to GitHub before each token, as for its first password (ADR 0081, 0090):
+  // the page leaves for GitHub and comes back with `?github=reauthed`, where the form is what comes next.
+  const { github } = mcpServerRouteApi.useSearch();
+  const [githubConfirmed, setGithubConfirmed] = useState(github === "reauthed");
+  const [githubError, setGithubError] = useState<string | null>(
+    github === "reauth-error" ? "GitHub did not confirm this account. Use the GitHub account connected to it." : null,
+  );
+  const needsGitHub = user?.hasPassword === false && !githubConfirmed;
+  const [dialogOpen, setDialogOpen] = useState(github === "reauthed");
+  // The flag is read once: dropped from the URL, a reload or Back does not reopen the form on a confirmation already spent.
+  const navigate = mcpServerRouteApi.useNavigate();
+  useEffect(() => {
+    if (github) void navigate({ search: {}, replace: true });
+  }, [github, navigate]);
   const [issued, setIssued] = useState<IssuedCredential | null>(null);
   const [saved, setSaved] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -137,6 +151,27 @@ export function McpServerPage() {
   const openDialog = () => {
     setDraft(initialDraft()); setIssued(null); setSaved(false); setIssueError(null); setMissingBoardsNotice(false); setDialogOpen(true);
   };
+  const confirmWithGitHub = useMutation({
+    mutationFn: async () => {
+      const response = await api.auth.github.reauth.$post({ query: { returnTo: "mcp-server" } });
+      if (!response.ok) {
+        if (response.status === 429) throw new Error("Too many attempts. Try again later.");
+        if (response.status === 503) throw new Error("GitHub is not set up yet.");
+        throw new Error("Could not reach GitHub.");
+      }
+      return (await response.json()).url;
+    },
+    onSuccess: (url) => window.location.assign(url),
+    onError: (error: Error) => setGithubError(error.message),
+  });
+  // On success the page is leaving for GitHub: keep the button locked until it does.
+  const confirmingWithGitHub = confirmWithGitHub.isPending || confirmWithGitHub.isSuccess;
+  const startToken = () => {
+    setGithubError(null);
+    if (!needsGitHub) return openDialog();
+    confirmWithGitHub.reset();
+    confirmWithGitHub.mutate();
+  };
 
   const issue = async (input: IssueCredentialInput) => {
     if (issuingRef.current || !userId) return;
@@ -153,7 +188,11 @@ export function McpServerPage() {
         if (response.status === 400) throw new Error("Review the token fields and try again.");
         if (response.status === 401) {
           // "unauthorized" is a session that ended (signed out elsewhere); only "invalid credentials" is the password.
-          const body = await response.json().catch(() => null) as { error?: string } | null;
+          const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+          if (body?.code === "GITHUB_REAUTH_REQUIRED") {
+            setGithubConfirmed(false);
+            throw new Error("Your GitHub confirmation has expired. Close this dialog and generate the token again to confirm with GitHub.");
+          }
           throw new Error(body?.error === "invalid credentials" ? "Current password is incorrect." : "Your session ended. Sign in again.");
         }
         if (response.status === 403) throw new Error("One or more selected boards are no longer available.");
@@ -165,7 +204,8 @@ export function McpServerPage() {
       catch { throw new Error(ambiguousIssueMessage); }
       if (!result.token || !result.credential?.id) throw new Error(ambiguousIssueMessage);
       if (!mountedRef.current || identityRef.current !== identity || generationRef.current !== generation) return;
-      setIssued(result); setSaved(false); setDraft((current) => ({ ...current, currentPassword: "" }));
+      // A GitHub confirmation is good for one token: the next one goes to GitHub again.
+      setIssued(result); setSaved(false); setGithubConfirmed(false); setDraft((current) => ({ ...current, currentPassword: "" }));
     } catch (error) {
       if (!mountedRef.current || identityRef.current !== identity || generationRef.current !== generation) return;
       const message = definitiveFailure && error instanceof Error ? error.message : ambiguousIssueMessage;
@@ -187,7 +227,7 @@ export function McpServerPage() {
     <AppShell breadcrumb="MCP server" overlayOpen={dialogOpen} overlays={dialogOpen ? (
       <TokenDialog boards={boards} askPassword={user?.hasPassword ?? true} draft={draft} setDraft={setDraft} issued={issued} saved={saved} setSaved={setSaved} issuing={issuing} issueError={issueError} setIssueError={setIssueError} missingBoardsNotice={missingBoardsNotice} setMissingBoardsNotice={setMissingBoardsNotice} endpoint={endpoint} onIssue={issue} onClose={closeDialog} />
     ) : null}>
-      <div className="boards-heading mcp-server-heading"><div><h1>MCP server</h1><p>Connect your coding tools to your Foxban boards.</p></div><Button ref={triggerRef} type="button" onClick={openDialog}><KeyRound aria-hidden="true" />Generate token</Button></div>
+      <div className="boards-heading mcp-server-heading"><div><h1>MCP server</h1><p>Connect your coding tools to your Foxban boards.{user?.hasPassword === false && " GitHub confirms it is you before each token."}</p>{githubError && <p role="alert" className="boards-dialog-error">{githubError}</p>}</div><Button ref={triggerRef} type="button" disabled={confirmingWithGitHub} onClick={startToken}><KeyRound aria-hidden="true" />{confirmingWithGitHub ? "Opening GitHub…" : "Generate token"}</Button></div>
       <section className="mcp-server-connection" aria-labelledby="mcp-connection-heading">
         <div><h2 id="mcp-connection-heading">Connection</h2><p>Use this endpoint with a Foxban MCP token.</p></div>
         <CopyField label="MCP endpoint" value={endpoint} actionLabel="Copy endpoint" />

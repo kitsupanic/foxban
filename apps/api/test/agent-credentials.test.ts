@@ -164,12 +164,55 @@ describe("agent credentials", () => {
     expect(await countNamed(cookie, "Unproven")).toBe(0);
   });
 
-  it("issues without a password for an account that has none", async () => {
+  it("issues for an account with no password only on this session's GitHub confirmation, and spends it on one credential", async () => {
     const cookie = await signup(`credential-no-password-${crypto.randomUUID()}@foxban.test`);
     const boardId = await createBoard(cookie);
     const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
     await env.DB.prepare("UPDATE users SET password_hash = '*' WHERE id = ?").bind(id).run();
-    expect((await issue(cookie, { name: "GitHub only", boardIds: [boardId], scopes: ["boards:read"] })).status).toBe(201);
+    const sessionHash = await sha256Hex(cookie.slice(cookie.indexOf("=") + 1));
+    const confirmUntil = (until: number) => env.DB.prepare("UPDATE sessions SET github_reauth_until = ? WHERE id = ?").bind(until, sessionHash).run();
+    const body = { name: "GitHub only", boardIds: [boardId], scopes: ["boards:read"] };
+
+    // The session alone mints nothing, and a board is not looked at before the proof.
+    for (const attempt of [body, { ...body, boardIds: [crypto.randomUUID()] }]) {
+      const refused = await issue(cookie, attempt);
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ error: "confirm with GitHub first", code: "GITHUB_REAUTH_REQUIRED" });
+    }
+    // A confirmation that ran out proves nothing either.
+    await confirmUntil(Date.now() - 1);
+    expect((await issue(cookie, body)).status).toBe(401);
+    expect(await countNamed(cookie, "GitHub only")).toBe(0);
+
+    // What the GitHub callback leaves (ADR 0081) issues one credential and is spent with it.
+    await confirmUntil(Date.now() + 600_000);
+    expect((await issue(cookie, body)).status).toBe(201);
+    expect(await env.DB.prepare("SELECT github_reauth_until AS until FROM sessions WHERE id = ?").bind(sessionHash).first()).toEqual({ until: null });
+    const again = await issue(cookie, body);
+    expect(again.status).toBe(401);
+    expect(await again.json()).toMatchObject({ code: "GITHUB_REAUTH_REQUIRED" });
+    expect(await countNamed(cookie, "GitHub only")).toBe(1);
+  });
+
+  it("writes nothing for an account with no password when its GitHub confirmation is spent after the check", async () => {
+    const cookie = await signup(`credential-no-password-race-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(cookie);
+    const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
+    await env.DB.prepare("UPDATE users SET password_hash = '*' WHERE id = ?").bind(id).run();
+    const sessionHash = await sha256Hex(cookie.slice(cookie.indexOf("=") + 1));
+    const confirm = () => env.DB.prepare("UPDATE sessions SET github_reauth_until = ? WHERE id = ?").bind(Date.now() + 600_000, sessionHash).run();
+    const body = { name: "Counted", boardIds: [boardId], scopes: ["boards:read"] };
+    await confirm();
+    const total = await queriesOf((worker) => worker.fetch("/me/agent-credentials", "POST", { cookie }, body));
+    expect(await countNamed(cookie, "Counted")).toBe(1);
+
+    // The insert is the last query: the confirmation is spent just before it, as a first password set from this session spends it.
+    await confirm();
+    const late = await workerWithPausedD1(async (n) => {
+      if (n === total - 1) await env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ?").bind(sessionHash).run();
+    }).fetch("/me/agent-credentials", "POST", { cookie }, { ...body, name: "Late" });
+    expect(late.status).toBe(401);
+    expect(await countNamed(cookie, "Late")).toBe(0);
   });
 
   it("revokes every credential of the account when the password changes", async () => {

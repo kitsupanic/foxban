@@ -217,7 +217,13 @@ export type CardTransferReceipt = {
 const AccessOperationSchema = z.looseObject({ operationId: z.string(), generation: z.number() });
 /** Any JSON object: the reconcile body is read leniently, entry by entry. */
 const ReconcileBodySchema = z.custom<Record<string, unknown>>((value) => typeof value === "object" && value !== null);
-const StageAttachmentSchema = z.looseObject({ id: z.string().regex(ATTACHMENT_ID), objectKey: z.unknown().optional() });
+/** `contentType` and `size` are what the upload route measured; a lease without them (older callers) records neither. */
+const StageAttachmentSchema = z.looseObject({
+  id: z.string().regex(ATTACHMENT_ID),
+  objectKey: z.unknown().optional(),
+  contentType: z.string().optional(),
+  size: z.number().int().nonnegative().optional(),
+});
 
 type Method = "GET" | "POST" | "DELETE";
 export type Gate = "fence" | "settlement" | "cleanup" | "open" | "protected";

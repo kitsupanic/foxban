@@ -56,8 +56,8 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
  * Writes one branch's re-read (`head`, or null when it is gone) to each board that
  * names it. `observedAt` must be taken before the read, as it orders writes. Shared by
  * webhook events and the backfill, so both land the same way. True when any card changed.
- * A name the board's schema refuses (over 255 characters) is not shown at all, rather than failing the event or the
- * whole repo's backfill on every retry.
+ * A name or URL the board's schema refuses (over 255 or 2048 characters; a long non-ASCII name can fit and still
+ * percent-encode past the URL's limit) is not shown at all, rather than failing the event or the whole repo's backfill on every retry.
  */
 export async function writeBranch(
   env: Env,
@@ -67,6 +67,7 @@ export async function writeBranch(
   observedAt: number,
   boards: Map<string, number[]>,
 ): Promise<boolean> {
+  if (head && !DevelopmentBranchSchema.shape.url.safeParse(head.url).success) return false;
   const results = await Promise.all(
     [...boards].map(([boardId, taskNumbers]) => {
       const write: BranchWrite = {

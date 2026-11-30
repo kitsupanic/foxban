@@ -21,6 +21,7 @@ import {
   type SessionUser,
   type SessionUserRow,
 } from "./auth";
+import { GITHUB_REAUTH_REQUIRED } from "./auth-routes";
 import { AgentScopeSchema, decodeCursor, encodeCursor, type AgentScope } from "./mcp-contract";
 
 const TOKEN_PREFIX = "foxban_mcp_";
@@ -164,8 +165,10 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
     await next();
   })
   .use("*", requireAuth)
-  // A credential reaches the user's boards long after the session that issued it ends, so issuing one takes the current
-  // password, behind the same limits as the password routes (ADR 0090): a stolen session alone cannot mint one.
+  // A credential reaches the user's boards long after the session that issued it ends, so issuing one takes a fresh
+  // proof, behind the same limits as the password routes (ADR 0090): the current password, or for an account with none
+  // a GitHub confirmation of its own account on this session, as a first password takes (ADR 0081). A stolen session
+  // alone cannot mint one.
   .post(
     "/",
     rateLimitAuth,
@@ -174,9 +177,12 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
     async (c) => {
       const input = c.req.valid("json");
       const user = c.get("user");
-      // An account with no password has nothing to prove (ADR 0081); setting its first password revokes what it issued.
       const refused = await refuseWithoutCurrentPassword(c, user, input.currentPassword);
       if (refused) return refused;
+      const sessionHash = await requestSessionHash(c);
+      if (!user.hasPassword && !(await c.env.DB.prepare("SELECT 1 FROM sessions WHERE id = ? AND github_reauth_until > ?").bind(sessionHash, Date.now()).first())) {
+        return c.json(GITHUB_REAUTH_REQUIRED, 401);
+      }
       // The ids are distinct (schema), so one row per id means every board opens.
       if ((await listAuthorizedBoards(c.env, { user, boardIds: input.boardIds })).length !== input.boardIds.length) {
         return c.json({ error: "forbidden" } as const, 403);
@@ -189,16 +195,21 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
         expiresAt: now + input.expiresInDays * DAY_MS, revokedAt: null,
       };
       // Only while this session still exists: a password change or GitHub disconnect that deleted it since requireAuth
-      // revoked the user's credentials in its own batch, and one written after that must not outlive it.
-      const { meta } = await c.env.DB.prepare(
+      // revoked the user's credentials in its own batch, and one written after that must not outlive it. A password-less
+      // account's GitHub confirmation is checked again here and spent with the insert: it is good for one credential.
+      const insert = c.env.DB.prepare(
         `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ?)`,
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND (? = 1 OR github_reauth_until > ?))`,
       ).bind(
         credential.id, user.id, credential.name, await sha256Hex(token),
         JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
-        await requestSessionHash(c), user.id,
-      ).run();
-      if (meta.changes !== 1) return c.json({ error: "unauthorized" } as const, 401);
+        sessionHash, user.id, user.hasPassword ? 1 : 0, now,
+      );
+      const [inserted] = await c.env.DB.batch(
+        user.hasPassword ? [insert] : [insert, c.env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ?").bind(sessionHash)],
+      );
+      if (inserted?.meta.changes !== 1) return c.json({ error: "unauthorized" } as const, 401);
       return c.json({ credential, token }, 201);
     },
   )

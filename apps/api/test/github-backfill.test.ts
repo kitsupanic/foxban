@@ -68,7 +68,10 @@ beforeEach(() => {
       fake.pullRequests.push(`${state} page ${page} ${url.searchParams.get("sort")} ${url.searchParams.get("direction")}`);
       const listed = fake.pulls
         .filter((pull) => pull.state === state && (!pull.repo || pull.repo === full))
-        .sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated))
+        // PR numbers follow creation order, so `sort=created` is by number, in the direction asked for.
+        .sort((a, b) =>
+          url.searchParams.get("sort") === "created" ? (url.searchParams.get("direction") === "asc" ? a.number - b.number : b.number - a.number) : Date.parse(b.updated) - Date.parse(a.updated),
+        )
         .slice((page - 1) * perPage, page * perPage);
       // A PR from the repo's own branch has its head in the repo asked about; a fork's has another.
       const repoId = (await env.DB.prepare("SELECT repo_id AS id FROM github_repos WHERE full_name = ? COLLATE NOCASE").bind(full).first<{ id: number }>())?.id ?? REPO_ID;
@@ -100,7 +103,8 @@ beforeEach(() => {
     return Response.json({
       name: branch.name,
       commit: { sha: branch.sha, commit: { message: branch.message ?? "Work", committer: { date: COMMITTED } } },
-      _links: { html: `https://github.example/${REPO_NAME}/tree/${branch.name}` },
+      // GitHub percent-encodes the name in the link.
+      _links: { html: `https://github.example/${REPO_NAME}/tree/${encodeURI(branch.name)}` },
     });
   }) as typeof fetch;
 });
@@ -201,7 +205,7 @@ describe("backfill after the App is installed", () => {
     expect(fake.branchReads).toEqual([`feature/${board.key}-2-cache`]);
   });
 
-  it("asks for open PRs and for closed PRs newest-update-first, and stops paging at the 30-day cutoff", async () => {
+  it("asks for open PRs newest-created first and for closed PRs newest-update first, and stops paging at the 30-day cutoff", async () => {
     const board = await newBoard(1);
     // 70 closed PRs inside the window (two full pages of 30 and a bit), then old ones that must never be paged to.
     fake.pulls = [
@@ -226,7 +230,7 @@ describe("backfill after the App is installed", () => {
     await install();
     await backfillDone();
 
-    expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 updated desc", "open page 2 updated desc", "open page 3 updated desc"]);
+    expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 created desc", "open page 2 created desc", "open page 3 created desc"]);
     // Pages 1 and 2 are all in the window, page 3 crosses the cutoff: page 4 is never requested.
     expect(fake.pullRequests.filter((call) => call.startsWith("closed"))).toEqual(["closed page 1 updated desc", "closed page 2 updated desc", "closed page 3 updated desc"]);
     expect(await prNumbers(board)).toEqual([1000]);
@@ -511,12 +515,12 @@ describe("a repo too big for one drain's subrequests", () => {
 describe("the drain's byte budget (the free plan's CPU limit)", () => {
   const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at, cursor FROM github_backfill_queue ORDER BY repo_id").all()).results;
 
-  it("stops after a page once the cap is reached, resumes at the next page without counting an attempt, and finishes", async () => {
+  it("stops after a page once the cap is reached, resumes one page early without counting an attempt, and finishes", async () => {
     const board = await newBoard(1);
     // 35 open PRs (two pages of 30); the oldest one, on page 2, names the card. A one-byte cap allows one page per drain.
     fake.pulls = Array.from({ length: 35 }, (_, index): FakePull => ({
       number: index + 1,
-      title: index === 34 ? `${board.key}-1 oldest` : "open",
+      title: index === 0 ? `${board.key}-1 oldest` : "open",
       state: "open",
       updated: daysAgo(1 + index),
       repo: REPO_NAME,
@@ -533,23 +537,24 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
 
     // A single page bigger than the cap is still read; then the drain stops and claims nothing more.
     await drainBackfill(env, OPS_CEILING, 1);
-    expect(fake.pullRequests).toEqual(["open page 1 updated desc"]);
+    expect(fake.pullRequests).toEqual(["open page 1 created desc"]);
     expect(await queue()).toEqual([
       { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" },
       { id: SMALL_ID, attempts: 0, at: 0, cursor: null },
     ]);
 
     await drainBackfill(env, OPS_CEILING, 1);
-    expect(fake.pullRequests.slice(1)).toEqual(["open page 2 updated desc"]);
-    expect(await prNumbers(board)).toEqual([35]);
+    // The page before the resume point is read again (the list may have shifted), and the resume page despite the cap.
+    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc", "open page 2 created desc"]);
+    expect(await prNumbers(board)).toEqual([1]);
     expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "closed:1" });
 
     await drainBackfill(env, OPS_CEILING, 1);
     expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "branches:1" });
     await drainBackfill(env, OPS_CEILING, 1);
     expect(await branchNames(board)).toEqual([`${board.key}-1-work`]);
-    // The repo finished; no page was read twice.
-    expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 updated desc", "open page 2 updated desc"]);
+    // The repo finished; only the overlap page was read twice.
+    expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 created desc", "open page 1 created desc", "open page 2 created desc"]);
     expect((await queue()).map((row) => row.id)).toEqual([SMALL_ID]);
   });
 
@@ -668,5 +673,118 @@ describe("the cap of 100 key-naming pull requests per repo", () => {
     await install();
     await backfillDone();
     expect(await prNumbers(board)).toEqual([1]);
+  });
+});
+
+/** Audit 12: a resumed run, the caps and an oversize branch must not lose repair targets or fail the repo. */
+describe("a backfill resumed after its lists changed between drains", () => {
+  it("still reads a pull request that moved up a page and was updated since the last drain", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    const board = await newBoard(1);
+    // 60 open PRs, two pages of 30, newest created first; #30, first on page 2, names the card.
+    fake.pulls = Array.from({ length: 60 }, (_, index): FakePull => ({
+      number: index + 1,
+      title: index === 29 ? `${board.key}-1 work` : "open",
+      state: "open",
+      updated: daysAgo(60 - index),
+      repo: REPO_NAME,
+    }));
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await enqueueBackfill(env, [REPO_ID]);
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect((await env.DB.prepare("SELECT cursor FROM github_backfill_queue").first<{ cursor: string }>())?.cursor).toBe("open:2");
+
+    // Between drains #60 merges (leaving the open list, so #30 moves up to page 1) and #30 gets a comment (its newest update).
+    fake.pulls = fake.pulls.map((pull) =>
+      pull.number === 60 ? { ...pull, state: "closed", updated: daysAgo(0), closed: daysAgo(0), merged: true } : pull.number === 30 ? { ...pull, updated: new Date().toISOString() } : pull,
+    );
+    for (let drain = 0; drain < 6; drain++) await drainBackfill(env, OPS_CEILING, 1);
+    await backfillDone();
+    expect(await prNumbers(board)).toEqual([30]);
+  });
+});
+
+describe("the caps of 100 key-naming pull requests and branches", () => {
+  const connect = async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+  };
+  const runBackfill = async () => {
+    await enqueueBackfill(env, [REPO_ID]);
+    await drainBackfill(env);
+    await backfillDone();
+  };
+  const states = async (board: TestBoard) => (await developmentOf(board)).pullRequests.map((pr) => `${pr.number} ${pr.state}`);
+
+  it("give each list its own cap and never count a routed pull request, so a lost merge behind 100 others is repaired", async () => {
+    const board = await newBoard(1);
+    await connect();
+    fake.pulls = [{ number: 7, title: `${board.key}-1 work`, state: "open", updated: daysAgo(5), repo: REPO_NAME }];
+    await runBackfill();
+    expect(await states(board)).toEqual(["7 open"]);
+
+    // #7 merged and its webhook was lost; 101 newer key-naming PRs fill each list ahead of it (they name a card that does not exist).
+    const many = (state: "open" | "closed", from: number) =>
+      Array.from({ length: 101 }, (_, index): FakePull => ({
+        number: from + index,
+        title: `${board.key}-2 other`,
+        state,
+        updated: new Date(Date.now() - (index + 1) * 60_000).toISOString(),
+        ...(state === "closed" ? { closed: daysAgo(0) } : {}),
+        repo: REPO_NAME,
+      }));
+    fake.pulls = [...many("open", 1000), ...many("closed", 2000), { number: 7, title: `${board.key}-1 work`, state: "closed", updated: daysAgo(1), closed: daysAgo(1), merged: true, repo: REPO_NAME }];
+    await runBackfill();
+    expect(await states(board)).toEqual(["7 merged"]);
+  });
+
+  it("read a routed branch whose delete webhook was lost ahead of 100 key-named ones", async () => {
+    const board = await newBoard(1);
+    await connect();
+    const gone = `${board.key.toLowerCase()}-1-zz-gone`;
+    fake.branches = [{ name: gone, sha: "1".repeat(40) }];
+    expect((await deliver("create", { ref: gone, ref_type: "branch", repository: repo(REPO_ID, REPO_NAME) })).status).toBe(200);
+    expect(await branchNames(board)).toEqual([gone]);
+
+    fake.branches = Array.from({ length: 101 }, (_, index) => ({ name: `${board.key}-2-b${String(index).padStart(3, "0")}`, sha: "2".repeat(40) }));
+    await runBackfill();
+    expect(fake.branchReads).toContain(gone);
+    expect(await branchNames(board)).toEqual([]);
+  });
+
+  it("read at most 100 routed branches, so a repo with hundreds of stale routes still finishes in one drain", async () => {
+    const board = await newBoard(1);
+    await connect();
+    // 500 routes GitHub no longer lists (archived cards keep theirs): reading all of them would cross OPS_CEILING.
+    await env.DB.batch(
+      Array.from({ length: 500 }, (_, index) => env.DB.prepare("INSERT INTO github_branch_routes (repo_id, branch_name, board_id) VALUES (?, ?, ?)").bind(REPO_ID, `stale-${index}`, board.id)),
+    );
+    await enqueueBackfill(env, [REPO_ID]);
+    await drainBackfill(env);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n).toBe(0);
+    expect(fake.branchReads).toHaveLength(100);
+  });
+});
+
+describe("a branch whose link is too long for the board", () => {
+  // 230 CJK characters fit the 255-character name, but each percent-encodes to 9 characters: the link passes 2048.
+  it("is skipped, so the rest of the repo's backfill and its webhooks still land", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    const board = await newBoard(1);
+    const long = `${board.key}-1-${"漢".repeat(230)}`;
+    const fits = `${board.key}-1-fits`;
+    fake.branches = [
+      { name: long, sha: "a".repeat(40) },
+      { name: fits, sha: "b".repeat(40) },
+    ];
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await enqueueBackfill(env, [REPO_ID]);
+    await drainBackfill(env);
+    await backfillDone();
+    expect(await branchNames(board)).toEqual([fits]);
+    expect(fake.branchReads).toContain(long);
+
+    expect((await deliver("push", { ref: `refs/heads/${long}`, repository: repo(REPO_ID, REPO_NAME) })).status).toBe(200);
+    expect(await branchNames(board)).toEqual([fits]);
   });
 });

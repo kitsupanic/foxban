@@ -19,7 +19,9 @@ import {
   createInstanceGitHubApp,
   getInstanceGitHubAppSummary,
   removeInstanceGitHubApp,
+  replaceInstanceGitHubAppSecrets,
 } from "./github-app";
+import { GitHubApiError, createGitHubAppJwt, getAppOwner } from "./github";
 import { listConnectedRepos, refreshConnectedRepos } from "./github-repos";
 
 const GITHUB_APP_MANIFEST_STATE_COOKIE = "github_app_manifest_state";
@@ -73,6 +75,38 @@ export const adminRouter = new Hono<AppEnv>()
   // Forgets the App so a new one can be created; GitHub keeps it until its owner deletes it there.
   .delete("/github-app", requireAuth, requireAdmin, async (c) =>
     (await removeInstanceGitHubApp(c.env)) ? c.json({ ok: true }) : c.json({ error: "no GitHub App" }, 404),
+  )
+  // Pastes a webhook secret or private key regenerated on GitHub. A new key must sign a JWT GitHub accepts (`GET /app`)
+  // before it replaces the old one, so a wrong paste cannot cut the instance off GitHub.
+  .patch(
+    "/github-app",
+    requireAuth,
+    requireAdmin,
+    zValidator(
+      "json",
+      z
+        .object({ webhookSecret: z.string().trim().min(1).max(256).optional(), privateKey: z.string().trim().min(1).max(16_384).optional() })
+        .refine((body) => body.webhookSecret !== undefined || body.privateKey !== undefined, "send webhookSecret, privateKey or both"),
+    ),
+    async (c) => {
+      const app = await getInstanceGitHubAppSummary(c.env);
+      if (!app) return c.json({ error: "no GitHub App" }, 404);
+      const secrets = c.req.valid("json");
+      if (secrets.privateKey !== undefined) {
+        try {
+          await createGitHubAppJwt(app.appId, secrets.privateKey);
+        } catch {
+          return c.json({ error: "not an RSA private key in PEM form" }, 400);
+        }
+        try {
+          await getAppOwner(c.env.GITHUB_API_BASE, app.appId, secrets.privateKey);
+        } catch (error) {
+          if (error instanceof GitHubApiError && error.status < 500 && !error.isRateLimited) return c.json({ error: "GitHub refused this private key for the App" }, 400);
+          return c.json({ error: "GitHub could not be asked to check the key; try again" }, 502);
+        }
+      }
+      return (await replaceInstanceGitHubAppSecrets(c.env, secrets)) ? c.json({ ok: true }) : c.json({ error: "no GitHub App" }, 404);
+    },
   )
   // The browser posts the manifest to GitHub from a form, so the Admin page gets the
   // target URL (with the CSRF state) and the manifest, not a redirect.

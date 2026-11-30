@@ -272,6 +272,10 @@
 .github-app-danger h3 { font-size: 14px; font-weight: 600; }
 .github-app-danger p { margin-top: 2px; max-width: 60ch; color: var(--muted-foreground); font-size: 12px; }
 .github-app-danger ul { display: grid; gap: 4px; margin: 8px 0 14px; padding-left: 18px; font-size: 13px; list-style: disc; }
+.github-app-secrets { border-color: var(--border); }
+.github-app-secrets form { display: grid; gap: 10px; max-width: 60ch; margin-top: 12px; }
+.github-app-secrets label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
+.github-app-secrets form button { justify-self: start; }
 .github-app-danger-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
 .github-app-remove { color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 35%, var(--border)); }
 @media (pointer: coarse) { .github-app-status a, .github-app-danger button, .github-app-warning a { min-height: 44px; } .github-app-repos li a { min-width: 44px; min-height: 44px; } }

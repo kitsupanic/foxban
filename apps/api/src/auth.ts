@@ -565,11 +565,13 @@ export async function startSession(
 }
 
 /**
- * The most expired rows one sweep ends: each user among them costs a revocation fan-out (up to `REVOKE_CALL_CAP` calls)
- * in the same invocation, and a row is gone even when its fan-out runs out of subrequests. A sign-in, which adds one
- * row, ends one; the minute cron ends the rest.
+ * The most expired rows one sweep ends. Each user among them costs a revocation fan-out of up to `REVOKE_CALL_CAP`
+ * calls in the same invocation, and the cap is the whole subrequest margin of one (ADR 0082): two users' fan-outs
+ * could run past it, and a row is deleted before its fan-out runs, so a call refused there would close nothing and
+ * never be retried. So one sweep ends one row, one user's sockets: a sign-in, which adds one row, ends one, and the
+ * minute cron ends one more.
  */
-const SWEEP_BATCH = { signIn: 1, cron: 5 } as const;
+const SWEEP_BATCH = { signIn: 1, cron: 1 } as const;
 
 /**
  * Deletes up to `limit` expired session rows, oldest first, and closes the sockets they still hold (ADR 0082):

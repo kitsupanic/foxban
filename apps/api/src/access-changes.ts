@@ -375,6 +375,37 @@ function parsePayload(op: OperationRow): Record<string, unknown> | null {
   return parsed.success ? (parsed.data as Record<string, unknown>) : null;
 }
 
+/**
+ * Asks `participants` through `ask`, `PARTICIPANT_CONCURRENCY` at a time, and records each chunk's
+ * acknowledgements in one write that sets `column` on their journal rows (a workspace change has a
+ * row per board, so a write per board would be one D1 write each). Returns the acknowledged ones,
+ * and whether every participant acknowledged.
+ */
+async function acknowledgeParticipants(
+  env: Env,
+  operationId: string,
+  participants: ParticipantRow[],
+  column: "prepared" | "released",
+  ask: (participant: ParticipantRow) => Promise<boolean>,
+): Promise<{ complete: boolean; acknowledged: ParticipantRow[] }> {
+  const acknowledged: ParticipantRow[] = [];
+  for (let index = 0; index < participants.length; index += PARTICIPANT_CONCURRENCY) {
+    const chunk = participants.slice(index, index + PARTICIPANT_CONCURRENCY);
+    const answers = await Promise.all(chunk.map((participant) => ask(participant)));
+    const answered = chunk.filter((_, at) => answers[at]);
+    if (answered.length === 0) continue;
+    // The column is one of two literals, never input; the ids go as one JSON bind.
+    await env.DB.prepare(
+      `UPDATE access_change_boards SET ${column}=1
+        WHERE operation_id=? AND board_id IN (SELECT value FROM json_each(?))`,
+    )
+      .bind(operationId, JSON.stringify(answered.map((participant) => participant.boardId)))
+      .run();
+    acknowledged.push(...answered);
+  }
+  return { complete: acknowledged.length === participants.length, acknowledged };
+}
+
 /** Freezes every participant in D1 order. A lost acknowledgement is retried, not assumed. */
 async function ensurePrepared(
   env: Env,
@@ -382,32 +413,19 @@ async function ensurePrepared(
   participants: ParticipantRow[],
   budget: Budget,
 ): Promise<boolean> {
-  let complete = true;
-  await mapChunks(
+  const { complete, acknowledged } = await acknowledgeParticipants(
+    env,
+    op.id,
     participants.filter((participant) => participant.prepared === 0),
-    PARTICIPANT_CONCURRENCY,
-    async (participant) => {
-      if (budget.expired) {
-        complete = false;
-        return;
-      }
-      if (
-        !(await boardClient(env, participant.boardId).prepareAccess(
-          { operationId: op.id, generation: participant.nextVersion },
-          PARTICIPANT_CALL_TIMEOUT_MS,
-        ))
-      ) {
-        complete = false;
-        return;
-      }
-      await env.DB.prepare(
-        `UPDATE access_change_boards SET prepared=1 WHERE operation_id=? AND board_id=?`,
-      )
-        .bind(op.id, participant.boardId)
-        .run();
-      participant.prepared = 1;
-    },
+    "prepared",
+    async (participant) =>
+      !budget.expired &&
+      (await boardClient(env, participant.boardId).prepareAccess(
+        { operationId: op.id, generation: participant.nextVersion },
+        PARTICIPANT_CALL_TIMEOUT_MS,
+      )),
   );
+  for (const participant of acknowledged) participant.prepared = 1;
   return complete;
 }
 
@@ -1103,23 +1121,12 @@ async function releaseParticipants(env: Env, op: OperationRow): Promise<boolean>
       .run();
     return true;
   }
-  let complete = true;
-  await mapChunks(participants, PARTICIPANT_CONCURRENCY, async (participant) => {
-    if (
-      !(await boardClient(env, participant.boardId).releaseAccess(
-        { operationId: op.id, generation: participant.nextVersion },
-        PARTICIPANT_CALL_TIMEOUT_MS,
-      ))
-    ) {
-      complete = false;
-      return;
-    }
-    await env.DB.prepare(
-      `UPDATE access_change_boards SET released=1 WHERE operation_id=? AND board_id=?`,
-    )
-      .bind(op.id, participant.boardId)
-      .run();
-  });
+  const { complete } = await acknowledgeParticipants(env, op.id, participants, "released", (participant) =>
+    boardClient(env, participant.boardId).releaseAccess(
+      { operationId: op.id, generation: participant.nextVersion },
+      PARTICIPANT_CALL_TIMEOUT_MS,
+    ),
+  );
   return complete;
 }
 

@@ -340,30 +340,28 @@ function classifyPullRequestFailure(err: unknown): {
 }
 
 /**
+ * A board a card may move to: one the user opens as a member, Guest or workspace admin.
+ * The operator term is left out on purpose, so an instance Admin's destinations are the
+ * boards they hold, not every board (ADR 0096). The options list and the transfer share it.
+ * Its key when it is one, else null.
+ */
+async function transferDestinationKey(env: Env, userId: string, destinationBoardId: string, sourceBoardId: string): Promise<string | null> {
+  const row = await env.DB.prepare(
+    `SELECT boards.board_key AS key FROM boards WHERE boards.id = ? AND boards.id != ? AND ${boardOpenSql("boards", "?")}`,
+  )
+    .bind(destinationBoardId, sourceBoardId, userId, userId, userId)
+    .first<{ key: string }>();
+  return row?.key ?? null;
+}
+
+/**
  * The temporary-pending answer a protected metadata read gives while a reserved
  * access change holds the board: preparation or recovery is still running, so the
  * caller retries instead of reading a fresh timestamp as a released boundary — and
  * never as a denial, which would drop content and drafts the user still has.
  */
-/**
- * A board a card may move to: one the user opens as a member, Guest or workspace admin.
- * The operator term is left out on purpose, so an instance Admin's destinations are the
- * boards they hold, not every board (ADR 0096). The options list and the transfer share it.
- */
-async function isTransferDestination(env: Env, userId: string, destinationBoardId: string, sourceBoardId: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT 1 AS ok FROM boards WHERE boards.id = ? AND boards.id != ? AND ${boardOpenSql("boards", "?")}`,
-  )
-    .bind(destinationBoardId, sourceBoardId, userId, userId, userId)
-    .first<{ ok: number }>();
-  return row !== null;
-}
-
-function accessPendingResponse() {
-  return Response.json(
-    { code: "access_change_pending", error: "Board access is changing. Please retry." },
-    { status: 503, headers: { "Retry-After": "2" } },
-  );
+function accessPendingResponse(c: Context<AppEnv>) {
+  return c.json({ code: "access_change_pending", error: "Board access is changing. Please retry." } as const, 503, { "Retry-After": "2" });
 }
 
 /**
@@ -377,7 +375,7 @@ async function checkGitHubWrite(c: Context<AppEnv>, cardContext: WriteBackCard, 
   const currentBoard = await findAccessibleBoard(c.env, c.get("user"), board.id);
   if (!currentBoard) return c.json({ error: "forbidden" } as const, 403);
   if (currentBoard.pendingAccessChange) {
-    return accessPendingResponse();
+    return accessPendingResponse(c);
   }
   if (
     currentBoard.accessVersion !== board.accessVersion ||
@@ -982,13 +980,13 @@ const app = new Hono<AppEnv>()
       // reserved it answers "retry" instead of a fresh timestamp, which would be
       // taken for a released policy the content surface is not yet under.
       const { pendingAccessChange, ...metadata } = board;
-      if (pendingAccessChange) return accessPendingResponse();
+      if (pendingAccessChange) return accessPendingResponse(c);
       return c.json(metadata);
     },
   )
   .get("/boards/:id", requireAuth, requireMember, (c) => {
     const { pendingAccessChange, ...metadata } = c.get("board");
-    if (pendingAccessChange) return accessPendingResponse();
+    if (pendingAccessChange) return accessPendingResponse(c);
     return c.json(metadata);
   })
   // Anyone who can open the board may add another user to it, never themselves; removing a board manager takes manage rights (below).
@@ -1071,10 +1069,7 @@ const app = new Hono<AppEnv>()
         emailSince: number;
       }>();
     if (!results.length) return c.json({ error: "forbidden" } as const, 403);
-    if (results[0]!.pendingAccessOperationId) {
-      c.header("Retry-After", "2");
-      return c.json({ code: "access_change_pending", error: "Board access is changing. Please retry." } as const, 503);
-    }
+    if (results[0]!.pendingAccessOperationId) return accessPendingResponse(c);
     return c.json({ candidates: results.flatMap(({ pendingAccessOperationId: _, ...candidate }) => candidate.id === null ? [] : [{ ...candidate, id: candidate.id }]) });
   })
   .get("/boards/:id/members", requireAuth, requireMember, async (c) => {
@@ -1093,10 +1088,7 @@ const app = new Hono<AppEnv>()
         ORDER BY u.name,u.email,u.id`,
     ).bind(board.id,isAdminEmail(c.env,user.email)?1:0,user.id,user.id,user.id).all<{pendingAccessOperationId:string|null;id:string|null;email:string;name:string;githubLogin:string|null;avatarVersion:string|null;explicitRole:"member"|"manager"|null;workspaceRole:"admin"|"member"|null}>();
     if (!results.length) return c.json({error:"forbidden"} as const,403);
-    if (results[0]!.pendingAccessOperationId) {
-      c.header("Retry-After","2");
-      return c.json({code:"access_change_pending",error:"Board access is changing. Please retry."} as const,503);
-    }
+    if (results[0]!.pendingAccessOperationId) return accessPendingResponse(c);
     return c.json({ members: results.flatMap(({pendingAccessOperationId:_,...member})=>member.id===null?[]:[{...member,id:member.id,isAdmin:isAdminEmail(c.env,member.email)}]) });
   })
   // Raw attachment bytes, not JSON: no zValidator here. The file name travels in
@@ -1123,9 +1115,14 @@ const app = new Hono<AppEnv>()
     // never an untracked one. The caller's identity travels with the staging call:
     // this request may have been buffering for a while, so the DO re-resolves the
     // uploader's current access instead of trusting the middleware's earlier read.
-    const staged = await boardClient(c.env, boardId).stageAttachment(user.id, { id });
+    // The measured type and size go with the lease, so `attachment.create` cannot record others.
+    const staged = await boardClient(c.env, boardId).stageAttachment(user.id, { id, contentType, size });
     // A board whose access is changing asks for a retry; the upload passes that on rather than failing.
     if (staged.status === 503) return c.json(staged.body, 503, { "Retry-After": "2" });
+    // The board's refusal (no access, deleted, object being collected) is the upload's answer, not a server error.
+    if (staged.status === 403 || staged.status === 404 || staged.status === 409 || staged.status === 410) {
+      return c.json(staged.body, staged.status);
+    }
     if (staged.status < 200 || staged.status >= 300) return c.json({ error: "could not prepare attachment" } as const, 500);
 
     // The `boardId/` prefix binds the object to this board: the serve route
@@ -1148,12 +1145,16 @@ const app = new Hono<AppEnv>()
       c.header("Retry-After", "2");
       return c.json({ error: "could not read the attachment; please retry" } as const, 503);
     }
+    // Deleted, its object waiting for the collector: gone to readers already.
+    if (resolvedKey === "deleted") return c.json({ error: "not found" } as const, 404);
     // No row: the pre-lookup key an older upload still lives under.
     const targetKey = resolvedKey ?? attachmentObjectKey(boardId, key);
-    const object = await c.env.ATTACHMENTS.get(targetKey);
+    // The request's `If-None-Match` is R2's precondition: a match returns the object without its body, answered 304.
+    const object = await c.env.ATTACHMENTS.get(targetKey, { onlyIf: c.req.raw.headers });
     if (object === null) return c.json({ error: "not found" } as const, 404);
     const headers = new Headers();
     object.writeHttpMetadata(headers);
+    headers.set("ETag", object.httpEtag);
     const storedContentType = object.httpMetadata?.contentType;
     if (storedContentType && isPreviewableImageContentType(storedContentType)) {
       headers.set("Content-Type", storedContentType);
@@ -1162,10 +1163,11 @@ const app = new Hono<AppEnv>()
       headers.set("Content-Type", ATTACHMENT_POLICY.fallbackContentType);
       headers.set("Content-Disposition", "attachment");
     }
-    // Keys are immutable uuids, so the bytes behind one never change. `private`
-    // keeps shared caches out of a membership-checked response.
-    headers.set("Cache-Control", "private, max-age=31536000, immutable");
+    // `private` keeps shared caches out of a membership-checked response, and `no-cache` makes the browser ask
+    // again each time, so a copy does not outlive sign-out or removal on a shared machine.
+    headers.set("Cache-Control", "private, no-cache");
     headers.set("X-Content-Type-Options", "nosniff");
+    if (!("body" in object)) return new Response(null, { status: 304, headers });
     return new Response(object.body, { headers });
   })
   .get("/boards/:id/transfer-options", requireAuth, requireMember, async (c) => {
@@ -1187,11 +1189,14 @@ const app = new Hono<AppEnv>()
   .get("/boards/:id/transfer-options/:destinationBoardId", requireAuth, requireMember, async (c) => {
     const user = c.get("user");
     const destinationBoardId = c.req.param("destinationBoardId");
-    if (!(await isTransferDestination(c.env, user.id, destinationBoardId, c.get("board").id))) {
+    if ((await transferDestinationKey(c.env, user.id, destinationBoardId, c.get("board").id)) === null) {
       return c.json({ error: "forbidden" } as const, 403);
     }
     try {
-      return c.json({ columns: await boardClient(c.env, destinationBoardId).transferOptions() });
+      const columns = await boardClient(c.env, destinationBoardId).transferOptions();
+      // Deleted since D1 listed it: a retry would only meet the same answer.
+      if (columns === null) return c.json({ error: "destination board was deleted" } as const, 410);
+      return c.json({ columns });
     } catch {
       c.header("Retry-After", "2");
       return c.json({ error: "could not read the destination board; please retry" } as const, 503);
@@ -1212,10 +1217,8 @@ const app = new Hono<AppEnv>()
       if (destinationBoardId === sourceBoard.id) {
         return c.json({ error: "destination must be another board" } as const, 400);
       }
-      const destinationBoard = await findAccessibleBoard(c.env, user, destinationBoardId);
-      if (!destinationBoard || !(await isTransferDestination(c.env, user.id, destinationBoardId, sourceBoard.id))) {
-        return c.json({ error: "forbidden" } as const, 403);
-      }
+      const destinationKey = await transferDestinationKey(c.env, user.id, destinationBoardId, sourceBoard.id);
+      if (destinationKey === null) return c.json({ error: "forbidden" } as const, 403);
 
       // Assignee preservation follows the same effective membership the rest of the
       // board reads use: an explicit grant, or a workspace membership while the
@@ -1241,8 +1244,8 @@ const app = new Hono<AppEnv>()
         return c.json({ error, ...(code ? { code } : {}) }, status, status === 503 ? { "Retry-After": "2" } : {});
       }
       return c.json({
-        boardId: destinationBoard.id,
-        boardKey: destinationBoard.key,
+        boardId: destinationBoardId,
+        boardKey: destinationKey,
         cardId: outcome.receipt.cardId,
         taskNumber: outcome.receipt.taskNumber,
       });
@@ -1309,7 +1312,8 @@ const app = new Hono<AppEnv>()
     "/boards/:id/cards/:cardId/comments",
     requireAuth,
     requireMember,
-    zValidator("query", z.object({ before: z.string().min(1).max(128).optional() })),
+    // `<createdAt>:<id>` (ADR 0096): an older bare-id cursor is a 400, not a 500 from the board. 15 digits stay a safe integer, which the board requires.
+    zValidator("query", z.object({ before: z.string().max(128).regex(/^\d{1,15}:.+$/).optional() })),
     async (c) =>
       c.json(await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )

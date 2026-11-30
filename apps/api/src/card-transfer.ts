@@ -12,7 +12,7 @@ import type { BranchWrite, PullRequestWrite } from "./development-info";
  * alarm, the access fence, a stale-lock takeover and the release endpoint.
  *
  * It talks to the boards only through `SourceParticipant` / `DestinationParticipant`.
- * The real adapters below are thin wrappers over the `BoardClient`; tests pass fakes.
+ * The real adapters below are thin wrappers over `boardClient`; tests pass fakes.
  */
 
 export type TransferIds = { transferId: string; sourceBoardId: string; cardId: string; destinationBoardId: string };

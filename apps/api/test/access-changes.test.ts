@@ -1,4 +1,4 @@
-import { SELF, abortAllDurableObjects, applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, applyD1Migrations, createExecutionContext, env, runInDurableObject } from "cloudflare:test";
 import { scheduler } from "node:timers/promises";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +6,7 @@ import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/
 import { ACCESS_CHANGE_ABORT, AccessChangeConflict, pruneAccessChanges, pruneWorkspaceInvites, recoverAccessChanges, runAccessChange } from "../src/access-changes";
 import { sha256Hex, type SessionUser } from "../src/auth";
 import type { BoardDO } from "../src/board-do";
+import worker from "../src/index";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 
 const ORIGIN = "https://foxban.test";
@@ -913,6 +914,51 @@ describe("access change journal", () => {
       pendingOperationId: null,
       frozen: 0,
     });
+  });
+
+  it("prepares and releases every board of a workspace change with one journal write per batch of boards", async () => {
+    const admin = await signupAdmin();
+    const member = await signupMember(admin);
+    const target = await me(member);
+    const workspace = await createWorkspace(admin, "Batched workspace");
+    const boards = [];
+    for (let index = 0; index < 6; index += 1) boards.push(await createBoard(admin, workspace));
+    await inviteToWorkspace(admin, workspace, member);
+
+    // The role change runs through the Worker in the foreground, with its D1 watched.
+    const writes: string[] = [];
+    const watched = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("UPDATE access_change_boards SET")) writes.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const operationId = crypto.randomUUID();
+    const response = await worker.fetch!(
+      new Request(`${ORIGIN}/workspaces/${workspace}/members/${target.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: admin },
+        body: JSON.stringify({ role: "admin", operationId }),
+      }) as never,
+      { ...env, DB: watched } as unknown as typeof env,
+      createExecutionContext(),
+    );
+    expect(response.status).toBe(200);
+    expect(await readParticipants(operationId)).toMatchObject(
+      boards
+        .map((board) => ({ boardId: board.id, expectedVersion: 1, nextVersion: 2, prepared: 1, released: 1 }))
+        .sort((a, b) => a.boardId.localeCompare(b.boardId)),
+    );
+    for (const board of boards) expect(await readAccessState(board.id)).toEqual({ generation: 2, pendingOperationId: null, frozen: 0 });
+    // Six boards, four at a time: two writes to prepare and two to release, not one per board.
+    expect(writes.filter((sql) => sql.includes("prepared=1"))).toHaveLength(2);
+    expect(writes.filter((sql) => sql.includes("released=1"))).toHaveLength(2);
   });
 
   it("releases an aborted pre-effect deletion instead of stranding a frozen board", async () => {
