@@ -1,11 +1,14 @@
 import {
+  CONTROL_CHARACTER_MESSAGE,
   CommentSchema,
   Identifier,
+  InboundIdentifier,
   LabelColorSchema,
   PrioritySchema,
   TaskTypeSchema,
   Title,
   descriptionByteLength,
+  withoutControlCharacters,
 } from "@foxban/shared";
 import { z } from "zod";
 import { base64Url, fromBase64Url } from "./base64url";
@@ -47,10 +50,13 @@ export const PlacementSchema = z.union([
   z.strictObject({ after: TaskRefSchema }),
 ]);
 const OperationKeySchema = z.uuid().transform((value) => value.toLowerCase());
-const McpTitleSchema = z.string().trim().min(1).max(200);
+const McpTitleSchema = z.string().trim().min(1).max(200).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 const DescriptionSchema = z
   .string()
   .refine((value) => descriptionByteLength(value) <= 100_000, "Description must be 100,000 bytes or fewer.");
+/** What a caller may write: the board refuses control characters in sent text, so the tool input does too. */
+const DescriptionInputSchema = DescriptionSchema.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
+const CommentBodyInputSchema = z.string().min(1).max(10_000).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 
 export const ListBoardsInputSchema = z.strictObject({
   limit: z.number().int().min(1).max(50).default(20),
@@ -82,11 +88,11 @@ export const GetTaskInputSchema = z.strictObject({
 export const CreateTaskInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
-  columnId: Identifier,
+  columnId: InboundIdentifier,
   title: McpTitleSchema,
   taskType: z.enum(["epic", "spike", "task", "bug"]).default("task"),
   priority: PrioritySchema.default("medium"),
-  assigneeId: Identifier.nullable().default(null),
+  assigneeId: InboundIdentifier.nullable().default(null),
 });
 export const UpdateTaskInputSchema = z
   .strictObject({
@@ -94,7 +100,7 @@ export const UpdateTaskInputSchema = z
     operationKey: OperationKeySchema,
     task: TaskRefSchema,
     title: McpTitleSchema.optional(),
-    description: DescriptionSchema.optional(),
+    description: DescriptionInputSchema.optional(),
   })
   .refine((value) => value.title !== undefined || value.description !== undefined, {
     message: "at least one update field is required",
@@ -103,14 +109,14 @@ export const MoveTaskInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
   task: TaskRefSchema,
-  columnId: Identifier,
+  columnId: InboundIdentifier,
   placement: PlacementSchema.optional(),
 });
 export const AddCommentInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
   task: TaskRefSchema,
-  body: z.string().min(1).max(10_000),
+  body: CommentBodyInputSchema,
 });
 export const CompleteSubtaskInputSchema = z.strictObject({
   board: BoardRefSchema,
@@ -128,7 +134,7 @@ export const UpdateLabelInputSchema = z
   .strictObject({
     board: BoardRefSchema,
     operationKey: OperationKeySchema,
-    labelId: Identifier,
+    labelId: InboundIdentifier,
     name: McpTitleSchema.optional(),
     color: LabelColorSchema.optional(),
   })
@@ -139,13 +145,13 @@ export const AssignLabelInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
   task: TaskRefSchema,
-  labelId: Identifier,
+  labelId: InboundIdentifier,
 });
 export const UnassignLabelInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
   task: TaskRefSchema,
-  cardLabelId: Identifier,
+  cardLabelId: InboundIdentifier,
 });
 
 export const McpBoardIdentitySchema = z.strictObject({
@@ -159,21 +165,21 @@ export type McpBoardIdentity = z.infer<typeof McpBoardIdentitySchema>;
 export const McpCommandSchema = z.discriminatedUnion("operation", [
   z.strictObject({
     operation: z.literal("create_task"), operationKey: OperationKeySchema,
-    columnId: Identifier, title: McpTitleSchema,
+    columnId: InboundIdentifier, title: McpTitleSchema,
     taskType: z.enum(["epic", "spike", "task", "bug"]), priority: PrioritySchema,
-    assigneeId: Identifier.nullable(),
+    assigneeId: InboundIdentifier.nullable(),
   }),
   z.strictObject({
     operation: z.literal("update_task"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, title: McpTitleSchema.optional(), description: DescriptionSchema.optional(),
+    task: TaskRefSchema, title: McpTitleSchema.optional(), description: DescriptionInputSchema.optional(),
   }).refine((value) => value.title !== undefined || value.description !== undefined),
   z.strictObject({
     operation: z.literal("move_task"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, columnId: Identifier, placement: PlacementSchema.optional(),
+    task: TaskRefSchema, columnId: InboundIdentifier, placement: PlacementSchema.optional(),
   }),
   z.strictObject({
     operation: z.literal("add_comment"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, body: z.string().min(1).max(10_000),
+    task: TaskRefSchema, body: CommentBodyInputSchema,
   }),
   z.strictObject({
     operation: z.literal("complete_subtask"), operationKey: OperationKeySchema,
@@ -185,15 +191,15 @@ export const McpCommandSchema = z.discriminatedUnion("operation", [
   }),
   z.strictObject({
     operation: z.literal("update_label"), operationKey: OperationKeySchema,
-    labelId: Identifier, name: McpTitleSchema.optional(), color: LabelColorSchema.optional(),
+    labelId: InboundIdentifier, name: McpTitleSchema.optional(), color: LabelColorSchema.optional(),
   }).refine((value) => value.name !== undefined || value.color !== undefined),
   z.strictObject({
     operation: z.literal("assign_label"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, labelId: Identifier,
+    task: TaskRefSchema, labelId: InboundIdentifier,
   }),
   z.strictObject({
     operation: z.literal("unassign_label"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, cardLabelId: Identifier,
+    task: TaskRefSchema, cardLabelId: InboundIdentifier,
   }),
 ]);
 export type McpCommand = z.infer<typeof McpCommandSchema>;

@@ -21,6 +21,12 @@ import {
  * could push arbitrarily large payloads into every other socket and into storage.
  */
 export const Identifier = z.string().min(1).max(64);
+/**
+ * An id a client sends: single-byte characters JSON never escapes, so a stored id costs at most its 64 bytes in a
+ * snapshot (the board's row budget assumes that). Clients use `crypto.randomUUID()`. Stored rows and the entity
+ * schemas keep `Identifier`, so older rows still parse.
+ */
+export const InboundIdentifier = Identifier.regex(/^[A-Za-z0-9_.:-]+$/, "invalid id");
 /** A client-sent fractional-indexing key. The library throws on malformed keys and does not check the characters after the first two ("a0~" would sort after the keys generated beside it), so a bad one stored once would break every later insert next to it. */
 export const Position = Identifier.regex(/^[0-9A-Za-z]+$/, "invalid position key").refine((key) => {
   try {
@@ -94,10 +100,25 @@ const Description = z.string().refine(
   (value) => descriptionByteLength(value) <= DESCRIPTION_MAX_BYTES,
   { message: "Description must be 100,000 bytes or fewer." },
 );
+/**
+ * C0 control characters other than tab, newline and carriage return. JSON escapes each as six bytes (`\u0001`), so
+ * text full of them would pass every byte bound the board keeps and still make a snapshot several times larger.
+ * Refused in what clients send; stored rows and the entity schemas keep accepting them, so older rows still parse.
+ */
+const CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/;
+/** Whether client-sent text is free of the control characters above; the MCP inputs refuse them too. */
+export const withoutControlCharacters = (value: string) => !CONTROL_CHARACTER.test(value);
+const CONTROL_CHARACTERS = new RegExp(CONTROL_CHARACTER.source, "g");
+/** The text with those control characters removed: what a client sends in place of text that holds them. */
+export const stripControlCharacters = (value: string) => value.replace(CONTROL_CHARACTERS, "");
+export const CONTROL_CHARACTER_MESSAGE = { message: "Text must not contain control characters." };
+/** Client-sent text: a `Title` without control characters. */
+const InboundTitle = Title.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
+const InboundDescription = Description.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 /** A comment must have content; `Description` allows empty. */
-const CommentBody = z.string().min(1).max(10_000);
+const CommentBody = z.string().min(1).max(10_000).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 /** A newly created subtask must carry real text; whitespace-only is refused here. */
-const NewSubtaskTitle = Title.refine((value) => value.trim().length > 0, {
+const NewSubtaskTitle = InboundTitle.refine((value) => value.trim().length > 0, {
   message: "Title must not be blank.",
 });
 
@@ -346,42 +367,42 @@ export const CardLabelSchema = z.object({ id: Identifier, cardId: Identifier, la
  */
 const clientMessages = [
   z.strictObject({
-    type: z.literal("card.finish"), mutationId: Identifier,
-    id: Identifier, columnId: Identifier, position: Position,
+    type: z.literal("card.finish"), mutationId: InboundIdentifier,
+    id: InboundIdentifier, columnId: InboundIdentifier, position: Position,
     scope: z.enum(["parent", "family"]),
-    expectedParentColumnId: Identifier, expectedParentPosition: Position,
-    expectedFamily: z.array(z.strictObject({ id: Identifier, parentId: Identifier, columnId: Identifier, position: Position })).max(10000),
-    children: z.array(z.strictObject({ id: Identifier, position: Position })).max(10000),
+    expectedParentColumnId: InboundIdentifier, expectedParentPosition: Position,
+    expectedFamily: z.array(z.strictObject({ id: InboundIdentifier, parentId: InboundIdentifier, columnId: InboundIdentifier, position: Position })).max(10000),
+    children: z.array(z.strictObject({ id: InboundIdentifier, position: Position })).max(10000),
   }),
   z.strictObject({
-    type: z.literal("workflow.configure"), mutationId: Identifier,
-    expectedStartingColumnId: Identifier.nullable(),
-    expectedCompletedColumnId: Identifier.nullable(),
-    startingColumnId: Identifier, completedColumnId: Identifier,
+    type: z.literal("workflow.configure"), mutationId: InboundIdentifier,
+    expectedStartingColumnId: InboundIdentifier.nullable(),
+    expectedCompletedColumnId: InboundIdentifier.nullable(),
+    startingColumnId: InboundIdentifier, completedColumnId: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("column.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    title: Title,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    title: InboundTitle,
     position: Position,
   }),
   z.strictObject({
     type: z.literal("column.rename"),
-    mutationId: Identifier,
-    id: Identifier,
-    title: Title,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    title: InboundTitle,
   }),
   z.strictObject({
     type: z.literal("column.move"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     position: Position,
   }),
   z.strictObject({
     type: z.literal("column.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   /**
    * Creation carries the whole first draft — title, destination and the
@@ -392,44 +413,44 @@ const clientMessages = [
    */
   z.strictObject({
     type: z.literal("card.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    columnId: Identifier,
-    title: Title,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    columnId: InboundIdentifier,
+    title: InboundTitle,
     position: Position,
     taskType: z.enum(["epic", "spike", "task", "bug"]).optional(),
     priority: PrioritySchema.optional(),
-    assigneeId: Identifier.nullable().optional(),
+    assigneeId: InboundIdentifier.nullable().optional(),
   }),
   z.strictObject({
     type: z.literal("card.update"),
-    mutationId: Identifier,
-    id: Identifier,
-    title: Title.optional(),
-    description: Description.optional(),
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    title: InboundTitle.optional(),
+    description: InboundDescription.optional(),
   }),
   z.strictObject({
     type: z.literal("card.move"),
-    mutationId: Identifier,
-    id: Identifier,
-    columnId: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    columnId: InboundIdentifier,
     position: Position,
   }),
   z.strictObject({
     type: z.literal("card.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("card.purge"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("card.restore"),
-    mutationId: Identifier,
-    id: Identifier,
-    columnId: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    columnId: InboundIdentifier,
     position: Position,
   }),
   // Assignment is its own mutation rather than a `card.update` field: the
@@ -437,30 +458,30 @@ const clientMessages = [
   // "unassign".
   z.strictObject({
     type: z.literal("card.assign"),
-    mutationId: Identifier,
-    id: Identifier,
-    assigneeId: Identifier.nullable(),
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    assigneeId: InboundIdentifier.nullable(),
   }),
   // Priority follows card.assign, not card.update: it is an instant-send field,
   // not part of the Save-committed title/description draft.
   z.strictObject({
     type: z.literal("card.prioritize"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     priority: PrioritySchema,
   }),
   z.strictObject({
     type: z.literal("card.retype"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     taskType: z.enum(["epic", "spike", "task", "bug"]),
   }),
   // A due date is clearable, so like assignment it cannot ride card.update's
   // COALESCE partial — null must mean "remove the deadline".
   z.strictObject({
     type: z.literal("card.schedule"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     dueDate: z.iso.date().nullable(),
   }),
   /**
@@ -472,41 +493,41 @@ const clientMessages = [
    */
   z.strictObject({
     type: z.literal("subtask.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    parentCardId: Identifier,
-    relationId: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    parentCardId: InboundIdentifier,
+    relationId: InboundIdentifier,
     title: NewSubtaskTitle,
     position: Position,
-    checklistItemId: Identifier.optional(),
+    checklistItemId: InboundIdentifier.optional(),
   }),
   z.strictObject({
     type: z.literal("checklist.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    cardId: Identifier,
-    text: Title,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    cardId: InboundIdentifier,
+    text: InboundTitle,
     position: Position,
   }),
   z.strictObject({
     type: z.literal("checklist.update"),
-    mutationId: Identifier,
-    id: Identifier,
-    text: Title.optional(),
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    text: InboundTitle.optional(),
     done: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal("checklist.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z
     .strictObject({
       type: z.literal("attachment.create"),
-      mutationId: Identifier,
-      id: Identifier,
-      cardId: Identifier,
-      fileName: Title,
+      mutationId: InboundIdentifier,
+      id: InboundIdentifier,
+      cardId: InboundIdentifier,
+      fileName: InboundTitle,
       contentType: z.string().max(ATTACHMENT_POLICY.contentTypeMaxLength),
       size: z.number().int().min(0).max(ATTACHMENT_POLICY.fileMaxBytes),
     })
@@ -523,79 +544,79 @@ const clientMessages = [
     }),
   z.strictObject({
     type: z.literal("attachment.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("comment.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    cardId: Identifier,
-    authorId: Identifier,
-    parentCommentId: Identifier.nullable(),
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    cardId: InboundIdentifier,
+    authorId: InboundIdentifier,
+    parentCommentId: InboundIdentifier.nullable(),
     body: CommentBody,
     /** Whole milliseconds: it is the comments page cursor's first half, which the Worker reads as digits. */
     createdAt: z.number().int(),
   }),
   z.strictObject({
     type: z.literal("comment.update"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     /** Must name the comment's own card: a peer without the card's comments loaded routes the frame by it (ADR 0078). */
-    cardId: Identifier,
+    cardId: InboundIdentifier,
     body: CommentBody,
     updatedAt: z.number().int(),
   }),
   z.strictObject({
     type: z.literal("comment.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
     /** Must name the comment's own card; peers decrement that card's comment count by it (ADR 0078). */
-    cardId: Identifier,
+    cardId: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("relation.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    sourceCardId: Identifier,
-    targetCardId: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    sourceCardId: InboundIdentifier,
+    targetCardId: InboundIdentifier,
     kind: RelationKindSchema,
   }),
   z.strictObject({
     type: z.literal("relation.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("label.create"),
-    mutationId: Identifier,
-    id: Identifier,
-    name: Title,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    name: InboundTitle,
     color: LabelColorSchema,
   }),
   z.strictObject({
     type: z.literal("label.update"),
-    mutationId: Identifier,
-    id: Identifier,
-    name: Title.optional(),
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    name: InboundTitle.optional(),
     color: LabelColorSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("label.delete"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("label.assign"),
-    mutationId: Identifier,
-    id: Identifier,
-    cardId: Identifier,
-    labelId: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
+    cardId: InboundIdentifier,
+    labelId: InboundIdentifier,
   }),
   z.strictObject({
     type: z.literal("label.unassign"),
-    mutationId: Identifier,
-    id: Identifier,
+    mutationId: InboundIdentifier,
+    id: InboundIdentifier,
   }),
 ] as const;
 

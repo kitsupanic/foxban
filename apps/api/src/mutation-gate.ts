@@ -177,11 +177,17 @@ function checkCommentTime(at: number, now: number): void {
 
 /**
  * The most description bytes a board's active cards may hold together. Each description is capped on its own,
- * but the snapshot carries them all in one WebSocket message, so the board needs a bound as well.
+ * but the snapshot carries them all in one WebSocket message, so the board needs a bound as well. A description
+ * counts as the JSON it becomes there, quotes and escapes included: a quote or backslash is two bytes, a control character six.
  */
-export const BOARD_DESCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
+export const BOARD_DESCRIPTION_MAX_BYTES = 8 * 1024 * 1024;
 
-const BLOB_BYTES = "octet_length(description)";
+const BLOB_BYTES = "octet_length(json_quote(description))";
+
+/** A description's size in the snapshot: its JSON string, as `BLOB_BYTES` measures a stored one. */
+export function descriptionWireBytes(description: string): number {
+  return descriptionByteLength(JSON.stringify(description));
+}
 
 /**
  * Whether `added` more description bytes on the active cards would take the board past its bound; shrinking always
@@ -202,7 +208,7 @@ function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): vo
     const current = sql
       .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NULL`, message.id)
       .toArray()[0]?.bytes ?? 0;
-    added = descriptionByteLength(message.description) - current;
+    added = descriptionWireBytes(message.description) - current;
   } else if (message.type === "card.restore") {
     added = sql
       .exec<{ bytes: number }>(`SELECT ${BLOB_BYTES} AS bytes FROM cards WHERE id = ? AND archived_at IS NOT NULL`, message.id)
@@ -220,29 +226,33 @@ function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): vo
 
 /**
  * The most rows of each kind a board may hold. The snapshot carries every one of them, archived cards included,
- * in the same WebSocket message as the descriptions, and a frame past 32 MiB closes every connect. With
- * 36-character ids and full-length titles an archived card is about 0.8 KB of JSON, a checklist item 0.35 KB, a
- * label 0.3 KB, a label join 0.15 KB, a relation 0.17 KB and an attachment 0.45 KB (full-length name and type), so
- * the rows stay under about 16 MB next to the 16 MiB of descriptions. A subtask's link is a relation too, so
- * relations leave room for one per card and a thousand more.
+ * in the same WebSocket message as the descriptions, and a frame past 32 MiB closes every connect. Inbound text
+ * holds no control characters, so a text character is at most three bytes of JSON (a BMP character past U+07FF; a
+ * quote or backslash is two). Inbound ids and positions are ASCII with nothing to escape (`InboundIdentifier`, `Position`), so with 64-byte ids and positions and 200 such characters in every title, an
+ * archived card is at most 1.77 KB of JSON plus 85 B of comment count, a checklist item 0.85 KB, an attachment
+ * 0.91 KB, a column 0.8 KB, a label 0.7 KB, a relation 0.26 KB and a label join 0.23 KB, so these limits keep the
+ * rows under 23.9 MB; with the 8 MiB of descriptions that is 32.3 MB, under the frame's 32 MiB (33.55 MB). A subtask's link is a
+ * relation too, so relations leave room for one per card and a thousand more.
  */
 export const BOARD_ROW_LIMITS = {
   cards: 5_000,
-  checklist_items: 20_000,
+  checklist_items: 10_000,
   labels: 500,
-  card_labels: 20_000,
+  card_labels: 10_000,
   card_relations: 6_000,
   attachments: 2_000,
+  columns: 200,
 } as const;
 export type BoundedRows = keyof typeof BOARD_ROW_LIMITS;
 
 export const ROW_LIMIT_REFUSALS: Record<BoundedRows, string> = {
   cards: "This board holds the most tasks it can (5,000, archived ones included). Delete archived tasks first.",
-  checklist_items: "This board holds the most checklist items it can (20,000). Delete some first.",
+  checklist_items: "This board holds the most checklist items it can (10,000). Delete some first.",
   labels: "This board holds the most labels it can (500). Delete one first.",
-  card_labels: "This board's tasks hold the most labels they can (20,000 in all). Remove some first.",
+  card_labels: "This board's tasks hold the most labels they can (10,000 in all). Remove some first.",
   card_relations: "This board's tasks hold the most links and subtasks they can (6,000 in all). Remove some first.",
   attachments: "This board holds the most attachments it can (2,000). Delete some first.",
+  columns: "This board holds the most columns it can (200). Delete one first.",
 };
 
 /** Whether `added` more rows of `table` would take the board past its bound; adding none always passes. */
@@ -255,6 +265,8 @@ export function exceedsBoardRowBound(sql: SqlStorage, table: BoundedRows, added 
 /** The bounded tables a message adds a row to (a subtask adds its card and its link; a converted checklist item still does). */
 function addedRows(message: ClientMessage): BoundedRows[] {
   switch (message.type) {
+    case "column.create":
+      return ["columns"];
     case "card.create":
       return ["cards"];
     case "subtask.create":

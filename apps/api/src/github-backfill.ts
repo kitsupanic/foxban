@@ -135,11 +135,12 @@ const finish = (env: Env, repoId: number, requestedAt: number) =>
     env.DB.prepare("UPDATE github_backfill_queue SET run_after = 0, attempts = 0, queued_at = ?2, cursor = NULL WHERE repo_id = ?1").bind(repoId, Date.now()),
   ]);
 /**
- * Ends a run that spent the drain's bytes or time: due again now, its attempt refunded (not a failure), resuming at `cursor`,
+ * Ends a run that spent the drain's bytes or time: due again now but at the back of the queue (so one big repo does not
+ * hold every drain while the others wait), its attempt refunded (not a failure), resuming at `cursor`,
  * unless the repo was queued again since the claim (then from the start, as `finish` would redo it).
  */
 const pause = (env: Env, repoId: number, requestedAt: number, cursor: Cursor) =>
-  env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts - 1, cursor = CASE WHEN requested_at = ?3 THEN ?4 END WHERE repo_id = ?1")
+  env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, queued_at = ?2, attempts = attempts - 1, cursor = CASE WHEN requested_at = ?3 THEN ?4 END WHERE repo_id = ?1")
     .bind(repoId, Date.now(), requestedAt, `${cursor.list}:${cursor.page}${cursor.after === undefined ? "" : `:${cursor.after}`}`)
     .run();
 /** Makes the repo due again at `at`; `refund` takes back the attempt its claim counted (a rate limit is not a failure). */

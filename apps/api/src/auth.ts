@@ -570,7 +570,8 @@ export async function startSession(
         .run();
   if (inserted.meta.changes !== 1) return false;
   // Expired rows are already rejected on read; sweeping them here keeps the table from growing forever, and closes
-  // the sockets they still hold. Each sign-in sweeps more rows than it adds. Lazy: only a sweep that ends a row touches the context.
+  // the sockets they still hold. Each sign-in sweeps as many rows as it adds and the cron sweeps more (see
+  // `SWEEP_BATCH`). Lazy: only a sweep that ends a row touches the context.
   await sweepExpiredSessions(c.env, { waitUntil: (work) => c.executionCtx.waitUntil(work) }, now, SWEEP_BATCH.signIn);
   const cookie = hostCookie(c, SESSION_COOKIE);
   setCookie(c, cookie.name, id, { ...cookie.attributes, maxAge: SESSION_TTL_MS / 1000 });

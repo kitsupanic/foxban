@@ -118,6 +118,8 @@ function importRefusal({ status, body }: Reply): Refused {
   if (status === 403) return { kind: "refused", status: 403, error: "forbidden" };
   if (status === 503 && body.code === "access_change_pending") return ACCESS_CHANGING;
   if (status === 400) return { kind: "refused", status: 400, error: body.error ?? "destination column not found" };
+  // The destination board was deleted mid-transfer: stage and import both answer 410.
+  if (status === 410) return terminal(410, "destination board was deleted");
   if (status === 409) {
     if (body.code === TRANSFER_TERMINAL_CODE) return terminal(409, body.error ?? "transfer operation is no longer usable");
     return { kind: "refused", status: 409, error: body.error ?? "card transfer conflict" };

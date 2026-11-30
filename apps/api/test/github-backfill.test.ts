@@ -560,22 +560,14 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
       repo: REPO_NAME,
     }));
     fake.branches = [{ name: `${board.key}-1-work`, sha: "a".repeat(40) }];
-    const SMALL_ID = 102;
     await env.DB.exec("DELETE FROM github_backfill_queue");
-    await connectRepos(env, 7, [
-      { id: REPO_ID, fullName: REPO_NAME, private: false },
-      { id: SMALL_ID, fullName: `${OWNER}/small`, private: false },
-    ]);
-    await enqueueBackfill(env, [REPO_ID, SMALL_ID]);
-    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = CASE repo_id WHEN ${REPO_ID} THEN 1 ELSE 2 END`);
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await enqueueBackfill(env, [REPO_ID]);
 
-    // A single page bigger than the cap is still read; then the drain stops and claims nothing more.
+    // A single page bigger than the cap is still read; then the drain stops.
     await drainBackfill(env, OPS_CEILING, 1);
     expect(fake.pullRequests).toEqual(["open page 1 created desc"]);
-    expect(await queue()).toEqual([
-      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" },
-      { id: SMALL_ID, attempts: 0, at: 0, cursor: null },
-    ]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" }]);
 
     await drainBackfill(env, OPS_CEILING, 1);
     // The page before the resume point is read again (the list may have shifted), and the resume page despite the cap.
@@ -589,7 +581,40 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
     expect(await branchNames(board)).toEqual([`${board.key}-1-work`]);
     // The repo finished; only the overlap page was read twice.
     expect(fake.pullRequests.filter((call) => call.startsWith("open"))).toEqual(["open page 1 created desc", "open page 1 created desc", "open page 2 created desc"]);
-    expect((await queue()).map((row) => row.id)).toEqual([SMALL_ID]);
+    expect(await queue()).toEqual([]);
+  });
+
+  it("sends a paused repo to the back of the queue, so another due repo runs on the next drain", async () => {
+    const SMALL_ID = 102;
+    fake.pulls = Array.from({ length: 35 }, (_, index): FakePull => ({ number: index + 1, title: "open", state: "open", updated: daysAgo(1 + index), repo: REPO_NAME }));
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: SMALL_ID, fullName: `${OWNER}/small`, private: false },
+    ]);
+    await enqueueBackfill(env, [REPO_ID, SMALL_ID]);
+    // The big repo was queued first. A one-byte cap allows one list page per drain.
+    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = CASE repo_id WHEN ${REPO_ID} THEN 1 ELSE 2 END`);
+
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" },
+      { id: SMALL_ID, attempts: 0, at: 0, cursor: null },
+    ]);
+
+    // The big repo paused behind the small one: the small one takes this drain, and the big one waits its turn.
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" },
+      { id: SMALL_ID, attempts: 0, at: expect.any(Number), cursor: "closed:1" },
+    ]);
+
+    // Then they take turns.
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(await queue()).toEqual([
+      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "closed:1" },
+      { id: SMALL_ID, attempts: 0, at: expect.any(Number), cursor: "closed:1" },
+    ]);
   });
 
   it("starts over when the repo is queued again while it waits to resume", async () => {

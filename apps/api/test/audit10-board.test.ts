@@ -222,7 +222,7 @@ describe("board row bounds", () => {
     });
     expect(refused).toEqual({
       before: [null, null, null],
-      after: [expect.stringMatching(/20,000/), expect.stringMatching(/500/), expect.stringMatching(/20,000 in all/)],
+      after: [expect.stringMatching(/10,000/), expect.stringMatching(/500/), expect.stringMatching(/10,000 in all/)],
     });
   });
 

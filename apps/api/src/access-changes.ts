@@ -66,6 +66,7 @@ export const ACCESS_CHANGE_ABORT = {
   memberNotFound: "member not found",
   lastAdmin: "last workspace admin",
   inviteUnavailable: "invite unavailable",
+  memberNotPromoted: "member not promoted by invite",
   invalidPayload: "invalid payload",
 } as const;
 
@@ -589,22 +590,28 @@ async function evaluateCommit(
     }
     case "workspace-invite-accept": {
       const row = await env.DB.prepare(
-        `SELECT w.id AS workspaceId,wi.id AS inviteId
+        `SELECT w.id AS workspaceId,wi.id AS inviteId,wi.role AS inviteRole,wm.role AS actorRole
            FROM workspaces w
            LEFT JOIN workspace_invites wi ON wi.id=? AND wi.workspace_id=w.id AND wi.token_hash=?
                 AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}
+           LEFT JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=?
           WHERE w.id=?`,
       )
         .bind(
           payload.inviteId as string,
           payload.inviteHash as string,
           Date.now(),
+          op.actorId,
           payload.workspaceId as string,
         )
-        .first<{ workspaceId: string; inviteId: string | null }>();
+        .first<{ workspaceId: string; inviteId: string | null; inviteRole: string | null; actorRole: string | null }>();
       if (!row) return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       if (row.inviteId === null)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.inviteUnavailable };
+      // A plain member cannot take the admin role by accepting an admin invite: the
+      // insert below would be ignored and report a promotion that never happened.
+      if (row.actorRole === "member" && row.inviteRole === "admin")
+        return { ok: false, reason: ACCESS_CHANGE_ABORT.memberNotPromoted };
       return { ok: true, operator };
     }
     case "board-member-add":
@@ -928,10 +935,13 @@ function commitStatements(
           `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
             WHERE id=? AND phase='preparing' AND effect_started=0`,
         ).bind(resultJson, now, op.id),
+        // The actor now holds the invite's role (or admin): a member who raced in
+        // before this batch would otherwise commit as a promotion that never happened.
         assertion(
           env,
-          `EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?) AND ${committed}`,
-          [workspaceId, op.actorId, op.id],
+          `EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=? AND wm.user_id=?
+              AND (wm.role='admin' OR wm.role=(SELECT role FROM workspace_invites WHERE id=?))) AND ${committed}`,
+          [workspaceId, op.actorId, payload.inviteId as string, op.id],
         ),
         versionHeld,
       ];

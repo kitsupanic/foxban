@@ -667,7 +667,7 @@ export function applyMutation(
         cards:
           msg.kind === "subtask"
             ? state.cards.map((card) =>
-                card.id === msg.targetCardId ? { ...card, taskType: "subtask" } : card,
+                card.id === msg.targetCardId ? { ...card, taskType: "subtask", updatedAt: Date.now() } : card,
               )
             : state.cards,
         relations: [...state.relations, relation],
