@@ -281,8 +281,8 @@ describe("signup and login", () => {
     expect((await get("/me", `__Host-session=${value}`)).status).toBe(401);
   });
 
-  it("keeps the bare session cookie name, without Secure, on plain http (local development)", async () => {
-    const http = "http://foxban.test";
+  it("keeps the bare session cookie name, without Secure, on plain http loopback (local development)", async () => {
+    const http = "http://localhost";
     const response = await SELF.fetch(`${http}/auth/signup`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -295,6 +295,22 @@ describe("signup and login", () => {
     const cookie = header.split(";")[0]!;
     expect((await SELF.fetch(`${http}/me`, { headers: { cookie } })).status).toBe(200);
     expect((await SELF.fetch(`${http}/me`, { headers: { cookie: `__Host-${cookie}` } })).status).toBe(401);
+  });
+
+  it("uses only __Host- names on a real host answering plain http, so a planted bare session is ignored", async () => {
+    const http = "http://foxban.test";
+    const response = await SELF.fetch(`${http}/auth/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "real-host-http@foxban.test", name: "Real", password: PASSWORD }),
+    });
+    expect(response.status).toBe(200);
+    const header = response.headers.get("set-cookie")!;
+    expect(header).toMatch(/^__Host-session=[0-9a-f]{64};/);
+    expect(header).toContain("Secure");
+    const value = header.split(";")[0]!.slice("__Host-session=".length);
+    expect((await SELF.fetch(`${http}/me`, { headers: { cookie: `session=${value}` } })).status).toBe(401);
+    expect((await SELF.fetch(`${http}/me`, { headers: { cookie: `__Host-session=${value}` } })).status).toBe(200);
   });
 
   it("invalidates the session on logout", async () => {

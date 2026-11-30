@@ -207,19 +207,21 @@ export type AppEnv = {
   Variables: { user: SessionUser; board: AccessibleBoard };
 };
 
-export const SESSION_COOKIE = "session";
+const SESSION_COOKIE = "session";
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_TTL_MS = 30 * DAY_MS;
 
 /**
- * One of our cookies as this request names it, with the attributes that name needs. On https it is `__Host-<name>`, which a
- * browser keeps only when this host set it Secure, with Path=/ and no Domain: a sibling subdomain can set a `Domain=<parent>`
- * cookie, but never one of these, so it cannot fix a victim's session to its own account or plant a GitHub flow state.
- * Plain http (local development and tests, where a Secure cookie would be dropped) keeps the bare name. Every set, read and
- * delete of these cookies names them through this, so an https request never reads the bare name.
+ * One of our cookies as this request names it, with the attributes that name needs. It is `__Host-<name>`, which a browser
+ * keeps only when this host set it Secure, with Path=/ and no Domain: a sibling subdomain can set a `Domain=<parent>` cookie,
+ * but never one of these, so it cannot fix a victim's session to its own account or plant a GitHub flow state. Only a
+ * loopback host (local development, where a Secure cookie over http would be dropped) keeps the bare name; a real host
+ * answering plain http never authenticates, since a browser will not store a Secure cookie there. Every set, read and
+ * delete of these cookies names them through this, so a real host never reads the bare name.
  */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export function hostCookie(c: Context, name: string) {
-  const secure = new URL(c.req.url).protocol === "https:";
+  const secure = !LOOPBACK_HOSTS.has(new URL(c.req.url).hostname);
   return { name: secure ? `__Host-${name}` : name, attributes: { httpOnly: true, sameSite: "Lax", path: "/", secure } as const };
 }
 

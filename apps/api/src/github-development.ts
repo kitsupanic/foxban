@@ -48,7 +48,7 @@ function toDevelopmentPullRequest(repo: { id: number; fullName: string }, pr: z.
 }
 
 /** The boards that carry any of these board keys, as `{id, boardKey}` rows. */
-export async function boardsByKey(env: Env, boardKeys: string[]): Promise<Array<{ id: string; boardKey: string }>> {
+async function boardsByKey(env: Env, boardKeys: string[]): Promise<Array<{ id: string; boardKey: string }>> {
   if (boardKeys.length === 0) return [];
   const { results } = await env.DB.prepare("SELECT id, board_key AS boardKey FROM boards WHERE board_key IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify([...new Set(boardKeys)]))

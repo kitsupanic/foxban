@@ -342,12 +342,14 @@ function assertion(env: Env, expression: string, binds: unknown[]) {
   ).bind(...binds);
 }
 
+/** The columns an `OperationRow` is read from. */
+const OPERATION_COLUMNS = `id,actor_id AS actorId,kind,payload_json AS payloadJson,payload_hash AS payloadHash,
+  phase,outcome,result_json AS resultJson,notify_user_ids_json AS notifyUserIdsJson,
+  notified,effect_started AS effectStarted`;
+
 function readOperation(env: Env, id: string): Promise<OperationRow | null> {
   return env.DB.prepare(
-    `SELECT id,actor_id AS actorId,kind,payload_json AS payloadJson,payload_hash AS payloadHash,
-            phase,outcome,result_json AS resultJson,notify_user_ids_json AS notifyUserIdsJson,
-            notified,effect_started AS effectStarted
-       FROM access_change_operations WHERE id=?`,
+    `SELECT ${OPERATION_COLUMNS} FROM access_change_operations WHERE id=?`,
   )
     .bind(id)
     .first<OperationRow>();
@@ -1756,10 +1758,7 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
   // The (phase,notified,updated_at) index serves this as range scans: a bare
   // `phase<>'completed'` would read every settled row (the table's bulk) instead.
   const { results } = await env.DB.prepare(
-    `SELECT id,actor_id AS actorId,kind,payload_json AS payloadJson,payload_hash AS payloadHash,
-            phase,outcome,result_json AS resultJson,notify_user_ids_json AS notifyUserIdsJson,
-            notified,effect_started AS effectStarted
-       FROM access_change_operations
+    `SELECT ${OPERATION_COLUMNS} FROM access_change_operations
       WHERE phase IN ('preparing','committed','aborted') OR (phase='completed' AND notified=0)
       ORDER BY updated_at LIMIT ?`,
   )

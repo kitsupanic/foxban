@@ -392,10 +392,7 @@ export class AccessChangePendingError extends Error {
 }
 
 export function isAccessChangePending(error: unknown): boolean {
-  return (
-    error instanceof AccessChangePendingError ||
-    (error instanceof Error && error.message === ACCESS_CHANGE_PENDING)
-  );
+  return error instanceof Error && error.message === ACCESS_CHANGE_PENDING;
 }
 
 /** What the last authoritative metadata read says about a board's access. */

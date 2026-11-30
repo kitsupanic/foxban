@@ -234,8 +234,12 @@ export function boardClient(env: Env, boardId: string) {
       return data.objectKey || null;
     },
 
-    /** Leases the object key an upload is about to write, as `userId`; the board's answer (2xx when it admitted it, 503 while its access is changing). */
-    stageAttachment: (userId: string, attachment: { id: string; contentType: string; size: number }) => reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
+    /**
+     * Leases the object key an upload (or a transfer's copy, which names its `objectKey`) is about to write, as `userId`;
+     * the board's answer (2xx when it admitted it, 503 while its access is changing).
+     */
+    stageAttachment: (userId: string | undefined, attachment: { id: string; contentType: string; size: number; objectKey?: string }) =>
+      reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
 
     /** Queues the objects R2 holds for this board that its rows no longer own; true when the board accepted them. */
     async reconcileAttachments(objects: Array<{ key: string; attachmentId: string }>): Promise<boolean> {
@@ -260,9 +264,7 @@ export function boardClient(env: Env, boardId: string) {
         reply<ErrorBody & { receipt?: CardTransferReceipt }>(call("transferReceipt", { body })),
       abort: (body: RouteInput<"transferAbort">) =>
         reply<{ committed?: boolean; aborted?: boolean; receipt?: CardTransferReceipt }>(call("transferAbort", { body })),
-      /** `userId` is the actor the board admits; the transfer's coordinator passes it for stage and import. */
-      stage: (userId: string | undefined, attachment: { id: string; contentType: string; size: number; objectKey: string }) =>
-        reply<ErrorBody>(call("attachmentStage", { userId, body: attachment })),
+      /** `userId` is the actor the board admits; the transfer's coordinator passes it for import (and `stageAttachment`). */
       import: (userId: string | undefined, body: RouteInput<"transferImport">) =>
         reply<ErrorBody & { receipt?: CardTransferReceipt }>(call("transferImport", { userId, body })),
     },

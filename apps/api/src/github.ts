@@ -4,11 +4,11 @@
 import type { DevelopmentPullRequest } from "@foxban/shared";
 import { base64Url, fromBase64 } from "./base64url";
 
-export interface GitHubRepositoryRef {
+interface GitHubRepositoryRef {
   defaultBranch: string;
 }
 
-export interface GitHubBranchRef {
+interface GitHubBranchRef {
   name: string;
   url: string;
   sha: string;
@@ -543,7 +543,7 @@ export function pullRequestState(pr: { state: "open" | "closed"; draft?: boolean
 }
 
 /** A parsed pull request reference: bare numbers have no owner/repository of their own. */
-export interface PullRequestReference {
+interface PullRequestReference {
   number: number;
   owner: string | null;
   repo: string | null;

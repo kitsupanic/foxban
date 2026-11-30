@@ -525,6 +525,26 @@ test("an upload that finishes after its target was deleted leaves an orphaned re
   expect(second.thread.getState()).toMatchObject({ orphanedReply: null, hasWork: false });
 });
 
+test("an upload into a reply whose root becomes a tombstone keeps the composer and its draft", async () => {
+  const root = comment("c1", "Root");
+  const { env, thread } = setup([root, comment("r1", "Reply", "c1")]);
+  thread.startReply(root);
+  thread.setReplyDraft("See");
+  const upload = thread.uploadReplyImage(png());
+  // A peer deletes the root; its reply keeps it as a tombstone, which still takes replies.
+  env.comments = [tombstone("c1"), comment("r1", "Reply", "c1")];
+  thread.reconcile();
+  env.uploads[0].resolve(UPLOADED);
+  await expect(upload).resolves.toEqual(UPLOADED);
+  expect(thread.getState()).toMatchObject({ replyingCommentId: "c1", replyingRootId: "c1", replyDraft: "See", replyUploading: false, orphanedReply: null });
+
+  // A failed upload there keeps the composer open too.
+  const failing = thread.uploadReplyImage(png());
+  env.uploads[1].reject(new Error("Upload failed."));
+  await expect(failing).rejects.toThrow("Upload failed.");
+  expect(thread.getState()).toMatchObject({ replyingCommentId: "c1", replyDraft: "See", orphanedReply: null });
+});
+
 test("a reply upload refuses a non-image, fails when the composer moved on, and keeps typed text when its target vanished", async () => {
   const root = comment("c1", "Root");
   const other = comment("c2", "Other");

@@ -51,6 +51,23 @@ describe("shared workspaces",()=>{
     expect(await metadata.json()).toMatchObject({id:board.id,workspaceId:destination.id,accessMode:"restricted",accessVersion:1});
   });
 
+  it("refuses an admin invite to a plain member instead of silently keeping them a member",async()=>{
+    const admin=await signup(`admin-promote-${crypto.randomUUID()}@foxban.test`);
+    const accountInvite=(await(await request("/invites","POST",{},admin)).json<{token:string}>()).token;
+    const memberEmail=`member-promote-${crypto.randomUUID()}@example.test`,member=await signup(memberEmail,accountInvite);
+    const workspace=(await(await request("/workspaces","POST",{name:"Promote"},admin)).json<{workspace:{id:string}}>()).workspace;
+    const invite=async(role:string)=>(await(await request(`/workspaces/${workspace.id}/invites`,"POST",{role},admin)).json<{token:string}>()).token;
+    const accept=async(token:string,session:string)=>request(`/workspaces/${workspace.id}/invites/accept`,"POST",{token,operationId:crypto.randomUUID()},session);
+    expect((await accept(await invite("member"),member)).status).toBe(200);
+    const refused=await accept(await invite("admin"),member);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({error:expect.stringContaining("Ask an admin to make you an admin")});
+    expect((await env.DB.prepare("SELECT role FROM workspace_members WHERE workspace_id=? AND user_id=(SELECT id FROM users WHERE email=?)").bind(workspace.id,memberEmail).first<{role:string}>())?.role).toBe("member");
+    // A member invite to a member, and any invite to an admin, are still a no-op success.
+    expect((await accept(await invite("member"),member)).status).toBe(200);
+    expect((await accept(await invite("admin"),admin)).status).toBe(200);
+  });
+
   it("keeps a workspace discoverable for a member whose only boards are hidden",async()=>{
     const admin=await signup(`admin-discovery-${crypto.randomUUID()}@foxban.test`);
     const accountInvite=(await(await request("/invites","POST",{},admin)).json<{token:string}>()).token;

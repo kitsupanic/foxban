@@ -478,7 +478,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         if (replyGeneration !== capturedGeneration || replyingCommentId !== capturedTargetId) {
           throw new Error("Reply composer target changed or closed before upload completed.");
         }
-        const targetStillExists = capturedTargetId ? env.comments().some((c) => c.id === capturedTargetId && !c.deleted) : false;
+        const targetStillExists = capturedTargetId ? env.comments().some((c) => c.id === capturedTargetId) : false;
         if (!targetStillExists && capturedTargetId !== null) {
           // Target was deleted by peer while upload was in flight.
           // Form exact markdown embed using the current live reply draft.
@@ -493,7 +493,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         return result;
       } catch (err) {
         const targetId = replyingCommentId ?? capturedTargetId;
-        const targetStillExists = targetId ? env.comments().some((c) => c.id === targetId && !c.deleted) : true;
+        const targetStillExists = targetId ? env.comments().some((c) => c.id === targetId) : true;
         if (!targetStillExists && capturedTargetId !== null) {
           if (replyDraft.trim() !== "") {
             orphanedReply ??= { text: replyDraft };

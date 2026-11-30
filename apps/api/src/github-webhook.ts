@@ -109,8 +109,7 @@ async function handleInstallation(
     if ((await refreshConnectedRepos(env)) === null) throw error;
     return "applied";
   }
-  await connectRepos(env, installation.id, added);
-  await enqueueBackfill(env, added.map((repo) => repo.id));
+  await connectRepos(env, installation.id, added, added.map((repo) => repo.id));
   return "applied";
 }
 
