@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { hasYouTubeVideo } from "../src/lib/youtube";
+import { YOUTUBE_CACHE_CHAR_LIMIT, hasYouTubeVideo, isBareYouTubeLink } from "../src/lib/youtube";
 
 test("a bare YouTube link on its own line is a video", () => {
   expect(hasYouTubeVideo("Intro\n\nhttps://youtu.be/dQw4w9WgXcQ")).toBe(true);
@@ -27,4 +27,19 @@ test("a YouTube link inside prose, or a non-YouTube link, is not a video", () =>
 test("the answer is the same on a repeated call (cached)", () => {
   const text = "> https://youtu.be/dQw4w9WgXcQ";
   expect(hasYouTubeVideo(text)).toBe(hasYouTubeVideo(text));
+});
+
+test("a bare YouTube link is one whose label is its own address, with or without the scheme", () => {
+  const href = "https://youtu.be/dQw4w9WgXcQ";
+  expect(isBareYouTubeLink(href, href)).toBe(true);
+  expect(isBareYouTubeLink(href, " youtu.be/dQw4w9WgXcQ ")).toBe(true);
+  expect(isBareYouTubeLink(href, "my video")).toBe(false);
+  expect(isBareYouTubeLink("https://example.com/x", "https://example.com/x")).toBe(false);
+});
+
+test("large descriptions keep answering correctly past the cache's character budget", () => {
+  const padding = "y".repeat(100_000);
+  for (let i = 0; i <= YOUTUBE_CACHE_CHAR_LIMIT / padding.length + 1; i++) {
+    expect(hasYouTubeVideo(`${padding}${i}\n\nhttps://youtu.be/dQw4w9WgXcQ`)).toBe(true);
+  }
 });

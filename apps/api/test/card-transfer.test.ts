@@ -2,6 +2,8 @@ import { TRANSFER_TERMINAL_CODE } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
 import type { PreparedCardTransferBundle } from "../src/board-do";
 import {
+  MAX_TRANSFER_ATTACHMENTS,
+  MAX_TRANSFER_BUNDLE_CHARS,
   run,
   settle,
   type DestinationParticipant,
@@ -97,7 +99,23 @@ describe("CardTransfer.run", () => {
 
     // Attachments (a compensated failure: the fence aborted the id and the lock was released, so the refusal is terminal)
     { name: "stage fails: fence and release", inject: { stage: r(500) }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
+    { name: "stage: access changing", inject: { stage: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
+    { name: "stage: forbidden", inject: { stage: r(403) }, outcome: refused(403, "forbidden", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
     { name: "copy fails: fence and release", inject: { copy: false }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("copy"), "release"] },
+
+    // Bundle bounds: refused before anything is staged, and the lock released
+    {
+      name: "too many attachments: refused before staging",
+      inject: { prepare: r(200, { bundle: { ...bundle(), attachments: Array.from({ length: MAX_TRANSFER_ATTACHMENTS + 1 }, (_, i) => ({ id: `a${i}`, contentType: "image/png", size: 1, objectKey: `src/a${i}` })) } }) },
+      outcome: refused(409, `This card has too many attachments to move (${MAX_TRANSFER_ATTACHMENTS} max). Delete some first.`, TRANSFER_TERMINAL_CODE),
+      calls: ["receipt", "prepare", "abort", "release"],
+    },
+    {
+      name: "bundle too large: refused before staging",
+      inject: { prepare: r(200, { bundle: { ...bundle(), comments: [{ body: "x".repeat(MAX_TRANSFER_BUNDLE_CHARS) }] } }) },
+      outcome: refused(409, "This card has too much history to move. Delete some comments first.", TRANSFER_TERMINAL_CODE),
+      calls: ["receipt", "prepare", "abort", "release"],
+    },
 
     // Import
     { name: "import: column gone", inject: { import: r(400, { error: "destination column not found" }) }, outcome: refused(400, "destination column not found", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },

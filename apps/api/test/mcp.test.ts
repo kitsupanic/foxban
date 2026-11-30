@@ -3,6 +3,7 @@ import { SELF, applyD1Migrations, env, runInDurableObject } from "cloudflare:tes
 import { firstWorkspaceId } from "./first-workspace";
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { CARD_COMMENT_LIMIT } from "../src/mutation-gate";
 import {
   INTERNAL_BOARD_ID_HEADER,
   INTERNAL_CAN_MANAGE_COLUMNS_HEADER,
@@ -1054,6 +1055,31 @@ describe("MCP subtask completion", () => {
         name: "complete_subtask",
         arguments: { board: { id: board.id }, operationKey: crypto.randomUUID(), task: { id: childId }, done: true },
       })).structuredContent, "column_not_found", "The board has no starting and completed columns yet.");
+      expect(await boardCounts(board.id)).toEqual(before);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("refuses an agent's comment past the card's comment bound, like the board does", async () => {
+    const { board, token, userId } = await fixture();
+    const columnId = crypto.randomUUID();
+    const cardId = crypto.randomUUID();
+    await seedColumn(board.id, columnId, userId);
+    await seedCard(board.id, userId, columnId, cardId, "Busy task", "a0");
+    await boardState(board.id, (sql) => sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+       INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at)
+       SELECT 'old-' || i, ?, ?, NULL, 0, 'x', 1, 1 FROM n`,
+      CARD_COMMENT_LIMIT, cardId, userId,
+    ));
+    const before = await boardCounts(board.id);
+    const client = await connectClient("comment-bound", token);
+    try {
+      expectFailure((await client.callTool({
+        name: "add_comment",
+        arguments: { board: { id: board.id }, operationKey: crypto.randomUUID(), task: { id: cardId }, body: "Run 1001" },
+      })).structuredContent, "forbidden", "This task holds the most comments it can (1,000). Delete some first.");
       expect(await boardCounts(board.id)).toEqual(before);
     } finally {
       await client.close();

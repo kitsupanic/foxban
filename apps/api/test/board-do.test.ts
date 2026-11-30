@@ -39,7 +39,7 @@ import { PreparedCardTransferBundleSchema } from "../src/board-do";
 import { boardDestination, boardSource, run as runCardTransfer } from "../src/card-transfer";
 import { REBALANCE_KEY_LENGTH } from "../src/board-mutations";
 import { CARD_ACTIVITY_PAGE_SIZE } from "../src/activity";
-import { BOARD_DESCRIPTION_MAX_BYTES, COMMENT_TIME_TOLERANCE_MS } from "../src/mutation-gate";
+import { BOARD_DESCRIPTION_MAX_BYTES, CARD_COMMENT_LIMIT, COMMENT_TIME_TOLERANCE_MS } from "../src/mutation-gate";
 import { pausedD1 } from "./paused-d1";
 import type { z } from "zod";
 beforeAll(async () => {
@@ -3335,7 +3335,7 @@ describe("BoardDO activity edge cases", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
           .toArray()[0]?.value,
     );
-    expect(version).toBe(32);
+    expect(version).toBe(33);
   });
 });
 
@@ -6016,6 +6016,51 @@ describe("BoardDO card details", () => {
     expect(await countDurableRows("board-comment-clock", "SELECT COUNT(*) AS n FROM comments WHERE body = 'edited'")).toBe(1);
   });
 
+  it("refuses a fractional comment time, which no comments page cursor could name", async () => {
+    const a = await connect("board-comment-fraction");
+    await snapshotOf(a);
+    await seedCard(a, "cf");
+    a.send({
+      type: "comment.create", mutationId: "cf-half", id: "cf-half", cardId: "card-1", authorId: "test-user", parentCommentId: null, body: "hi", createdAt: Date.now() + 0.5,
+    });
+    expect((await awaitError(a, "cf-half")).message).toMatch(/createdAt/);
+    a.send({
+      type: "comment.create", mutationId: "cf-ok", id: "cf-ok", cardId: "card-1", authorId: "test-user", parentCommentId: null, body: "hi", createdAt: Date.now(),
+    });
+    await awaitBroadcast(a, "cf-ok");
+    a.send({ type: "comment.update", mutationId: "cf-edit", id: "cf-ok", cardId: "card-1", body: "edited", updatedAt: Date.now() + 0.25 });
+    expect((await awaitError(a, "cf-edit")).message).toMatch(/updatedAt/);
+    expect(await countDurableRows("board-comment-fraction", "SELECT COUNT(*) AS n FROM comments WHERE created_at != CAST(created_at AS INTEGER) OR body = 'edited'")).toBe(0);
+  });
+
+  it("refuses a comment past the per-card bound; a retry of a stored one still passes", async () => {
+    const board = "board-comment-bound";
+    const a = await connect(board);
+    await snapshotOf(a);
+    await seedCard(a, "cb");
+    await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at)
+         SELECT 'old-' || i, 'card-1', 'test-user', NULL, 0, 'x', ?, ? FROM n`,
+        CARD_COMMENT_LIMIT, T0, T0,
+      );
+    });
+    const create = (mutationId: string, id: string) => ({
+      type: "comment.create", mutationId, id, cardId: "card-1", authorId: "test-user", parentCommentId: null, body: "one more", createdAt: Date.now(),
+    });
+    a.send(create("cb-over", "cb-over"));
+    expect((await awaitError(a, "cb-over")).message).toBe("This task holds the most comments it can (1,000). Delete some first.");
+    // A retry of a stored comment adds nothing, so the bound does not answer it: `apply` does.
+    a.send(create("cb-retry", "old-1"));
+    expect((await awaitError(a, "cb-retry")).message).not.toMatch(/most comments/);
+    a.send({ type: "comment.delete", mutationId: "cb-free", id: "old-1", cardId: "card-1" });
+    await awaitBroadcast(a, "cb-free");
+    a.send(create("cb-fits", "cb-fits"));
+    await awaitBroadcast(a, "cb-fits");
+    expect(await countDurableRows(board, "SELECT COUNT(*) AS n FROM comments")).toBe(CARD_COMMENT_LIMIT);
+  });
+
   it("changes only the body and updatedAt on comment.update", async () => {
     const a = await connect("board-comment-update");
     await snapshotOf(a);
@@ -6887,7 +6932,7 @@ describe("BoardDO card details", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
         .toArray()[0]?.value,
     );
-    expect(version).toBe(32);
+    expect(version).toBe(33);
 
     // The restarted instance still writes: the tables survived intact.
     b.send({
@@ -6981,7 +7026,7 @@ describe("BoardDO card details", () => {
         },
       );
 
-      expect(version).toBe(32);
+      expect(version).toBe(33);
       expect(columnNames).toContain("archived_at");
       expect(columnNames).toContain("archived_column_title");
       expect(columnNames).toContain("subtask_done");
@@ -11213,5 +11258,33 @@ describe("transfer settlement on the source board", () => {
     expect(await prepared.json()).toEqual({ prepared: true });
     expect(await accessState()).toEqual({ generation: 1, pendingOperationId: operationId, frozen: 1 });
     expect(await s.facts()).toEqual({ card: true, lock: false, op: "aborted" });
+  });
+});
+
+describe("comment time migration (ADR 0098)", () => {
+  it("floors comment times stored as fractions", async () => {
+    const board = "comment-time-floor";
+    const initial = await connect(board);
+    await snapshotOf(initial);
+    initial.close();
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const version = sql.exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'").one().value;
+      sql.exec(
+        "INSERT INTO comments(id, card_id, author_id, body, created_at, updated_at) VALUES ('frac', 'card', 'user', 'hi', 1700000000000.75, 1700000000123.5)",
+      );
+      sql.exec("UPDATE meta SET value = ? WHERE key = 'schema_version'", version - 1);
+    });
+    await expect(runInDurableObject(stub, (_instance, state) => state.abort("restart"))).rejects.toThrow();
+    await snapshotOf(await connect(board));
+    const row = await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) =>
+      state.storage.sql
+        .exec<{ createdAt: number; updatedAt: number; createdType: string }>(
+          "SELECT created_at AS createdAt, updated_at AS updatedAt, typeof(created_at) AS createdType FROM comments WHERE id = 'frac'",
+        )
+        .one(),
+    );
+    expect(row).toEqual({ createdAt: 1700000000000, updatedAt: 1700000000123, createdType: "integer" });
   });
 });

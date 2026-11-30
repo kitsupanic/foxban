@@ -149,6 +149,14 @@ export function boardClient(env: Env, boardId: string) {
       return CardDevelopmentReadSchema.parse(await response.json());
     },
 
+    /** Forgets a card's old (ADR 0041) link to a pull request GitHub says can never be adopted. Throws when the board cannot answer. */
+    async dropLegacyPullRequest(cardId: string, pullRequest: { repositoryId: number; number: number }): Promise<void> {
+      const response = await call("legacyPullRequestDrop", { params: { cardId }, body: pullRequest });
+      // A board deleted since the read holds nothing to forget.
+      if (response.status === 410) return;
+      if (!response.ok) throw new Error(`board ${boardId} could not drop an old pull request link: ${response.status}`);
+    },
+
     /**
      * One page of a card's immutable activity, newest page first and each page in sequence order (empty for an
      * unknown card). `nextBefore` is the `before` for the older page, null on the oldest; the first page also names the card's creator and assignees. Throws when the board cannot answer (`BoardRetryError` for its 503).

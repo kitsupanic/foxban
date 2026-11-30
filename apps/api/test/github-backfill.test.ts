@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OPS_CEILING, drainBackfill } from "../src/github-backfill";
 import { connectRepos, disconnectRepos, enqueueBackfill } from "../src/github-repos";
 import { API, ORIGIN, OWNER, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
@@ -402,6 +402,40 @@ describe("GitHub's rate limits", () => {
     // Storage is shared between tests: the next one starts from an empty queue, not this held repo.
     await env.DB.exec("DELETE FROM github_backfill_queue");
   });
+
+  it("holds every queued repo of the installation until the limit passes, without counting attempts against the others", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    const SMALL_ID = 102;
+    const LATER_ID = 103;
+    const ELSEWHERE_ID = 104;
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: SMALL_ID, fullName: `${OWNER}/small`, private: false },
+    ]);
+    // Another installation's token has its own limit, so its repo stays due.
+    await connectRepos(env, 9, [{ id: ELSEWHERE_ID, fullName: "elsewhere/repo", private: false }]);
+    const later = Date.now() + 10 * 3_600_000;
+    await env.DB.exec(
+      `INSERT INTO github_backfill_queue(repo_id, queued_at, run_after, attempts) VALUES (${REPO_ID}, 1, 0, 0), (${SMALL_ID}, 2, 0, 2), (${LATER_ID}, 3, ${later}, 1), (${ELSEWHERE_ID}, 4, 0, 0)`,
+    );
+    fake.limit = { retryAfter: 120 };
+
+    await drainBackfill(env);
+    const rows = (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; at: number }>()).results;
+    // The refused repo and the one behind it wait out Retry-After; a repo held longer keeps its hold; no attempts change.
+    expect(rows.map(({ id, attempts }) => ({ id, attempts }))).toEqual([
+      { id: REPO_ID, attempts: 0 },
+      { id: SMALL_ID, attempts: 2 },
+      { id: LATER_ID, attempts: 1 },
+      { id: ELSEWHERE_ID, attempts: 0 },
+    ]);
+    expect(rows[0].at).toBeGreaterThan(Date.now() + 110_000);
+    expect(rows[1].at).toBe(rows[0].at);
+    expect(rows[2].at).toBe(later);
+    expect(rows[3].at).toBe(0);
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await env.DB.prepare("DELETE FROM github_repos WHERE repo_id = ?").bind(ELSEWHERE_ID).run();
+  });
 });
 
 describe("a repo whose backfill keeps failing", () => {
@@ -567,6 +601,55 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
   });
 });
 
+describe("the drain's time budget (waitUntil is cut off around 30 s)", () => {
+  const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, cursor FROM github_backfill_queue ORDER BY repo_id").all()).results;
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("pauses a slow repo before its next list page with a saved cursor, and each drain resumes and moves on", async () => {
+    const board = await newBoard(1);
+    fake.pulls = Array.from({ length: 35 }, (_, index): FakePull => ({
+      number: index + 1,
+      title: index === 0 ? `${board.key}-1 oldest` : "open",
+      state: "open",
+      updated: daysAgo(1 + index),
+      repo: REPO_NAME,
+    }));
+    fake.branches = [{ name: `${board.key}-1-work`, sha: "b".repeat(40) }];
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await enqueueBackfill(env, [REPO_ID]);
+
+    // Every PR list page takes 25 s of GitHub's time: more than a drain's whole budget.
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    const fakeFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fakeFetch(input, init);
+      if (String(input instanceof Request ? input.url : input).includes("/pulls?state=")) skew += 25_000;
+      return response;
+    }) as typeof fetch;
+
+    await drainBackfill(env);
+    expect(fake.pullRequests).toEqual(["open page 1 created desc"]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "open:2" }]);
+
+    // The page before the resume point is read again, and the resume page whatever the time, so the drain moves on.
+    await drainBackfill(env);
+    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc", "open page 2 created desc"]);
+    expect(await prNumbers(board)).toEqual([1]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "closed:1" }]);
+
+    await drainBackfill(env);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "branches:1" }]);
+    await drainBackfill(env);
+    expect(await branchNames(board)).toEqual([`${board.key}-1-work`]);
+    expect(await queue()).toEqual([]);
+  });
+});
+
 describe("the free plan's subrequest cap", () => {
   const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; at: number }>()).results;
 
@@ -630,10 +713,11 @@ describe("a repo queued again while its backfill runs", () => {
 
     await drainBackfill(env);
     expect(await states(board)).toEqual(["open"]);
-    expect(await queue()).toEqual([
-      { id: REPO_ID, attempts: 0, at: 0 },
-      { id: OTHER_ID, attempts: 0, at: expect.any(Number) },
-    ]);
+    // The row is kept as fresh work; the rate limit holds the installation's queued repos, so it waits out Retry-After with the other repo.
+    const [kept, other] = await queue();
+    expect(kept).toEqual({ id: REPO_ID, attempts: 0, at: other.at });
+    expect(other).toMatchObject({ id: OTHER_ID, attempts: 0 });
+    expect(other.at).toBeGreaterThan(Date.now() + 110_000);
 
     fake.limit = null;
     await env.DB.exec("UPDATE github_backfill_queue SET run_after = 0");

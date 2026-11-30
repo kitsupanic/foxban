@@ -534,7 +534,8 @@ const clientMessages = [
     authorId: Identifier,
     parentCommentId: Identifier.nullable(),
     body: CommentBody,
-    createdAt: z.number(),
+    /** Whole milliseconds: it is the comments page cursor's first half, which the Worker reads as digits. */
+    createdAt: z.number().int(),
   }),
   z.strictObject({
     type: z.literal("comment.update"),
@@ -543,7 +544,7 @@ const clientMessages = [
     /** Must name the comment's own card: a peer without the card's comments loaded routes the frame by it (ADR 0078). */
     cardId: Identifier,
     body: CommentBody,
-    updatedAt: z.number(),
+    updatedAt: z.number().int(),
   }),
   z.strictObject({
     type: z.literal("comment.delete"),

@@ -41,9 +41,9 @@ import {
 } from "./internal-headers";
 import { readCardActivities, readCardActivityPage } from "./activity";
 import {
+  cardFamily,
   completionFor,
   isCompleted,
-  loadFamily,
 } from "./subtask-family";
 import {
   ARCHIVED_CARD_LIST_SELECT,
@@ -58,6 +58,7 @@ import {
   readCardCommentsPage,
   rolesExplicit,
   runMutation,
+  withSubtaskDone,
   setWorkflowRoles,
   type ArchivedCardRow,
   type HeldRoutes,
@@ -85,6 +86,7 @@ import {
   readLegacyAssociations,
   unlinkBranchFromCard,
   unlinkPullRequestFromCard,
+  dropLegacyAssociation,
   writeBranch,
   writePullRequest,
 } from "./development-info";
@@ -746,6 +748,11 @@ const MIGRATIONS: MigrationStep[][] = [
     addColumnIfNotExists("attachment_cleanup", "content_type", "TEXT"),
     addColumnIfNotExists("attachment_cleanup", "size", "INTEGER"),
   ],
+  [
+    // Comment times are whole milliseconds since ADR 0098; rows stored before then may be fractional and break the comment cursor.
+    `UPDATE comments SET created_at = CAST(created_at AS INTEGER) WHERE created_at <> CAST(created_at AS INTEGER)`,
+    `UPDATE comments SET updated_at = CAST(updated_at AS INTEGER) WHERE updated_at <> CAST(updated_at AS INTEGER)`,
+  ],
 ];
 
 type McpMutationRequest = {
@@ -1095,6 +1102,7 @@ export class BoardDO extends DurableObject<Env> {
     writeBack: ({ params }) => this.readWriteBackCard(params.cardId),
     boardDevelopment: () => Response.json({ cards: readBoardPullRequests(this.ctx.storage.sql) } satisfies BoardDevelopment),
     cardDevelopment: ({ params }) => this.readCardDevelopment(params.cardId),
+    legacyPullRequestDrop: ({ params }, input) => this.dropLegacyPullRequest(params.cardId, input),
     cardActivity: ({ request, params }) => {
       const raw = new URL(request.url).searchParams.get("before");
       const before = raw === null ? null : Number(raw);
@@ -1426,6 +1434,12 @@ export class BoardDO extends DurableObject<Env> {
       branches: readCardBranches(sql, cardId),
       legacy: readLegacyAssociations(sql, cardId),
     });
+  }
+
+  /** The Worker found an old association that can never be adopted: forget it. Nothing on the wire showed it. */
+  private dropLegacyPullRequest(cardId: string, input: RouteInput<"legacyPullRequestDrop">): Response {
+    const dropped = dropLegacyAssociation(this.ctx.storage.sql, cardId, input.repositoryId, input.number);
+    return Response.json({ dropped });
   }
 
   private async acceptPullRequestWrite(boardId: string, input: RouteInput<"pullRequestWrite">): Promise<Response> {
@@ -3139,8 +3153,8 @@ export class BoardDO extends DurableObject<Env> {
     const task = this.taskRecord(cardId, input.board);
     if (task === null) throw new MutationRefusal("task_not_found", "Task not found.");
     const sql = this.ctx.storage.sql;
-    const hierarchy = loadFamily(sql, "retained");
-    const parentId = hierarchy.parentByChild.get(cardId);
+    const family = cardFamily(sql, cardId, "retained");
+    const parentId = family.parentId;
     const parentSummary = parentId ? this.taskSummary(parentId, input.board) : null;
     const commentsLimit = input.comments?.limit ?? 10;
     const checklistLimit = input.checklist?.limit ?? 50;
@@ -3208,8 +3222,7 @@ export class BoardDO extends DurableObject<Env> {
       checklist.push(row);
       checklistBytes += bytes;
     }
-    const childIds = hierarchy.childrenByParent.get(cardId) ?? [];
-    const childRecords = childIds
+    const childRecords = family.childIds
       .map((id) => this.taskSummary(id, input.board))
       .filter((record): record is z.infer<typeof TaskSummarySchema> => record !== null)
       .sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -3644,15 +3657,7 @@ export class BoardDO extends DurableObject<Env> {
       ...(activities.length ? [JSON.stringify({ type: "activity.recorded", mutationId: message.mutationId, activities } satisfies ServerMessage)] : []),
       ...(rebalanced ? [JSON.stringify(rebalanced satisfies ServerMessage)] : []),
     ];
-    const state = this.policyBoundary();
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        for (const frame of frames) this.sendFrame(socket, frame, state);
-      } catch {
-        // A socket that missed a frame must not stay open silently behind: closing it makes the client reconnect for the authoritative snapshot.
-        closeForResync(socket);
-      }
-    }
+    this.sendToAll(frames);
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -3814,12 +3819,12 @@ export class BoardDO extends DurableObject<Env> {
         )
         .toArray()
         // An active card's done flag is its column's, read in the same query.
-        .map((row) => ({ ...row, subtaskDone: row.subtaskDone === 1 })),
+        .map(withSubtaskDone),
       archivedCards: sql
         // No description: nothing shows an archived card's text, and `card.restored` brings it back (ADR 0089).
         .exec<ArchivedCardRow>(`${ARCHIVED_CARD_LIST_SELECT} WHERE archived_at IS NOT NULL`)
         .toArray()
-        .map((row) => ({ ...row, subtaskDone: row.subtaskDone === 1 })),
+        .map(withSubtaskDone),
       // `done` is an INTEGER column; the wire type is a boolean.
       checklistItems: sql
         .exec<Omit<ChecklistItem, "done"> & { done: number }>(
@@ -3923,13 +3928,18 @@ export class BoardDO extends DurableObject<Env> {
 
   /** Best-effort fan-out: a socket that dies mid-loop must not abort the rest. The message is serialized once, not per socket: a snapshot is megabytes. */
   private broadcast(message: ServerMessage): void {
-    const raw = JSON.stringify(message);
+    this.sendToAll([JSON.stringify(message)]);
+  }
+
+  /** Sends the frames, in order, to every socket. */
+  private sendToAll(frames: string[]): void {
     // One policy read per fan-out, not per socket: nothing in the loop yields or writes it.
     const state = this.policyBoundary();
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        this.sendFrame(socket, raw, state);
+        for (const frame of frames) this.sendFrame(socket, frame, state);
       } catch {
+        // A socket that missed a frame must not stay open silently behind: closing it makes the client reconnect for the authoritative snapshot.
         closeForResync(socket);
       }
     }

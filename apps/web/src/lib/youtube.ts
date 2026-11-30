@@ -78,12 +78,13 @@ function isBareYouTubeParagraph(node: Extract<MdNode, { type: "paragraph" }>): b
   ) {
     return false;
   }
-  const href = linkNode.url;
-  const label = linkNode.children[0].value.trim();
-  return (
-    (label === href || label === href.replace(/^https?:\/\//i, "")) &&
-    parseYouTubeUrl(href) !== null
-  );
+  return isBareYouTubeLink(linkNode.url, linkNode.children[0].value);
+}
+
+/** A link written as its own address (with or without the scheme) to a YouTube video: the one kind the editor embeds. */
+export function isBareYouTubeLink(href: string, label: string): boolean {
+  const text = label.trim();
+  return (text === href || text === href.replace(/^https?:\/\//i, "")) && parseYouTubeUrl(href) !== null;
 }
 
 // Paragraphs embed at any depth (quotes, list items), so the walk does too, except where the renderer
@@ -99,9 +100,11 @@ function containsYouTubeParagraph(nodes: readonly MdNode[], tight = false): bool
   });
 }
 
-// Must exceed the largest board: a full clear mid-render re-parses every card on each pass.
-const YOUTUBE_CACHE_LIMIT = 5000;
+// Bounded by the characters it holds, since a key is a whole description (up to 100 KB). Must exceed the
+// largest board's descriptions (16 MiB in all): a full clear mid-render re-parses every card on each pass.
+export const YOUTUBE_CACHE_CHAR_LIMIT = 16 * 1024 * 1024;
 const youTubeCache = new Map<string, boolean>();
+let youTubeCacheChars = 0;
 
 /** Cached by description: card faces ask on every render and parsing markdown is the cost. */
 export function hasYouTubeVideo(description: string): boolean {
@@ -119,8 +122,12 @@ export function hasYouTubeVideo(description: string): boolean {
   } catch {
     // Unparseable text embeds nothing.
   }
-  if (youTubeCache.size >= YOUTUBE_CACHE_LIMIT) youTubeCache.clear();
+  if (youTubeCacheChars + description.length > YOUTUBE_CACHE_CHAR_LIMIT) {
+    youTubeCache.clear();
+    youTubeCacheChars = 0;
+  }
   youTubeCache.set(description, found);
+  youTubeCacheChars += description.length;
   return found;
 }
 

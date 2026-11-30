@@ -12,7 +12,7 @@ import { Textarea } from "./ui/textarea";
 import { isAttachmentImageSrc } from "../lib/markdown-image";
 import { isComposing } from "../lib/keyboard";
 import { skipXmlMarkup } from "../lib/xml-scan";
-import { parseYouTubeUrl, type YouTubeVideo } from "../lib/youtube";
+import { isBareYouTubeLink, parseYouTubeUrl, type YouTubeVideo } from "../lib/youtube";
 import { YouTubeEmbed } from "./YouTubeEmbed";
 
 const IMAGE_ACCEPT = ATTACHMENT_POLICY.previewableImageContentTypes.join(",");
@@ -547,10 +547,7 @@ const youtubeParagraphRenderer: Components["p"] = ({ node, children, ...props })
     linkNode.children[0]?.type === "text"
   ) {
     const href = linkNode.properties.href;
-    const label = linkNode.children[0].value.trim();
-    if (label === href || label === href.replace(/^https?:\/\//i, "")) {
-      video = parseYouTubeUrl(href);
-    }
+    if (isBareYouTubeLink(href, linkNode.children[0].value)) video = parseYouTubeUrl(href);
   }
 
   if (video) {

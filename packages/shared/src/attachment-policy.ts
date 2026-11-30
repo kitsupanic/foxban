@@ -15,15 +15,7 @@ export function normalizeAttachmentContentType(value: string | null | undefined)
 }
 
 export function isPreviewableImageContentType(contentType: string): boolean {
-  switch (contentType) {
-    case "image/png":
-    case "image/jpeg":
-    case "image/gif":
-    case "image/webp":
-      return true;
-    default:
-      return false;
-  }
+  return (ATTACHMENT_POLICY.previewableImageContentTypes as readonly string[]).includes(contentType);
 }
 
 export function attachmentMaxBytes(contentType: string): number {

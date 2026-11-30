@@ -103,6 +103,15 @@ function prepareRefusal({ status, body }: Reply): Refused {
   return failed("could not prepare card transfer");
 }
 
+/**
+ * Each attachment costs about three subrequests in the one invocation that runs the saga (stage, R2 get,
+ * R2 put) and the Worker limit is about 1000, so a card past this could never move and every retry would
+ * copy everything again. Refused before anything is copied.
+ */
+export const MAX_TRANSFER_ATTACHMENTS = 250;
+/** Comments and activities have no per-card bound, so the bundle is measured once before it is carried. */
+export const MAX_TRANSFER_BUNDLE_CHARS = 16 * 1024 * 1024;
+
 function importRefusal({ status, body }: Reply): Refused {
   if (status === 403) return { kind: "refused", status: 403, error: "forbidden" };
   if (status === 503 && body.code === "access_change_pending") return ACCESS_CHANGING;
@@ -186,6 +195,12 @@ export async function run(
   const prepared = await source.prepare();
   if (!ok(prepared) || !prepared.body.bundle) return prepareRefusal(prepared);
   const bundle = prepared.body.bundle;
+  if (bundle.attachments.length > MAX_TRANSFER_ATTACHMENTS) {
+    return compensate({ kind: "refused", status: 409, error: `This card has too many attachments to move (${MAX_TRANSFER_ATTACHMENTS} max). Delete some first.` });
+  }
+  if (JSON.stringify(bundle).length > MAX_TRANSFER_BUNDLE_CHARS) {
+    return compensate({ kind: "refused", status: 409, error: "This card has too much history to move. Delete some comments first." });
+  }
 
   const attachmentIds = bundle.attachments.map((a) => a.id);
   if (attachmentIds.length > 0) {
@@ -199,7 +214,10 @@ export async function run(
   const destinationKey = (id: string) => attachmentTransferObjectKey(ids.destinationBoardId, ids.transferId, id);
   for (const a of bundle.attachments) {
     const staged = await destination.stageAttachment({ id: a.id, contentType: a.contentType, size: a.size, objectKey: destinationKey(a.id) });
-    if (!ok(staged)) return compensate(failed("could not transfer attachments"));
+    if (!ok(staged)) {
+      const refusal = importRefusal(staged);
+      return compensate(refusal.status === 500 ? failed("could not transfer attachments") : refusal);
+    }
   }
   for (const a of bundle.attachments) {
     if (!(await destination.copyAttachment(a.objectKey, destinationKey(a.id)))) return compensate(failed("could not transfer attachments"));

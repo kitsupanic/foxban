@@ -16,13 +16,16 @@ beforeEach(installApp);
 const REPO_ID = 101;
 const REPO_NAME = `${OWNER}/api`;
 
-type FakePull = { title: string; state?: "open" | "closed"; merged?: boolean; updatedAt?: string; baseRepoId?: number };
+type FakePull = { title: string; state?: "open" | "closed"; merged?: boolean; updatedAt?: string; baseRepoId?: number; status?: number };
 const pulls = new Map<number, FakePull>();
+/** How many pull request reads reached the fake GitHub. */
+let pullReads = 0;
 const BASE_TIME = Date.UTC(2026, 10, 12, 10, 0, 0);
 const at = (seconds: number) => new Date(BASE_TIME + seconds * 1000).toISOString();
 
 beforeEach(() => {
   pulls.clear();
+  pullReads = 0;
   const inner = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -32,7 +35,9 @@ beforeEach(() => {
     if (!bearer.startsWith("Bearer ghs_installation_")) return Response.json({ message: "Bad credentials" }, { status: 401 });
     const number = Number(match[3]);
     const pull = pulls.get(number);
+    pullReads += 1;
     if (`${match[1]}/${match[2]}`.toLowerCase() !== REPO_NAME.toLowerCase() || !pull) return Response.json({ message: "Not Found" }, { status: 404 });
+    if (pull.status !== undefined) return Response.json({ message: "Refused" }, { status: pull.status });
     return Response.json({
       number,
       title: pull.title,
@@ -375,6 +380,40 @@ describe("a pull request linked by hand before this model", () => {
     await connect();
 
     expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ number: 5, title: "Linked long ago", state: "merged", repository: REPO_NAME })]);
+  });
+
+  const oldAssociations = (board: TestBoard) =>
+    runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board.id)), (_instance, state) =>
+      state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM card_github_pull_requests").one().n,
+    );
+
+  it("is forgotten once GitHub says it can never be adopted, so opening the card stops asking", async () => {
+    for (const pull of [undefined, { title: "Unprocessable", status: 422 }, { title: "Fork base", baseRepoId: 999 }]) {
+      const board = await newBoard();
+      await connect();
+      pulls.clear();
+      if (pull) pulls.set(5, pull);
+      await seedOldAssociation(board, 0, REPO_ID, 5);
+      pullReads = 0;
+
+      expect(await pullRequestsOn(board)).toEqual([]);
+      expect([pullReads, await oldAssociations(board)]).toEqual([1, 0]);
+      expect(await pullRequestsOn(board)).toEqual([]);
+      expect(pullReads).toBe(1);
+    }
+  });
+
+  it("is kept while GitHub fails for a while, and adopted once it answers", async () => {
+    const board = await newBoard();
+    await connect();
+    pulls.set(5, { title: "Flaky", status: 503 });
+    await seedOldAssociation(board, 0, REPO_ID, 5);
+
+    expect(await pullRequestsOn(board)).toEqual([]);
+    expect(await oldAssociations(board)).toBe(1);
+
+    pulls.set(5, { title: "Flaky" });
+    expect(await numbersOn(board)).toEqual([5]);
   });
 
   it("can be unlinked, and stays unlinked", async () => {

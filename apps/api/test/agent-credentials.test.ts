@@ -1,7 +1,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { beforeAll, describe, expect, it } from "vitest";
-import { listAuthorizedBoards } from "../src/agent-credentials";
+import { LIVE_CREDENTIAL_CAP, listAuthorizedBoards, pruneAgentCredentials } from "../src/agent-credentials";
 import { sha256Hex, type SessionUser } from "../src/auth";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
 
@@ -278,7 +278,84 @@ describe("agent credentials", () => {
     expect(late.status).toBe(401);
     expect(await env.DB.prepare("SELECT name FROM agent_credentials WHERE user_id = ? ORDER BY name").bind(id).all()).toMatchObject({ results: [{ name: "Counted" }] });
   });
+
+  it("refuses a credential past the live cap with a 409, counting neither revoked nor expired ones", async () => {
+    const cookie = await signup(`credential-cap-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(cookie);
+    const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
+    const now = Date.now();
+    await seedCredentials(id, LIVE_CREDENTIAL_CAP - 1, { expiresAt: now + DAY });
+    await seedCredentials(id, 5, { expiresAt: now + DAY, revokedAt: now - 1 });
+    await seedCredentials(id, 5, { expiresAt: now - 1 });
+    const body = { name: "Capped", boardIds: [boardId], scopes: ["boards:read"], currentPassword: PASSWORD };
+
+    expect((await issue(cookie, body)).status).toBe(201);
+    const refused = await issue(cookie, body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "AGENT_CREDENTIAL_LIMIT" });
+    expect(await countNamed(cookie, "Capped")).toBe(1);
+
+    // Revoking one makes room for one.
+    const live = await env.DB.prepare("SELECT id FROM agent_credentials WHERE user_id = ? AND name = 'Capped'").bind(id).first<{ id: string }>();
+    expect((await SELF.fetch(`${ORIGIN}/me/agent-credentials/${live!.id}`, { method: "DELETE", headers: { cookie } })).status).toBe(204);
+    expect((await issue(cookie, body)).status).toBe(201);
+    expect((await issue(cookie, body)).status).toBe(409);
+  });
+
+  it("keeps a password-less account's GitHub confirmation when the cap refuses the credential", async () => {
+    const cookie = await signup(`credential-cap-no-password-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(cookie);
+    const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
+    await env.DB.prepare("UPDATE users SET password_hash = '*' WHERE id = ?").bind(id).run();
+    const sessionHash = await sha256Hex(cookie.slice(cookie.indexOf("=") + 1));
+    const until = Date.now() + 600_000;
+    await env.DB.prepare("UPDATE sessions SET github_reauth_until = ? WHERE id = ?").bind(until, sessionHash).run();
+    await seedCredentials(id, LIVE_CREDENTIAL_CAP, { expiresAt: Date.now() + DAY });
+    const body = { name: "Over", boardIds: [boardId], scopes: ["boards:read"] };
+    const confirmation = () => env.DB.prepare("SELECT github_reauth_until AS until FROM sessions WHERE id = ?").bind(sessionHash).first();
+
+    expect((await issue(cookie, body)).status).toBe(409);
+    expect(await confirmation()).toEqual({ until });
+    await env.DB.prepare("UPDATE agent_credentials SET revoked_at = ? WHERE id = (SELECT id FROM agent_credentials WHERE user_id = ? LIMIT 1)").bind(Date.now(), id).run();
+    expect((await issue(cookie, body)).status).toBe(201);
+    expect(await confirmation()).toEqual({ until: null });
+  });
 });
+
+describe("pruning ended agent credentials", () => {
+  it("deletes credentials revoked or expired past the retention window, and MCP refuses a deleted one as it did the revoked one", async () => {
+    const cookie = await signup(`credential-prune-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(cookie);
+    const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
+    const now = Date.now();
+    // The only credential so far: revoked 31 days ago.
+    const token = await issueToken(cookie, boardId);
+    await env.DB.prepare("UPDATE agent_credentials SET created_at = ?1 - 1, revoked_at = ?1 WHERE user_id = ?2").bind(now - 31 * DAY, id).run();
+    await seedCredentials(id, 1, { name: "live", expiresAt: now + DAY });
+    await seedCredentials(id, 1, { name: "revoked-recently", expiresAt: now + DAY, revokedAt: now - DAY });
+    await seedCredentials(id, 1, { name: "expired-recently", expiresAt: now - DAY });
+    await seedCredentials(id, 1, { name: "expired-long-ago", expiresAt: now - 31 * DAY });
+    expect((await callMcp(token)).status).toBe(401);
+
+    await pruneAgentCredentials(env, now);
+    const { results } = await env.DB.prepare("SELECT name FROM agent_credentials WHERE user_id = ? ORDER BY name").bind(id).all<{ name: string }>();
+    expect(results.map((row) => row.name)).toEqual(["expired-recently", "live", "revoked-recently"]);
+    expect((await callMcp(token)).status).toBe(401);
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Writes `count` credentials straight to D1 for `userId`, with made-up tokens. */
+async function seedCredentials(userId: string, count: number, { name = "Seeded", expiresAt, revokedAt = null }: { name?: string; expiresAt: number; revokedAt?: number | null }) {
+  const createdAt = Math.min(expiresAt, revokedAt ?? expiresAt) - DAY;
+  await env.DB.prepare(
+    `INSERT INTO agent_credentials (id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at, revoked_at)
+     SELECT ?1 || value, ?2, ?3, ?1 || value, '["seeded"]', '["boards:read"]', ?4, ?5, ?6 FROM json_each(?7)`,
+  )
+    .bind(crypto.randomUUID(), userId, name, createdAt, expiresAt, revokedAt, JSON.stringify(Array.from({ length: count }, (_, i) => i)))
+    .run();
+}
 
 async function issue(cookie: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return SELF.fetch(`${ORIGIN}/me/agent-credentials`, {

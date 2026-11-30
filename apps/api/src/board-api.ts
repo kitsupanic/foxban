@@ -19,6 +19,7 @@ import {
   DevelopmentUnlinkSchema,
   PullRequestLinkSchema,
   PullRequestUnlinkSchema,
+  LegacyPullRequestDropSchema,
   PullRequestWriteSchema,
 } from "./development-info";
 import {
@@ -131,41 +132,22 @@ export const PreparedCardTransferBundleSchema = z.strictObject({
   developmentUnlinks: z.array(DevelopmentUnlinkSchema),
 }).superRefine((data, ctx) => {
   const cardId = data.card.id;
-  for (let i = 0; i < data.checklistItems.length; i++) {
-    if (data.checklistItems[i].cardId !== cardId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `checklistItem[${i}] cardId does not match bundle card id`,
-        path: ["checklistItems", i, "cardId"],
-      });
-    }
-  }
-  for (let i = 0; i < data.attachments.length; i++) {
-    if (data.attachments[i].cardId !== cardId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `attachment[${i}] cardId does not match bundle card id`,
-        path: ["attachments", i, "cardId"],
-      });
-    }
-  }
-  for (let i = 0; i < data.comments.length; i++) {
-    if (data.comments[i].cardId !== cardId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `comment[${i}] cardId does not match bundle card id`,
-        path: ["comments", i, "cardId"],
-      });
-    }
-  }
-  for (let i = 0; i < data.activities.length; i++) {
-    if (data.activities[i].cardId !== cardId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `activity[${i}] cardId does not match bundle card id`,
-        path: ["activities", i, "cardId"],
-      });
-    }
+  const children = [
+    ["checklistItems", "checklistItem"],
+    ["attachments", "attachment"],
+    ["comments", "comment"],
+    ["activities", "activity"],
+  ] as const;
+  for (const [key, label] of children) {
+    data[key].forEach((row, i) => {
+      if (row.cardId !== cardId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label}[${i}] cardId does not match bundle card id`,
+          path: [key, i, "cardId"],
+        });
+      }
+    });
   }
 });
 
@@ -299,6 +281,10 @@ export const boardRoutes = {
   writeBack: route({ path: WRITE_BACK_PATH, methods: ["GET"], gate: "open", stamp: false }),
   boardDevelopment: route({ path: BOARD_DEVELOPMENT_PATH, methods: ["GET"], gate: "open", stamp: false }),
   cardDevelopment: route({ path: CARD_DEVELOPMENT_PATH, methods: ["GET"], gate: "open", stamp: false }),
+  legacyPullRequestDrop: bodyRoute({
+    path: `${CARD_DEVELOPMENT_PATH}/legacy-pull-request`, methods: ["DELETE"], gate: "open", stamp: false,
+    input: LegacyPullRequestDropSchema, invalid: invalidText("invalid legacy pull request"),
+  }),
   cardActivity: route({ path: CARD_ACTIVITY_PATH, methods: ["GET"], gate: "open", stamp: false }),
   cardComments: route({ path: CARD_COMMENTS_PATH, methods: ["GET"], gate: "open", stamp: false }),
   pullRequestWrite: bodyRoute({
