@@ -109,6 +109,8 @@ function prepareRefusal({ status, body }: Reply): Refused {
  * copy everything again. Refused before anything is copied.
  */
 export const MAX_TRANSFER_ATTACHMENTS = 250;
+/** The copy runs inside the source lock and the client's wait: a card whose files cannot be copied in that time never moves. */
+export const MAX_TRANSFER_ATTACHMENT_BYTES = 1024 ** 3;
 /** Comments and activities have no per-card bound, so the bundle is measured once before it is carried. */
 export const MAX_TRANSFER_BUNDLE_CHARS = 16 * 1024 * 1024;
 
@@ -197,6 +199,9 @@ export async function run(
   const bundle = prepared.body.bundle;
   if (bundle.attachments.length > MAX_TRANSFER_ATTACHMENTS) {
     return compensate({ kind: "refused", status: 409, error: `This card has too many attachments to move (${MAX_TRANSFER_ATTACHMENTS} max). Delete some first.` });
+  }
+  if (bundle.attachments.reduce((sum, a) => sum + a.size, 0) > MAX_TRANSFER_ATTACHMENT_BYTES) {
+    return compensate({ kind: "refused", status: 409, error: "This card's attachments are too large to move (1 GiB max). Delete some first." });
   }
   if (JSON.stringify(bundle).length > MAX_TRANSFER_BUNDLE_CHARS) {
     return compensate({ kind: "refused", status: 409, error: "This card has too much history to move. Delete some comments first." });
@@ -292,7 +297,7 @@ export function boardDestination(env: Env, ids: TransferIds, userId?: string): D
     writeBranch: (write) => client.writeBranch(write),
     receipt: () => board.receipt(operation),
     abort: () => board.abort(operation),
-    stageAttachment: (attachment) => board.stage(userId, attachment),
+    stageAttachment: (attachment) => client.stageAttachment(userId, attachment),
     import: ({ destinationColumnId, assigneeId, bundle }) =>
       board.import(userId, { transferId: ids.transferId, sourceBoardId: ids.sourceBoardId, destinationColumnId, assigneeId, bundle }),
     async copyAttachment(sourceKey, destinationKey) {

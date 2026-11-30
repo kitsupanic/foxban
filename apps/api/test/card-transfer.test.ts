@@ -2,6 +2,7 @@ import { TRANSFER_TERMINAL_CODE } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
 import type { PreparedCardTransferBundle } from "../src/board-do";
 import {
+  MAX_TRANSFER_ATTACHMENT_BYTES,
   MAX_TRANSFER_ATTACHMENTS,
   MAX_TRANSFER_BUNDLE_CHARS,
   run,
@@ -108,6 +109,12 @@ describe("CardTransfer.run", () => {
       name: "too many attachments: refused before staging",
       inject: { prepare: r(200, { bundle: { ...bundle(), attachments: Array.from({ length: MAX_TRANSFER_ATTACHMENTS + 1 }, (_, i) => ({ id: `a${i}`, contentType: "image/png", size: 1, objectKey: `src/a${i}` })) } }) },
       outcome: refused(409, `This card has too many attachments to move (${MAX_TRANSFER_ATTACHMENTS} max). Delete some first.`, TRANSFER_TERMINAL_CODE),
+      calls: ["receipt", "prepare", "abort", "release"],
+    },
+    {
+      name: "attachments too large: refused before staging",
+      inject: { prepare: r(200, { bundle: { ...bundle(), attachments: [0, 1].map((i) => ({ id: `a${i}`, contentType: "image/png", size: MAX_TRANSFER_ATTACHMENT_BYTES / 2 + i, objectKey: `src/a${i}` })) } }) },
+      outcome: refused(409, "This card's attachments are too large to move (1 GiB max). Delete some first.", TRANSFER_TERMINAL_CODE),
       calls: ["receipt", "prepare", "abort", "release"],
     },
     {

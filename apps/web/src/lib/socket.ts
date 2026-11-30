@@ -172,8 +172,7 @@ export function useBoardSocket(
     (cardId: string) => ({
       queryKey: ["card-comments", boardId, cardId] as const,
       queryFn: async ({ signal }: { signal: AbortSignal }): Promise<CardCommentsLoaded> => {
-        const reads = commentReadsRef.current;
-        const generation = () => `${reads.snapshots}:${reads.byCard.get(cardId) ?? 0}`;
+        const generation = () => commentReadGeneration(commentReadsRef.current, cardId);
         for (let attempt = 0; attempt < 3; attempt++) {
           const before = generation();
           // Down to where the thread was loaded, so every comment shown (and any write to it) is reread.
@@ -197,8 +196,7 @@ export function useBoardSocket(
 
   const loadOlderCardComments = useCallback(
     async (cardId: string): Promise<void> => {
-      const reads = commentReadsRef.current;
-      const generation = () => `${reads.snapshots}:${reads.byCard.get(cardId) ?? 0}`;
+      const generation = () => commentReadGeneration(commentReadsRef.current, cardId);
       for (let attempt = 0; attempt < 3; attempt++) {
         const cursor = commentCursorsRef.current.get(cardId);
         if (!cursor) return;
@@ -657,4 +655,9 @@ function isTaggedMessage(json: unknown): json is { type: string } {
   if (!json || typeof json !== "object" || !("type" in json)) return false;
   const value = json.type;
   return typeof value === "string";
+}
+
+/** Changes whenever a snapshot or a comment frame for the card lands: a comment read that saw it move is retried. */
+function commentReadGeneration(reads: { snapshots: number; byCard: Map<string, number> }, cardId: string): string {
+  return `${reads.snapshots}:${reads.byCard.get(cardId) ?? 0}`;
 }

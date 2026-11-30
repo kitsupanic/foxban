@@ -34,7 +34,7 @@ export const PullRequestWriteSchema = z.strictObject({
 });
 export type PullRequestWrite = z.infer<typeof PullRequestWriteSchema>;
 
-export type PullRequestWriteResult = {
+type PullRequestWriteResult = {
   /** Cards whose development info this write changed. */
   changedCardIds: string[];
 };
@@ -114,7 +114,7 @@ function storePullRequest(sql: SqlStorage, cardId: string, pullRequest: Developm
  * PR number as text, or, for the branch kind, the branch name; both kinds write and
  * read the same table through these helpers.
  */
-export type UnlinkKind = "pull_request" | "branch";
+type UnlinkKind = "pull_request" | "branch";
 
 export function unlinkedCardIds(sql: SqlStorage, kind: UnlinkKind, repositoryId: number, ref: string): Set<string> {
   return new Set(
@@ -238,7 +238,7 @@ export const DevelopmentUnlinkSchema = z.strictObject({
   repositoryId: z.number().int().positive(),
   ref: z.string().min(1).max(512),
 });
-export type DevelopmentUnlink = z.infer<typeof DevelopmentUnlinkSchema>;
+type DevelopmentUnlink = z.infer<typeof DevelopmentUnlinkSchema>;
 
 export function readCardUnlinks(sql: SqlStorage, cardId: string): DevelopmentUnlink[] {
   return sql
@@ -304,7 +304,7 @@ export const BranchWriteSchema = z.strictObject({
 });
 export type BranchWrite = z.infer<typeof BranchWriteSchema>;
 
-export type BranchWriteResult = {
+type BranchWriteResult = {
   /** Cards whose development info this write changed. */
   changedCardIds: string[];
 };
@@ -383,7 +383,7 @@ export function unlinkBranchFromCard(sql: SqlStorage, cardId: string, repository
 
 /** A branch row as it travels with its card in a transfer bundle: `observedAt` too, so the read that ordered it on the source still orders it on the destination. */
 export const DevelopmentBranchTransferSchema = DevelopmentBranchSchema.extend({ observedAt: z.number().int().positive() });
-export type DevelopmentBranchTransfer = z.infer<typeof DevelopmentBranchTransferSchema>;
+type DevelopmentBranchTransfer = z.infer<typeof DevelopmentBranchTransferSchema>;
 
 export function readCardBranchesForTransfer(sql: SqlStorage, cardId: string): DevelopmentBranchTransfer[] {
   return sql

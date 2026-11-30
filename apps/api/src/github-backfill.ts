@@ -18,7 +18,7 @@ import { extractTaskKeys } from "./task-keys";
  * and the two-minute backfill cron drains whatever is left, including repos the Admin page's re-read
  * enqueued after a missed webhook. A drain claims one due repo at a time with
  * a lease (`run_after`), and stops claiming when it has used up its wall-clock,
- * subrequest or parsed-bytes budget (time and bytes are also checked before each list page, saving where the repo stopped, so the next drain resumes it), so one Worker invocation stays far under the 1000-subrequest limit
+ * subrequest, GitHub-call or parsed-bytes budget (time, GitHub calls and bytes are also checked before each list page and branch read, saving where the repo stopped, so the next drain resumes it), so one Worker invocation stays far under the 1000-subrequest limit
  * however many repos wait. A GitHub rate limit holds every queued repo of the same installation, and stops the drain, until
  * `Retry-After` has passed; any other failure, and a repo too big for one drain's subrequests,
  * retries with growing delay and then gives up. Re-running a repo after a partial run is safe because every write is idempotent.
@@ -41,11 +41,16 @@ const OPS_BUDGET = 300;
 export const OPS_CEILING = 900;
 /** Worst case for one PR: two D1 reads and a board call for each of the up to 20 boards its keys name. */
 const MAX_PR_COST = 2 + 20;
-/** Hard caps per repo (pages per list, and keyed PRs or branches loaded), so one repo's worst case stays inside the budget's headroom. shortcut: past these the oldest items are skipped, upgrade to a resumable cursor if real repos hit them. */
+/** Hard caps per repo run (pages per list, and keyed PRs loaded), so one repo's worst case stays inside the budget's headroom. shortcut: past these the oldest items are skipped, upgrade to a resumable cursor if real repos hit them. */
 const MAX_PAGES = 10;
 /** The same 1000 PRs per list as before, at 30 per page. */
 const MAX_PR_PAGES = 34;
 const MAX_KEYED = 100;
+/**
+ * A drain stops before its next GitHub call once it has made this many: the free plan allows 50 outbound subrequests per
+ * invocation (D1 and board calls are not outbound), and past them `fetch` throws, so a repo with ~45 keyed branches died at the same point every run.
+ */
+const GITHUB_CALLS = 40;
 
 /**
  * A drain stops before its next list page once it has parsed this much GitHub JSON: on the free plan's 10 ms CPU limit
@@ -55,16 +60,19 @@ const BYTE_BUDGET = 1024 * 1024;
 
 /**
  * A drain's running subrequest count and its ceiling, and the GitHub JSON it has parsed and its cap
- * (parameters of `drainBackfill` so a test can make them small), and when the drain started (for TIME_BUDGET_MS).
+ * (parameters of `drainBackfill` so a test can make them small), its GitHub calls (for GITHUB_CALLS), and when the drain started (for TIME_BUDGET_MS).
  */
-type Budget = { ops: number; ceiling: number; bytes: number; byteCap: number; started: number };
+type Budget = { ops: number; ceiling: number; bytes: number; byteCap: number; github: number; started: number };
 /** Thrown inside a repo's run when its next step could cross the ceiling. */
 class BudgetSpent extends Error {}
-/** Where a repo's run resumes: the list and the page to read next (stored in `github_backfill_queue.cursor` as `open:3`). */
-type Cursor = { list: "open" | "closed" | "branches"; page: number };
 /**
- * Thrown before a list page once the drain's parsed bytes reached its cap or its time is up: the run saves `cursor`
- * and the next drain resumes there. A run's resume page is never checked, so every drain moves on.
+ * Where a repo's run resumes: the list and the page to read next (stored in `github_backfill_queue.cursor` as `open:3`),
+ * and in the branch phase the last branch read (`branches:1:FOX-1-login`; branches are read in name order).
+ */
+type Cursor = { list: "open" | "closed" | "branches"; page: number; after?: string };
+/**
+ * Thrown before a list page or branch read once the drain's parsed bytes or GitHub calls reached their cap or its time is up: the run saves `cursor`
+ * and the next drain resumes there. A run's resume page, and its first branch read, are never checked, so every drain moves on.
  */
 class DrainSpent extends Error {
   constructor(readonly cursor: Cursor) {
@@ -72,11 +80,11 @@ class DrainSpent extends Error {
   }
 }
 function checkDrain(budget: Budget, cursor: Cursor): void {
-  if (budget.bytes >= budget.byteCap || Date.now() - budget.started > TIME_BUDGET_MS) throw new DrainSpent(cursor);
+  if (budget.bytes >= budget.byteCap || budget.github >= GITHUB_CALLS || Date.now() - budget.started > TIME_BUDGET_MS) throw new DrainSpent(cursor);
 }
 function parseCursor(stored: string | null): Cursor | null {
-  const match = /^(open|closed|branches):([1-9]\d{0,3})$/.exec(stored ?? "");
-  return match ? { list: match[1] as Cursor["list"], page: Number(match[2]) } : null;
+  const match = /^(open|closed|branches):([1-9]\d{0,3})(?::(.+))?$/s.exec(stored ?? "");
+  return match ? { list: match[1] as Cursor["list"], page: Number(match[2]), after: match[3] } : null;
 }
 
 /** The free plan's per-invocation subrequest cap: `fetch` throws a plain Error once it is hit. Same meaning as `BudgetSpent`. */
@@ -132,7 +140,7 @@ const finish = (env: Env, repoId: number, requestedAt: number) =>
  */
 const pause = (env: Env, repoId: number, requestedAt: number, cursor: Cursor) =>
   env.DB.prepare("UPDATE github_backfill_queue SET run_after = ?2, attempts = attempts - 1, cursor = CASE WHEN requested_at = ?3 THEN ?4 END WHERE repo_id = ?1")
-    .bind(repoId, Date.now(), requestedAt, `${cursor.list}:${cursor.page}`)
+    .bind(repoId, Date.now(), requestedAt, `${cursor.list}:${cursor.page}${cursor.after === undefined ? "" : `:${cursor.after}`}`)
     .run();
 /** Makes the repo due again at `at`; `refund` takes back the attempt its claim counted (a rate limit is not a failure). */
 const holdUntil = (env: Env, repoId: number, at: number, refund = false) =>
@@ -178,6 +186,7 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
       reserve(budget, 1);
       const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE, budget);
       budget.ops += 1;
+      budget.github += 1;
       for (const item of items) {
         const listed = ListedPullRequestSchema.safeParse(item);
         if (!listed.success) continue;
@@ -207,16 +216,18 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   }
 }
 
-async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, budget: Budget, resumed: boolean): Promise<void> {
+async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, budget: Budget, from: Cursor | null): Promise<void> {
   const boardKeys = new Set(boards.map((board) => board.boardKey));
-  // The branch names are gathered in one go (they are small: 30 pages of names stay far under the byte cap), so this phase resumes from its start.
-  // Like a list's resume page, a run resumed here is not checked, so it moves on.
-  if (!resumed) checkDrain(budget, { list: "branches", page: 1 });
+  // The branch names are gathered in one go each run (they are small: 30 pages of names stay far under the byte cap and,
+  // with the token, under GITHUB_CALLS). Like a list's resume page, a run resumed in this phase does not check them, so it moves on.
+  const resumed = from?.list === "branches";
   const names: string[] = [];
   for (let page = 1; page <= MAX_PAGES * 3; page++) {
+    if (!resumed) checkDrain(budget, { list: "branches", page: 1 });
     reserve(budget, 1);
     const listed = await listBranchNamesPage(env.GITHUB_API_BASE, token, repo.fullName, page, PER_PAGE, budget);
     budget.ops += 1;
+    budget.github += 1;
     names.push(...listed);
     if (listed.length < PER_PAGE) break;
   }
@@ -231,21 +242,26 @@ async function backfillBranches(env: Env, token: string, repo: { id: number; ful
   for (const { name, boardId } of routes) routed.set(name, [...(routed.get(name) ?? []), boardId]);
   // Names are matched against the run's board keys, not one D1 read per branch.
   // A routed branch GitHub no longer lists is still read: a lost delete webhook leaves it on the card, and the 404 clears it.
-  // Routed ones are repair targets: read first and under a cap of their own, so many key-named branches cannot crowd them out
-  // and hundreds of stale routes (archived cards keep theirs) cannot push the run past OPS_CEILING (100 PRs and 200 branches fit).
-  const mentions = [...new Set([...routed.keys(), ...names])].map((name) => ({ name, keys: extractTaskKeys([name], boardKeys) })).filter(({ name, keys }) => branchNameFits(name) && (keys.length > 0 || routed.has(name)));
-  let read = 0;
-  let routedRead = 0;
+  // Read in name order, not routed first: a read adds routes (and a 404 drops them), so only the name order stays put
+  // between drains, and a resumed run skips every name up to the one it stopped after. Each drain reads up to GITHUB_CALLS.
+  const mentions = [...new Set([...routed.keys(), ...names])]
+    .sort()
+    .filter((name) => from?.after === undefined || name > from.after)
+    .map((name) => ({ name, keys: extractTaskKeys([name], boardKeys) }))
+    .filter(({ name, keys }) => branchNameFits(name) && (keys.length > 0 || routed.has(name)));
+  let last: string | undefined;
   for (const { name, keys } of mentions) {
     const named = namedBoards(boards.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
     for (const boardId of routed.get(name) ?? []) if (!named.has(boardId)) named.set(boardId, []);
     if (named.size === 0) continue;
-    if (routed.has(name) ? ++routedRead > MAX_KEYED : ++read > MAX_KEYED) continue;
+    if (last !== undefined) checkDrain(budget, { list: "branches", page: 1, after: last });
     // One read of the branch, then one call to each board.
     reserve(budget, 1 + named.size);
     budget.ops += 1 + named.size;
+    budget.github += 1;
     const observedAt = Date.now();
     await writeBranch(env, repo, name, await getBranchHead(env.GITHUB_API_BASE, token, repo.fullName, name), observedAt, named);
+    last = name;
   }
 }
 
@@ -295,27 +311,25 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = B
     const app = await loadInstanceGitHubApp(env);
     if (!app) return;
     const started = Date.now();
-    const budget: Budget = { ops: 0, ceiling, bytes: 0, byteCap, started };
-    const tokens = new Map<number, string>();
-    while (Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap) {
+    const budget: Budget = { ops: 0, ceiling, bytes: 0, byteCap, github: 0, started };
+    while (Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap && budget.github < GITHUB_CALLS - 1) {
       const claimed = await claim(env, Date.now());
       if (claimed === null) return;
       if (claimed === "gone") continue;
       const opsAtClaim = budget.ops;
       try {
-        let token = tokens.get(claimed.installationId);
-        if (!token) {
-          token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, claimed.installationId);
-          budget.ops += 1;
-          tokens.set(claimed.installationId, token);
-        }
+        // A token for this repo only: if the stored name is stale (renamed, and another repo took the name), the lists
+        // answer 404 (a failure, retried then dropped) instead of the other repo's PRs saved under this repo's id.
+        const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, claimed.installationId, [claimed.repoId]);
+        budget.ops += 1;
+        budget.github += 1;
         const repo = { id: claimed.repoId, fullName: claimed.fullName };
-        // One read of every board key for the run: a PR or branch counts toward MAX_KEYED, and its keys toward MAX_TASK_KEYS, only for keys of real boards.
+        // One read of every board key for the run: a PR counts toward MAX_KEYED, and a PR's or branch's keys toward MAX_TASK_KEYS, only for keys of real boards.
         reserve(budget, 1);
         const boards = await keyedBoards(env);
         budget.ops += 1;
         if (claimed.cursor?.list !== "branches") await backfillPullRequests(env, token, repo, boards, Date.now() - WINDOW_MS, budget, claimed.cursor);
-        await backfillBranches(env, token, repo, boards, budget, claimed.cursor?.list === "branches");
+        await backfillBranches(env, token, repo, boards, budget, claimed.cursor);
         await finish(env, claimed.repoId, claimed.requestedAt);
       } catch (error) {
         if ((await afterFailure(env, claimed, opsAtClaim, error)) === "stop") return;

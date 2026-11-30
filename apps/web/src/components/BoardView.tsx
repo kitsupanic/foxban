@@ -389,6 +389,8 @@ export function BoardView({
    * keyboard shortcuts and the drag preview, and the shell turns inert.
    */
   const [finishIntent, setFinishIntent] = useState<FinishIntent | null>(null);
+  // Back to what opened the finish dialog, else the card's body, else search.
+  const restoreFinishFocus = (intent: FinishIntent) => restoreFocusSoon(() => intent.trigger?.isConnected ? intent.trigger : document.querySelector<HTMLElement>(`[data-card-body="${CSS.escape(intent.id)}"]`) ?? document.querySelector<HTMLElement>('[aria-label="Search cards"]'));
   const [finishPendingCount, setFinishPendingCount] = useState(0);
   // Failures of the checks made before the operation starts.
   const [finishLocalError, setFinishLocalError] = useState<string | null>(null);
@@ -396,7 +398,7 @@ export function BoardView({
     build: (mutationId, sent) => ({ ...sent.message, mutationId }),
     onAccepted: ({ intent }) => {
       setFinishIntent(null); setFinishLocalError(null);
-      restoreFocusSoon(() => intent.trigger?.isConnected ? intent.trigger : document.querySelector<HTMLElement>(`[data-card-body="${CSS.escape(intent.id)}"]`) ?? document.querySelector<HTMLElement>('[aria-label="Search cards"]'));
+      restoreFinishFocus(intent);
     },
     copy: {
       rejected: "Completion was not confirmed. Review the current subtasks and choose again.",
@@ -470,7 +472,7 @@ export function BoardView({
     if (finishActive) return;
     const intent = finishIntent;
     setFinishIntent(null); setFinishLocalError(null); finish.discard();
-    if (intent) restoreFocusSoon(() => intent.trigger?.isConnected ? intent.trigger : document.querySelector<HTMLElement>(`[data-card-body="${CSS.escape(intent.id)}"]`) ?? document.querySelector<HTMLElement>('[aria-label="Search cards"]'));
+    if (intent) restoreFinishFocus(intent);
   };
   // Drag passes the drop's position; a status change lets the commands place the card among its peers.
   const requestCardMove = (id: string, to: { columnId: string; position?: string }, trigger?: HTMLElement | null) => {
@@ -972,7 +974,7 @@ export function BoardView({
     // nearest visible ancestor's disclosure or body, and only then to search.
     // Resolved inside the frame, so a re-parented node is found as it is now.
     restoreFocusSoon(() => {
-      const own = document.querySelector<HTMLElement>(`[data-card-id="${id}"]`);
+      const own = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`);
       if (own) return own;
       const currentBoard = queryClient.getQueryData<BoardState>(boardQueryKey(boardId));
       if (currentBoard) {
@@ -980,10 +982,10 @@ export function BoardView({
         let ancestor = currentHierarchy.parentByChild.get(id);
         while (ancestor !== undefined) {
           const disclosure = document.querySelector<HTMLElement>(
-            `[data-subtask-disclosure="${ancestor}"]`,
+            `[data-subtask-disclosure="${CSS.escape(ancestor)}"]`,
           );
           if (disclosure) return disclosure;
-          const body = document.querySelector<HTMLElement>(`[data-card-id="${ancestor}"]`);
+          const body = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(ancestor)}"]`);
           if (body) return body;
           ancestor = currentHierarchy.parentByChild.get(ancestor);
         }

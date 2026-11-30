@@ -793,9 +793,10 @@ describe("the caps of 100 key-naming pull requests and branches", () => {
     await env.DB.exec("DELETE FROM github_backfill_queue");
     await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
   };
+  // A drain makes at most 40 GitHub calls, so a repo with many branches takes a few drains.
   const runBackfill = async () => {
     await enqueueBackfill(env, [REPO_ID]);
-    await drainBackfill(env);
+    for (let drains = 0; drains < 10 && (await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n > 0; drains++) await drainBackfill(env);
     await backfillDone();
   };
   const states = async (board: TestBoard) => (await developmentOf(board)).pullRequests.map((pr) => `${pr.number} ${pr.state}`);
@@ -836,17 +837,57 @@ describe("the caps of 100 key-naming pull requests and branches", () => {
     expect(await branchNames(board)).toEqual([]);
   });
 
-  it("read at most 100 routed branches, so a repo with hundreds of stale routes still finishes in one drain", async () => {
+  it("read every branch once across drains under the free plan's 50 subrequests, so a repo with many keyed branches and stale routes finishes", async () => {
     const board = await newBoard(1);
     await connect();
-    // 500 routes GitHub no longer lists (archived cards keep theirs): reading all of them would cross OPS_CEILING.
+    // 60 keyed branches and 30 routes GitHub no longer lists (archived cards keep theirs): 90 reads, far past one drain's 50 subrequests.
+    fake.branches = Array.from({ length: 60 }, (_, index) => ({ name: `${board.key}-1-b${String(index).padStart(2, "0")}`, sha: "3".repeat(40) }));
     await env.DB.batch(
-      Array.from({ length: 500 }, (_, index) => env.DB.prepare("INSERT INTO github_branch_routes (repo_id, branch_name, board_id) VALUES (?, ?, ?)").bind(REPO_ID, `stale-${index}`, board.id)),
+      Array.from({ length: 30 }, (_, index) => env.DB.prepare("INSERT INTO github_branch_routes (repo_id, branch_name, board_id) VALUES (?, ?, ?)").bind(REPO_ID, `stale-${index}`, board.id)),
     );
+    // The Workers runtime refuses an invocation's 51st outbound subrequest.
+    const inner = globalThis.fetch;
+    let outbound = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin === API && ++outbound > 50) throw new Error("Too many subrequests.");
+      return inner(input, init);
+    }) as typeof fetch;
     await enqueueBackfill(env, [REPO_ID]);
-    await drainBackfill(env);
+    let drains = 0;
+    while ((await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n > 0 && drains < 10) {
+      outbound = 0;
+      await drainBackfill(env);
+      drains++;
+      // Pausing is not a failure: the repo is never held or charged an attempt.
+      expect((await env.DB.prepare("SELECT attempts FROM github_backfill_queue").first<{ attempts: number }>())?.attempts ?? 0).toBe(0);
+    }
+    expect(drains).toBeGreaterThan(1);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n).toBe(0);
-    expect(fake.branchReads).toHaveLength(100);
+    // Storage is shared between tests, so earlier tests' routes are read too; each name is read once.
+    expect(new Set(fake.branchReads).size).toBe(fake.branchReads.length);
+    expect(fake.branchReads).toEqual(expect.arrayContaining([...fake.branches.map((branch) => branch.name), ...Array.from({ length: 30 }, (_, index) => `stale-${index}`)]));
+    expect((await branchNames(board)).length).toBeGreaterThan(0);
+  });
+});
+
+describe("the backfill's installation token", () => {
+  // A stale name (the repo was renamed and another repo took the name) must not list that other repo's PRs under this repo's id.
+  it("reads only the claimed repo", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }], [REPO_ID]);
+    const inner = globalThis.fetch;
+    const mints: unknown[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname.endsWith("/access_tokens")) mints.push(JSON.parse(String(init?.body)));
+      return inner(input, init);
+    }) as typeof fetch;
+    // Routes left by earlier tests (storage is shared) can take more than one drain.
+    for (let drains = 0; drains < 10 && (await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n > 0; drains++) await drainBackfill(env);
+    await backfillDone();
+    expect(mints.length).toBeGreaterThan(0);
+    expect(mints.every((mint) => JSON.stringify(mint) === JSON.stringify({ repository_ids: [REPO_ID] }))).toBe(true);
   });
 });
 

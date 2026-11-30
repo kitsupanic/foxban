@@ -40,6 +40,8 @@ test("buildConfig: defaults, custom domain, app origin", () => {
   assert.deepEqual(plain.ratelimits.map((r) => r.namespace_id), ["1001", "1002"]);
   // A typo must stop the deploy, not fall back to the ids another instance may use.
   assert.throws(() => buildConfig(base, { RATE_LIMIT_NAMESPACE_ID: "1003a" }, "id3"), /RATE_LIMIT_NAMESPACE_ID/);
+  // Zero is set but not a namespace: refuse it rather than fall back to the committed ids.
+  assert.throws(() => buildConfig(base, { RATE_LIMIT_NAMESPACE_ID: "0" }, "id3"), /RATE_LIMIT_NAMESPACE_ID/);
   assert.deepEqual(custom.routes, [{ pattern: "kb.example.com", custom_domain: true }]);
   assert.equal(custom.workers_dev, false);
   assert.equal(custom.vars.APP_ORIGIN, "https://kb.example.com");

@@ -8,7 +8,7 @@ export const GITHUB_WEBHOOK_PATH = "/webhooks/github";
 /** The Admin page; GitHub sends people back here after they install the App. */
 export const GITHUB_ADMIN_PAGE_PATH = "/account-github";
 /** Where GitHub sends the Admin once the App is created, with `code` and `state`. */
-export const GITHUB_MANIFEST_CALLBACK_PATH = "/auth/github-app/manifest/callback";
+const GITHUB_MANIFEST_CALLBACK_PATH = "/auth/github-app/manifest/callback";
 /** User-authorization callbacks: Profile linking (existing route) and Log in with GitHub (ADR 0065). GitHub matches them exactly. */
 const USER_CALLBACK_PATHS = ["/auth/github/callback", "/auth/github/login/callback"];
 

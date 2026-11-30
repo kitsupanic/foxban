@@ -49,36 +49,38 @@ export async function disconnectRepos(env: Env, installationId: number, repoIds:
   ]);
 }
 
-/** Adds the repos, or refreshes the ones already connected (a repo can move between installations). */
-export async function connectRepos(env: Env, installationId: number, repos: ConnectedRepo[]): Promise<void> {
+/**
+ * Adds the repos, or refreshes the ones already connected (a repo can move between installations), and queues the
+ * `queue` ones for backfill in the same batch: saved apart, a failed enqueue left a connected repo that nothing backfills.
+ */
+export async function connectRepos(env: Env, installationId: number, repos: ConnectedRepo[], queue: number[] = []): Promise<void> {
   if (repos.length === 0) return;
-  await env.DB.prepare(
+  const connect = env.DB.prepare(
     // `WHERE true` keeps SQLite from reading ON CONFLICT as part of the SELECT's join.
     `INSERT INTO github_repos (repo_id, installation_id, full_name, is_private, connected_at)
      SELECT json_extract(value, '$.id'), ?1, json_extract(value, '$.fullName'), json_extract(value, '$.private'), ?2
      FROM json_each(?3) WHERE true
      ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at`,
   )
-    .bind(installationId, Date.now(), JSON.stringify(repos))
-    .run();
+    .bind(installationId, Date.now(), JSON.stringify(repos));
+  await env.DB.batch(queue.length > 0 ? [connect, enqueueStatement(env, queue)] : [connect]);
 }
 
 /**
  * Queues repos for backfill (ADR 0064): the backfill drain loads their existing PRs and
  * branches onto cards. A repo already queued keeps its place and its hold-off; disconnecting a repo drops its row, so a reconnect starts over. Lives here,
- * next to `connectRepos`, which every caller pairs it with.
+ * next to `connectRepos`, which queues the repos it connects in the same batch.
  * Every call moves `requested_at` forward (strictly, even within one millisecond), so a run that was already going
  * when this was asked does not delete the row when it finishes (github-backfill.ts `finish`): the repo runs again. It also clears a saved resume point, so the repo is read from the start.
  */
 export async function enqueueBackfill(env: Env, repoIds: number[]): Promise<void> {
-  if (repoIds.length === 0) return;
-  await env.DB.prepare(
+  if (repoIds.length > 0) await enqueueStatement(env, repoIds).run();
+}
+const enqueueStatement = (env: Env, repoIds: number[]) =>
+  env.DB.prepare(
     `INSERT INTO github_backfill_queue (repo_id, queued_at, run_after, requested_at) SELECT value, ?1, 0, ?1 FROM json_each(?2) WHERE true
      ON CONFLICT(repo_id) DO UPDATE SET requested_at = max(?1, requested_at + 1), cursor = NULL`,
-  )
-    .bind(Date.now(), JSON.stringify(repoIds))
-    .run();
-}
+  ).bind(Date.now(), JSON.stringify(repoIds));
 
 /**
  * Re-reads the connected repos from GitHub and makes the table match: what GitHub
@@ -114,8 +116,7 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
       truncated ||= reposTruncated;
       // shortcut: a "removed" webhook landing between the list above and this upsert is undone (a removal leaves no row to
       // compare against); the window is one GitHub list call and the next re-read drops the repo. Keep a removal tombstone if that ever bites.
-      await connectRepos(env, id, repos);
-      await enqueueBackfill(env, repos.filter((repo) => !known.has(repo.id)).map((repo) => repo.id));
+      await connectRepos(env, id, repos, repos.filter((repo) => !known.has(repo.id)).map((repo) => repo.id));
       kept.push(...repos.map((repo) => repo.id));
     }
     if (truncated) {

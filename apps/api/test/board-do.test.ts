@@ -782,6 +782,29 @@ describe("BoardDO", () => {
     await releaseSimulatedFence(board);
   });
 
+  it("refuses a socket whose authorization read outlived a board delete", async () => {
+    const board = "board-socket-delete-race";
+    (await connect(board)).close();
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
+    // The delete lands while the socket's D1 read is out: it has already closed every socket it could see.
+    await runInDurableObject(stub, (instance) => {
+      const target = instance as unknown as StubBoardDO & { deleting: boolean };
+      const real = target.currentBoardAccess.bind(instance);
+      target.currentBoardAccess = async (boardId: string, userId: string) => {
+        target.currentBoardAccess = real;
+        const verdict = await real(boardId, userId);
+        target.deleting = true;
+        return verdict;
+      };
+    });
+    const refused = await stub.fetch("https://board.test/ws", {
+      headers: { Upgrade: "websocket", [INTERNAL_BOARD_ID_HEADER]: board, [INTERNAL_USER_ID_HEADER]: "test-user" },
+    });
+    expect(refused.status).toBe(410);
+    expect(refused.webSocket).toBeNull();
+    expect(await runInDurableObject(stub, (_instance, state) => state.getWebSockets().length)).toBe(0);
+  });
+
   it("refuses an admission whose authorization read outlives the five-second bound", async () => {
     const board = "board-admission-deadline";
     const client = await connect(board);

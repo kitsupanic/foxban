@@ -10,7 +10,7 @@ For scripted setup, the repository helper does the same through your session coo
 
 ```bash
 export FOXBAN_ORIGIN='https://foxban.example.com'
-export FOXBAN_SESSION_COOKIE='__Host-session=<your-own-session-value>'  # plain `session=` on an http dev server
+export FOXBAN_SESSION_COOKIE='__Host-session=<your-own-session-value>'  # plain `session=` on a localhost dev server
 read -rs FOXBAN_PASSWORD && export FOXBAN_PASSWORD
 node apps/api/scripts/mcp-client.mjs credentials issue '{"name":"coding harness","boardIds":["<stable-board-id>"],"scopes":["boards:read","tasks:write","comments:write"],"expiresInDays":30}'
 node apps/api/scripts/mcp-client.mjs credentials list

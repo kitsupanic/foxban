@@ -288,7 +288,11 @@ export const workspacesRouter = new Hono<AppEnv>()
      const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json(INVITE_UNAVAILABLE,400);
      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed);}
      const invite=await c.env.DB.prepare(`SELECT wi.id,wi.workspace_id AS workspaceId,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt,wi.revoked_at AS revokedAt FROM workspace_invites wi WHERE wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`).bind(id,hash,Date.now()).first<InviteRecord>();if(!invite)return c.json(INVITE_UNAVAILABLE,400);
-     if(await isSettledMember(c.env,id,actor.id))return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id}));
+     if(await isSettledMember(c.env,id,actor.id)){
+       // An admin invite promised the admin role: a plain member cannot take it by accepting.
+       if(invite.role==="admin"&&!await isSettledMember(c.env,id,actor.id,"admin"))return c.json({error:"You are already a member of this workspace. Ask an admin to make you an admin."} as const,409);
+       return c.json(alreadyMember(parsed.data.operationId,{workspaceId:id}));
+     }
      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
      const result=await runAccessChange(c.env,actor,{operationId:parsed.data.operationId,kind:"workspace-invite-accept",payload:{workspaceId:id,inviteId:invite.id,inviteHash:hash},workspaceIds:[id],inheritWorkspaceBoards:true});
      if(result.state!=="completed")return c.json(result,202);

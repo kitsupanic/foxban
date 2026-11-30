@@ -2497,6 +2497,8 @@ export class BoardDO extends DurableObject<Env> {
     if (!before || before.frozen === 1 || before.pendingOperationId !== null)
       return this.accessChangingResponse();
     const access = await this.currentBoardAccess(boardId, userId);
+    // A delete that ran during the read has already closed every socket: nothing would close this one.
+    if (this.deleting) return new Response("board deleted", { status: 410 });
     if (access.kind === "transition") return this.accessChangingResponse();
     if (access.kind === "denied") return new Response("forbidden", { status: 403 });
     const after = this.policyBoundary();
