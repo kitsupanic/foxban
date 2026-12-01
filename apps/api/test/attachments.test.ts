@@ -1456,6 +1456,40 @@ describe("scheduled attachment and avatar reconciliation", () => {
     expect(reached).toEqual([refusing, serving]);
   });
 
+  it("keeps going when one avatar's sweep throws: the board still reconciles, the run ends, and the failure is reported", async () => {
+    const userId = crypto.randomUUID();
+    const avatarKey = `avatars/${userId}/${crypto.randomUUID()}`;
+    const boardKey = `board-sweep-after-avatar/${crypto.randomUUID()}`;
+    const expiredLeaseUser = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO avatar_leases (user_id, version, expires_at) VALUES (?, ?, ?)").bind(expiredLeaseUser, "old", 1).run();
+    await env.DB.prepare("INSERT INTO maintenance_state (key, value) VALUES ('attachment_reconcile_after', 'a')").run();
+    const reached: string[] = [];
+    const sweep = {
+      ...env,
+      ATTACHMENTS: {
+        list: async () => ({ objects: [{ key: avatarKey }, { key: boardKey }], truncated: false }),
+        delete: async () => {
+          throw new Error("R2 blip");
+        },
+      },
+      BOARD_DO: {
+        idFromName: (name: string) => name,
+        get: (name: string) => ({
+          fetch: async (...args: Parameters<DurableObjectStub["fetch"]>) => {
+            reached.push(name);
+            return env.BOARD_DO.get(env.BOARD_DO.idFromName(name)).fetch(...args);
+          },
+        }),
+      },
+    } as unknown as typeof env;
+
+    await expect(reconcileAttachmentObjects(sweep)).rejects.toThrow(`avatar:${userId}`);
+    expect(reached).toEqual(["board-sweep-after-avatar"]);
+    // The run reached its end: the resume key was cleared and expired leases were swept.
+    expect(await env.DB.prepare("SELECT value FROM maintenance_state WHERE key = 'attachment_reconcile_after'").first()).toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM avatar_leases WHERE user_id = ?").bind(expiredLeaseUser).first()).toBeNull();
+  });
+
   it("stops at its subrequest ceiling, saves where it stopped, resumes there next run and clears the mark at the end", async () => {
     const keys = ["board-budget-a", "board-budget-b", "board-budget-c"].map((board) => `${board}/${crypto.randomUUID()}`).sort();
     const listedWith: unknown[] = [];

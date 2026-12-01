@@ -339,6 +339,12 @@ export const authRouter = new Hono<AppEnv>()
           `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?
               AND (password_hash != ? OR EXISTS (SELECT 1 FROM sessions WHERE id = ? AND github_reauth_until > ?))`,
         ).bind(newHash, user.id, verifiedHash, NO_PASSWORD_HASH, sessionHash, Date.now()),
+        // A linked GitHub id is a sign-in credential too, and linking one needs only the password (ADR 0081): whoever
+        // knew the old password may have linked their own GitHub. A change drops the link; the owner links again.
+        // A first password keeps it, since that account was just proved by its own GitHub.
+        ...(user.hasPassword
+          ? [c.env.DB.prepare("UPDATE users SET github_user_id = NULL, github_login = NULL WHERE id = ? AND password_hash = ?").bind(user.id, newHash)]
+          : []),
         c.env.DB.prepare(
           `DELETE FROM sessions
             WHERE user_id = ?
@@ -477,10 +483,11 @@ export const authRouter = new Hono<AppEnv>()
     const invite = takeFlowCookie(c, GITHUB_LOGIN_INVITE_COOKIE);
     const joining = WORKSPACE_CONTINUATION.exec(takeFlowCookie(c, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE) ?? "");
     // A failed round trip goes back to the login page holding the invitation again, so a retry keeps it.
-    const fail = (reason: "error" | "cancelled" | "unlinked" | "exists" = "error") =>
+    const fail = (reason: "error" | "cancelled" | "unlinked" | "exists" | "rate-limited" = "error") =>
       c.redirect(`${origin}/login?github=${reason}${joining ? `#workspaceInvite=${joining[0]}` : ""}`);
     const signedIn = () => c.redirect(joining ? `${origin}/join-workspace/${joining[1]}#invite=${joining[2]}` : `${origin}/`);
-    if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return fail();
+    // Its own reason, so people behind one busy office address are told to wait rather than that GitHub failed.
+    if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return fail("rate-limited");
     if (!state || !expected || state !== expected) return fail();
     // GitHub sends `error=access_denied` when the person presses Cancel on its approval page.
     if (error) return fail(error === "access_denied" ? "cancelled" : "error");

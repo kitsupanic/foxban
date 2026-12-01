@@ -67,13 +67,14 @@ export function AccountGitHubPage() {
     onSuccess: ({ url, manifest }) => postManifestToGitHub(url, manifest),
   });
 
-  // A webhook secret or private key regenerated on GitHub; the manifest flow handed them out only once.
+  // A webhook secret, private key or client secret regenerated on GitHub; the manifest flow handed them out only once.
   const [webhookSecret, setWebhookSecret] = useState("");
   const [privateKey, setPrivateKey] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
   const replaceSecrets = useMutation({
     mutationFn: async () => {
-      const json = { ...(webhookSecret ? { webhookSecret } : {}), ...(privateKey.trim() ? { privateKey } : {}) };
-      if (!json.webhookSecret && !json.privateKey) throw new Error("Paste a new webhook secret, a new private key, or both.");
+      const json = { ...(webhookSecret ? { webhookSecret } : {}), ...(privateKey.trim() ? { privateKey } : {}), ...(clientSecret.trim() ? { clientSecret } : {}) };
+      if (!json.webhookSecret && !json.privateKey && !json.clientSecret) throw new Error("Paste a new webhook secret, private key or client secret.");
       const response = await api["github-app"].$patch({ json });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -83,6 +84,7 @@ export function AccountGitHubPage() {
     onSuccess: () => {
       setWebhookSecret("");
       setPrivateKey("");
+      setClientSecret("");
     },
   });
 
@@ -163,10 +165,11 @@ export function AccountGitHubPage() {
           )}
           <section aria-labelledby="github-secrets-heading" className="github-app-danger github-app-secrets">
             <h3 id="github-secrets-heading">Replace the App's secrets</h3>
-            <p>After you regenerate the webhook secret or a private key in the App's settings on GitHub, paste the new one here. A new key is checked with GitHub before it is saved.</p>
+            <p>After you regenerate the webhook secret, a private key or a client secret in the App's settings on GitHub, paste the new one here. A new key is checked with GitHub before it is saved.</p>
             <form onSubmit={(event) => { event.preventDefault(); replaceSecrets.mutate(); }}>
               <label>New webhook secret<Input type="password" value={webhookSecret} onChange={(event) => { setWebhookSecret(event.target.value); replaceSecrets.reset(); }} autoComplete="off" aria-describedby="github-webhook-secret-hint" /><span id="github-webhook-secret-hint" className="boards-dialog-hint">It must match the secret on GitHub exactly; spaces at either end are dropped.</span></label>
               <label>New private key<Textarea value={privateKey} onChange={(event) => { setPrivateKey(event.target.value); replaceSecrets.reset(); }} placeholder="-----BEGIN RSA PRIVATE KEY-----" autoComplete="off" spellCheck={false} rows={4} /></label>
+              <label>New client secret<Input type="password" value={clientSecret} onChange={(event) => { setClientSecret(event.target.value); replaceSecrets.reset(); }} autoComplete="off" aria-describedby="github-client-secret-hint" /><span id="github-client-secret-hint" className="boards-dialog-hint">Signing in and linking with GitHub use it; GitHub shows a new one only once.</span></label>
               <Button type="submit" variant="outline" disabled={replaceSecrets.isPending}>{replaceSecrets.isPending ? "Saving…" : "Save new secrets"}</Button>
             </form>
             {replaceSecrets.isSuccess && <p role="status" className="boards-dialog-success">New secrets saved.</p>}

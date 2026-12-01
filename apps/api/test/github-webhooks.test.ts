@@ -138,6 +138,30 @@ describe("repository events", () => {
     }
   });
 
+  // `updated_at` moves forward on a rename, so a late or redelivered event cannot write the old name back.
+  it("keeps a renamed repo's new name when an older event still carries the old one", async () => {
+    await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api`)] });
+    const push = async (fullName: string, updatedAt: string) =>
+      (await deliver("push", { ref: "refs/heads/main", repository: { ...repo(101, fullName), updated_at: updatedAt } })).status;
+    expect(await push(`${OWNER}/api-new`, "2026-02-01T00:00:00Z")).toBe(200);
+    expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api-new`]);
+    expect(await push(`${OWNER}/api`, "2026-01-01T00:00:00Z")).toBe(200);
+    expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api-new`]);
+    expect(await push(`${OWNER}/api-newer`, "2026-03-01T00:00:00Z")).toBe(200);
+    expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api-newer`]);
+  });
+
+  it("dates a name the Admin page re-read, so an event older than that read cannot undo it", async () => {
+    const admin = await adminSession();
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+    const renamed = { id: 101, full_name: `${OWNER}/api-new`, updated_at: "2026-02-01T00:00:00Z" };
+    github.installations = [{ id: 7, account: OWNER, repos: [renamed] }];
+    expect(await connectedRepos(admin, { listingDown: false })).toEqual([`${OWNER}/api-new`]);
+    const late = await deliver("push", { ref: "refs/heads/main", repository: { ...repo(101, `${OWNER}/api`), updated_at: "2026-01-01T00:00:00Z" } });
+    expect(late.status).toBe(200);
+    expect(await connectedRepos(admin)).toEqual([`${OWNER}/api-new`]);
+  });
+
   // A repo transferred to another account keeps its row until a re-read: that account's events must not reach the cards.
   it("drops events for a connected repo that come from another installation, changing nothing", async () => {
     await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api`)] });

@@ -128,11 +128,15 @@ async function handleInstallation(
  */
 async function handleRepositoryEvent(env: Env, app: InstanceApp, event: string, payload: unknown): Promise<WebhookResult> {
   const { repository, installation } = z
-    .object({ repository: z.object({ id: z.number().int(), full_name: z.string().min(1) }), installation: z.object({ id: z.number().int() }).optional() })
+    .object({
+      // Any other shape (none is documented) is read as absent, so the name is taken as before.
+      repository: z.object({ id: z.number().int(), full_name: z.string().min(1), updated_at: z.string().optional().catch(undefined) }),
+      installation: z.object({ id: z.number().int() }).optional(),
+    })
     .parse(payload);
   const connected = await findConnectedRepo(env, { id: repository.id });
   if (!connected || connected.installationId !== installation?.id) return "dropped";
-  await renameRepo(env, repository.id, repository.full_name);
+  await renameRepo(env, repository.id, repository.full_name, repository.updated_at);
   if (event === "pull_request") return (await handlePullRequestEvent(env, payload)) ? "applied" : "dropped";
   return (await handleBranchEvent(env, app, event, payload, connected.installationId)) ? "applied" : "dropped";
 }

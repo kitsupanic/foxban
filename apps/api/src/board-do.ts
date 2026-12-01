@@ -48,11 +48,12 @@ import {
   ARCHIVED_CARD_LIST_SELECT,
   COMMENT_COLUMNS,
   allocateTaskNumber,
-  createsLifecycleWork,
+  createsArchiveDeadline,
   deleteCards,
   endColumns,
   isStagedLease,
   markRolesExplicit,
+  queuesCleanupKeys,
   readCardComments,
   readCardCommentsPage,
   rolesExplicit,
@@ -69,6 +70,7 @@ import {
   descriptionWireBytes,
   exceedsBoardDescriptionBound,
   exceedsBoardRowBound,
+  isCardActive,
   isCardLocked,
   ROW_LIMIT_REFUSALS,
   type MutationContext,
@@ -833,7 +835,7 @@ async function batchRoutes(env: Env, statements: D1PreparedStatement[]): Promise
  */
 /** Why a member's link change cannot run on this card now, or null: the card must be active and not in a transfer. */
 function linkChangeRefusal(sql: SqlStorage, cardId: string) {
-  if (!activeCard(sql, cardId)) return { status: 404, code: "card_unavailable", error: "card not found or archived" } as const;
+  if (!isCardActive(sql, cardId)) return { status: 404, code: "card_unavailable", error: "card not found or archived" } as const;
   if (isCardLocked(sql, cardId)) return { status: 409, code: "card_transfer_locked", error: "card transfer in progress" } as const;
   return null;
 }
@@ -1427,7 +1429,7 @@ export class BoardDO extends DurableObject<Env> {
 
   private readCardDevelopment(cardId: string): Response {
     const sql = this.ctx.storage.sql;
-    if (!activeCard(sql, cardId)) return Response.json({ error: "card not found" }, { status: 404 });
+    if (!isCardActive(sql, cardId)) return Response.json({ error: "card not found" }, { status: 404 });
     // `legacy` is for the Worker only: old manual links it should read from GitHub and write back.
     return Response.json({
       pullRequests: readCardPullRequests(sql, cardId),
@@ -2522,7 +2524,8 @@ export class BoardDO extends DurableObject<Env> {
     const nextAttachment = drained ? this.nextAttachmentWake() : null;
     const nextArchive = this.ctx.storage.sql
       .exec<{ expireAt: number | null }>(
-        "SELECT MIN(archived_at + ?) AS expireAt FROM cards WHERE archived_at IS NOT NULL",
+        // MIN of the bare column, so `cards_archived_at` answers it; an empty archive is NULL either way.
+        "SELECT MIN(archived_at) + ? AS expireAt FROM cards WHERE archived_at IS NOT NULL",
         CARD_ARCHIVE_RETENTION_MS,
       )
       .toArray()[0]?.expireAt;
@@ -3692,9 +3695,10 @@ export class BoardDO extends DurableObject<Env> {
       isAdmin: "isAdmin" in attachment && attachment.isAdmin === true,
     };
     try {
-      // The synchronous refusals first, so a message that is refused anyway never costs a D1 read.
-      checkMutation(this.ctx.storage.sql, parsed.data, context);
-      // Awaited only for an assignment, the one message that needs a D1 read; every other message still runs to its write without yielding.
+      // The synchronous refusals first, so a message that is refused anyway never costs a D1 read. The size and row
+      // bounds count rows, so they wait for the transaction's own pass: their refusal is the same error frame there.
+      checkMutation(this.ctx.storage.sql, parsed.data, context, Date.now(), { bounds: false });
+      // Awaited only for an assignment, the one message that needs a D1 read; every other message but an archive (its alarm, below) still runs to its write without yielding.
       const assigneeId = parsed.data.type === "card.assign" || parsed.data.type === "card.create" ? parsed.data.assigneeId : null;
       if (assigneeId != null) await this.requireAssigneeEligible(boardId, assigneeId);
     } catch (error) {
@@ -3703,6 +3707,12 @@ export class BoardDO extends DurableObject<Env> {
       if (error.closeCode !== undefined) ws.close(error.closeCode, error.message);
       return;
     }
+
+    // An archive queues no cleanup key; it only starts a retention deadline, so it wakes the board then (earliest
+    // wins), never now. Scheduled before the write, so a commit always has its alarm, and before admission, like the
+    // assignee read, so admission and the write still run without yielding. A refused archive leaves an alarm that
+    // finds nothing to do.
+    if (createsArchiveDeadline(parsed.data)) await this.scheduleAlarmAt(Date.now() + CARD_ARCHIVE_RETENTION_MS);
 
     // The socket's own generation and the board's frozen flag decide whether this
     // frame may apply at all. A message delivered after prepare froze the board, or
@@ -3731,17 +3741,16 @@ export class BoardDO extends DurableObject<Env> {
       return;
     }
 
-    const schedulesLifecycleAlarm = createsLifecycleWork(parsed.data);
-    const now = Date.now();
-    // Schedule before mutations that may enqueue cleanup keys or create an
-    // archive deadline. An empty alarm is harmless for a no-op; scheduling
-    // after the write could strand committed lifecycle work if this event died.
-    if (schedulesLifecycleAlarm) this.ctx.storage.setAlarm(now);
+    const queuesCleanup = queuesCleanupKeys(parsed.data);
+    // Schedule before mutations that may enqueue cleanup keys. An empty alarm is
+    // harmless for a no-op; scheduling after the write could strand committed
+    // lifecycle work if this event died.
+    if (queuesCleanup) this.ctx.storage.setAlarm(Date.now());
 
     try {
       const mutatedAt = Date.now();
       const result = this.ctx.storage.transactionSync(() => {
-        // The socket path gates early for its own error/close handling; runMutation gates again as the pipeline's own invariant.
+        // The socket path gates early for its own error/close handling; runMutation gates again as the pipeline's own invariant, bounds included.
         return runMutation(this.ctx.storage.sql, parsed.data, context, mutatedAt);
       });
       this.settleHeldRoutes(result.heldRoutes);
@@ -3764,7 +3773,7 @@ export class BoardDO extends DurableObject<Env> {
       });
       return;
     }
-    if (schedulesLifecycleAlarm) this.ctx.waitUntil(this.drainAttachmentCleanup());
+    if (queuesCleanup) this.ctx.waitUntil(this.drainAttachmentCleanup());
   }
 
   override webSocketClose(ws: WebSocket, code: number): void {

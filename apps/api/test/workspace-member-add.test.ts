@@ -198,8 +198,8 @@ describe("workspace membership candidates", () => {
     // Local and test requests carry no client address: never throttled.
     for (let attempt = 0; attempt < 12; attempt++) expect((await lookup(workspaceLookup, owner)).status).toBe(200);
 
-    // Through the edge, ten lookups a minute per user, shared by both routes and whatever address they come from.
-    for (let attempt = 0; attempt < 5; attempt++) {
+    // Through the edge, thirty lookups a minute per user, shared by both routes and whatever address they come from.
+    for (let attempt = 0; attempt < 15; attempt++) {
       expect((await lookup(workspaceLookup, owner, "198.51.100.31")).status).toBe(200);
       expect((await lookup(boardLookup, owner, "198.51.100.32")).status).toBe(200);
     }

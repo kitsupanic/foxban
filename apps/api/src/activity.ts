@@ -158,18 +158,15 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
       ];
     }
 
-    case "checklist.create": {
-      const cardExists =
-        sql.exec<{ present: number }>("SELECT 1 AS present FROM cards WHERE id = ?", message.cardId)
-          .toArray().length > 0;
-      if (!cardExists) return [];
+    // No card check for a child row (also `attachment.create`, `label.assign`): `apply` refuses a missing card and the
+    // gate an archived one, and the throw rolls these drafts back.
+    case "checklist.create":
       return [
         {
           cardId: message.cardId,
           detail: { type: "checklist.added", item: message.text },
         },
       ];
-    }
 
     case "checklist.update": {
       const item = sql
@@ -215,18 +212,13 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
       ];
     }
 
-    case "attachment.create": {
-      const cardExists =
-        sql.exec<{ present: number }>("SELECT 1 AS present FROM cards WHERE id = ?", message.cardId)
-          .toArray().length > 0;
-      if (!cardExists) return [];
+    case "attachment.create":
       return [
         {
           cardId: message.cardId,
           detail: { type: "attachment.added", fileName: message.fileName },
         },
       ];
-    }
 
     case "attachment.delete": {
       const attachment = sql
@@ -250,12 +242,10 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
           `SELECT name
              FROM labels
             WHERE id = ?
-              AND EXISTS (SELECT 1 FROM cards WHERE id = ?)
               AND NOT EXISTS (
                 SELECT 1 FROM card_labels WHERE card_id = ? AND label_id = ?
               )`,
           message.labelId,
-          message.cardId,
           message.cardId,
           message.labelId,
         )
@@ -312,6 +302,8 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
 
     case "subtask.create": {
       const parentTitle = cardTitle(sql, message.parentCardId);
+      // `apply` refuses a missing parent ("Parent task is unavailable."), and the throw rolls back whatever this returned.
+      if (parentTitle === undefined) return [];
       const drafts: ActivityDraft[] = [
         { cardId: message.id, detail: { type: "card.created" } },
       ];
@@ -342,7 +334,7 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
           type: "relation.added",
           relationKind: "subtask",
           side: "target",
-          otherCardTitle: parentTitle ?? DELETED_CARD_TITLE,
+          otherCardTitle: parentTitle,
         },
       });
       return drafts;
@@ -351,30 +343,18 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
     case "relation.create": {
       const sourceTitle = cardTitle(sql, message.sourceCardId);
       const targetTitle = cardTitle(sql, message.targetCardId);
-      const drafts: ActivityDraft[] = [];
-      if (sourceTitle !== undefined) {
-        drafts.push({
+      // `apply` refuses a missing end, and the throw rolls back whatever this returned.
+      if (sourceTitle === undefined || targetTitle === undefined) return [];
+      return [
+        {
           cardId: message.sourceCardId,
-          detail: {
-            type: "relation.added",
-            relationKind: message.kind,
-            side: "source",
-            otherCardTitle: targetTitle ?? DELETED_CARD_TITLE,
-          },
-        });
-      }
-      if (targetTitle !== undefined) {
-        drafts.push({
+          detail: { type: "relation.added", relationKind: message.kind, side: "source", otherCardTitle: targetTitle },
+        },
+        {
           cardId: message.targetCardId,
-          detail: {
-            type: "relation.added",
-            relationKind: message.kind,
-            side: "target",
-            otherCardTitle: sourceTitle ?? DELETED_CARD_TITLE,
-          },
-        });
-      }
-      return drafts;
+          detail: { type: "relation.added", relationKind: message.kind, side: "target", otherCardTitle: sourceTitle },
+        },
+      ];
     }
 
     case "relation.delete": {

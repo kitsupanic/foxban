@@ -571,14 +571,13 @@ function PasswordSection({
       return await response.json();
     },
     onSuccess: () => {
-      if (settingFirst) {
-        const updatedUser: User = { ...user, hasPassword: true };
-        queryClient.setQueryData(meQuery.queryKey, updatedUser);
-      }
+      // A change also ends the GitHub link (ADR 0104); a first password keeps it.
+      const updatedUser: User = settingFirst ? { ...user, hasPassword: true } : { ...user, githubLogin: null };
+      queryClient.setQueryData(meQuery.queryKey, updatedUser);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setSuccess(`Password ${settingFirst ? "set" : "updated"}. Other sessions were signed out.`);
+      setSuccess(settingFirst ? "Password set. Other sessions were signed out." : `Password updated. Other sessions were signed out${user.githubLogin ? " and GitHub was disconnected" : ""}.`);
       setError(null);
       onOpenChange(false);
       restoreFocusSoon(triggerRef.current);

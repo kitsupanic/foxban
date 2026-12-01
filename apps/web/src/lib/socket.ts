@@ -19,9 +19,9 @@ import { commentCursorParam, mergeComments, pageCursor, readCommentPages, type C
 import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
-  RESUME_RESYNC_HIDDEN_MS,
   STABLE_CONNECTION_MS,
   type AccessProbe,
+  watchResume,
 } from "./access-attempt";
 import type { BoardState } from "./apply-mutation";
 import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } from "./reconciliation";
@@ -576,28 +576,12 @@ export function useBoardSocket(
     };
     // After a sleep or a network change a socket can still report OPEN while dead, and a viewer who
     // does not edit would never notice: resync it (an immediate free reconnect and a fresh snapshot).
-    let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") {
-        hiddenAt ??= Date.now();
-        return;
-      }
-      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resync("resume resync");
-      hiddenAt = null;
-      retryIfStopped();
-    };
-    const onOnline = () => {
-      resync("online resync");
-      retryIfStopped();
-    };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisible);
+    const stopWatchingResume = watchResume(resync, retryIfStopped);
 
     return () => {
       unmounted = true;
       resyncRef.current = null;
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisible);
+      stopWatchingResume();
       clearTimeout(retryTimer);
       clearTimeout(stableTimer);
       discardPending();

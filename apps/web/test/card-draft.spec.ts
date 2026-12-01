@@ -308,6 +308,39 @@ test("a retry after discard is not sent", () => {
   expect(fake.sends).toHaveLength(2);
 });
 
+test("a peer saving the same title clears the edit, so a retry with nothing left to send leaves no unsaved title", () => {
+  const { fake, env, draft, last } = setup();
+  draft.setTitle("New title");
+  fake.state.connected = false;
+  draft.save();
+  fake.state.connected = true;
+  draft.save();
+  fake.fire(last(), "verified-retry");
+  expect(draft.getState().saveLane.recovery).not.toBeNull();
+
+  // A peer saves the same title; the hook's effect calls followCard.
+  env.card = { ...env.card, title: "New title" };
+  draft.followCard();
+  draft.retry();
+  expect(fake.sends).toHaveLength(1);
+  expect(draft.getState()).toMatchObject({ title: "New title", titleHasChanges: false, hasWork: false, saveLane: { recovery: null } });
+
+  // The next keystroke is an edit again.
+  draft.setTitle("New title!");
+  expect(draft.getState().titleHasChanges).toBe(true);
+});
+
+test("a description edit matching a peer's save is no longer unsaved", () => {
+  const { env, draft } = setup();
+  draft.setDescription("Peer notes");
+  env.card = { ...env.card, description: "Peer notes" };
+  draft.followCard();
+  expect(draft.getState()).toMatchObject({ description: "Peer notes", descriptionHasChanges: false });
+  expect(draft.hasWork()).toBe(false);
+  draft.setDescription("Peer notes!");
+  expect(draft.getState().descriptionHasChanges).toBe(true);
+});
+
 test("a late acceptance updates the baselines for exactly the fields its attempt carried", () => {
   // Attempt 1 carries both fields and fails as unverified; a peer then saves the same title, so the
   // retry carries only the description.

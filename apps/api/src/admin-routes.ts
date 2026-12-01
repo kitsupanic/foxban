@@ -77,8 +77,9 @@ export const adminRouter = new Hono<AppEnv>()
   .delete("/github-app", requireAuth, requireAdmin, async (c) =>
     (await removeInstanceGitHubApp(c.env)) ? c.json({ ok: true }) : c.json({ error: "no GitHub App" }, 404),
   )
-  // Pastes a webhook secret or private key regenerated on GitHub. A new key must sign a JWT GitHub accepts (`GET /app`)
-  // before it replaces the old one, so a wrong paste cannot cut the instance off GitHub.
+  // Pastes a webhook secret, private key or client secret regenerated on GitHub. A new key must sign a JWT GitHub accepts
+  // (`GET /app`) before it replaces the old one, so a wrong paste cannot cut the instance off GitHub. GitHub offers no
+  // check for a client secret short of a user's sign-in code, so a wrong one shows as failed sign-ins (logged by `fetchGitHubUser`).
   .patch(
     "/github-app",
     requireAuth,
@@ -86,8 +87,15 @@ export const adminRouter = new Hono<AppEnv>()
     zValidator(
       "json",
       z
-        .object({ webhookSecret: z.string().trim().min(1).max(256).optional(), privateKey: z.string().trim().min(1).max(16_384).optional() })
-        .refine((body) => body.webhookSecret !== undefined || body.privateKey !== undefined, "send webhookSecret, privateKey or both"),
+        .object({
+          webhookSecret: z.string().trim().min(1).max(256).optional(),
+          privateKey: z.string().trim().min(1).max(16_384).optional(),
+          clientSecret: z.string().trim().min(1).max(256).optional(),
+        })
+        .refine(
+          (body) => body.webhookSecret !== undefined || body.privateKey !== undefined || body.clientSecret !== undefined,
+          "send webhookSecret, privateKey or clientSecret",
+        ),
     ),
     async (c) => {
       const app = await getInstanceGitHubAppSummary(c.env);

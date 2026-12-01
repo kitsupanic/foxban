@@ -9,6 +9,7 @@ import {
   BoardColorSchema,
   BoardAccessModeSchema,
   BoardIconSchema,
+  Identifier,
   attachmentMaxBytes,
   isPreviewableImageContentType,
   REALTIME_PROTOCOL_VERSION,
@@ -220,32 +221,37 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
       const { map: activeAvatarMap, leases: activeLeaseSet } = activeAvatars;
 
       for (const { key, userId, version } of avatarKeysToCheck) {
-        if (activeAvatarMap.get(userId) === version || activeLeaseSet.has(`${userId}:${version}`)) {
-          continue;
+        // One avatar failing (a D1 or R2 blip) must not skip the board reconcile, the resume key or the lease sweep.
+        try {
+          if (activeAvatarMap.get(userId) === version || activeLeaseSet.has(`${userId}:${version}`)) {
+            continue;
+          }
+          const sweepNow = Date.now();
+          // Atomically remove/claim the unowned/expired lease before R2 delete so delayed upload/renewal cannot commit.
+          await env.DB.prepare(
+            "DELETE FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at <= ?",
+          )
+            .bind(userId, version, sweepNow)
+            .run();
+
+          // Re-check current authoritative ownership before deleting an object classified earlier.
+          // A user avatar upload or lease may have committed concurrently.
+          const currentOwnership = await env.DB.prepare(
+            `SELECT
+               (SELECT 1 FROM users WHERE id = ? AND avatar_version = ?) AS isCurrent,
+               (SELECT 1 FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at > ?) AS isLeased`,
+          )
+            .bind(userId, version, userId, version, Date.now())
+            .first<{ isCurrent: number | null; isLeased: number | null }>();
+
+          if (currentOwnership?.isCurrent || currentOwnership?.isLeased) {
+            continue;
+          }
+
+          await env.ATTACHMENTS.delete(key);
+        } catch {
+          failures.add(`avatar:${userId}`);
         }
-        const sweepNow = Date.now();
-        // Atomically remove/claim the unowned/expired lease before R2 delete so delayed upload/renewal cannot commit.
-        await env.DB.prepare(
-          "DELETE FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at <= ?",
-        )
-          .bind(userId, version, sweepNow)
-          .run();
-
-        // Re-check current authoritative ownership before deleting an object classified earlier.
-        // A user avatar upload or lease may have committed concurrently.
-        const currentOwnership = await env.DB.prepare(
-          `SELECT
-             (SELECT 1 FROM users WHERE id = ? AND avatar_version = ?) AS isCurrent,
-             (SELECT 1 FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at > ?) AS isLeased`,
-        )
-          .bind(userId, version, userId, version, Date.now())
-          .first<{ isCurrent: number | null; isLeased: number | null }>();
-
-        if (currentOwnership?.isCurrent || currentOwnership?.isLeased) {
-          continue;
-        }
-
-        await env.ATTACHMENTS.delete(key);
       }
 
     }
@@ -269,10 +275,17 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
   }
   // Sweep expired avatar leases
   await env.DB.prepare("DELETE FROM avatar_leases WHERE expires_at <= ?").bind(Date.now()).run();
-  // Later pages still run when a board refused; the run fails once, at the end.
+  // Later pages still run when a board refused or an avatar failed; the run fails once, at the end.
   if (failures.size > 0) {
-    throw new Error(`attachment reconciliation failed for boards: ${[...failures].join(", ")}`);
+    throw new Error(`attachment reconciliation failed for: ${[...failures].join(", ")}`);
   }
+}
+
+/** A manual link change's answer: the card's development info, or the board's refusal with its status. */
+function answerLinkChange(c: Context, result: Awaited<ReturnType<ReturnType<typeof boardClient>["changeCardLink"]>>) {
+  return result.ok
+    ? c.json(result.development)
+    : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
 }
 
 /** A connected repo as a write-back route uses it. */
@@ -620,6 +633,14 @@ const app = new Hono<AppEnv>()
       .run();
 
     const priorVersion = user.avatarVersion;
+    /** Drops the uploaded object and its lease; best-effort, the sweep catches what this misses. */
+    const rollback = async () => {
+      await c.env.ATTACHMENTS.delete(newKey).catch(() => {});
+      await c.env.DB.prepare("DELETE FROM avatar_leases WHERE user_id = ? AND version = ?")
+        .bind(user.id, newVersion)
+        .run()
+        .catch(() => {});
+    };
     try {
       await c.env.ATTACHMENTS.put(newKey, body, {
         httpMetadata: { contentType },
@@ -671,23 +692,11 @@ const app = new Hono<AppEnv>()
       try {
         await c.env.DB.batch([updateStmt, deleteLeaseStmt, verifyStmt]);
       } catch {
-        await c.env.ATTACHMENTS.delete(newKey).catch(() => {});
-        await c.env.DB.prepare(
-          "DELETE FROM avatar_leases WHERE user_id = ? AND version = ?",
-        )
-          .bind(user.id, newVersion)
-          .run()
-          .catch(() => {});
+        await rollback();
         return c.json({ error: "conflict updating avatar" } as const, 409);
       }
     } catch (err) {
-      await c.env.ATTACHMENTS.delete(newKey).catch(() => {});
-      await c.env.DB.prepare(
-        "DELETE FROM avatar_leases WHERE user_id = ? AND version = ?",
-      )
-        .bind(user.id, newVersion)
-        .run()
-        .catch(() => {});
+      await rollback();
       throw err;
     }
 
@@ -1227,6 +1236,8 @@ const app = new Hono<AppEnv>()
     "/boards/:id/cards/:cardId/transfer",
     requireAuth,
     requireMember,
+    // A card id the boards could never hold (over 64 characters) is a 400, not a failed run.
+    zValidator("param", z.object({ id: z.string(), cardId: Identifier })),
     zValidator("json", TransferCardSchema),
     async (c) => {
       const sourceBoard = c.get("board");
@@ -1380,9 +1391,7 @@ const app = new Hono<AppEnv>()
       }
 
       const result = await boardClient(c.env, c.get("board").id).changeCardLink(c.get("user").id, c.req.param("cardId"), { link: read.pullRequest });
-      return result.ok
-        ? c.json(result.development)
-        : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
+      return answerLinkChange(c, result);
     },
   )
   // Unlink: removes the link and records a tombstone so key matching skips this PR for this card.
@@ -1393,9 +1402,7 @@ const app = new Hono<AppEnv>()
       return c.json({ code: "invalid_pr_reference", error: "Enter a pull request URL or number." } as const, 400);
     }
     const result = await boardClient(c.env, c.get("board").id).changeCardLink(c.get("user").id, c.req.param("cardId"), { unlink: { repositoryId, number } });
-    return result.ok
-      ? c.json(result.development)
-      : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
+    return answerLinkChange(c, result);
   })
   // Unlink a branch the same way: the card drops it and a tombstone keeps key matching from linking it again. The name is URL-encoded (it may hold slashes).
   .delete("/boards/:id/cards/:cardId/development/branches/:repositoryId/:name", requireAuth, requireMember, async (c) => {
@@ -1404,9 +1411,7 @@ const app = new Hono<AppEnv>()
       return c.json({ code: "invalid_branch_reference", error: "invalid branch" } as const, 400);
     }
     const result = await boardClient(c.env, c.get("board").id).changeCardLink(c.get("user").id, c.req.param("cardId"), { unlinkBranch: { repositoryId, name: c.req.param("name") } });
-    return result.ok
-      ? c.json(result.development)
-      : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
+    return answerLinkChange(c, result);
   })
   // Write-back (ADR 0064): the task-key branch in a connected repo the card picks. The branch reaches the card through GitHub's `create` webhook, like any other.
   .post("/boards/:id/cards/:cardId/development/create-branch", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
