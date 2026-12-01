@@ -451,16 +451,14 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         return;
       }
 
-      // Neither the target comment nor any thread root survives.
-      // Prompt the user via the discard guard if dirty, or close if empty.
-      const close = () => {
-        replyingCommentId = null;
-        replyingRootId = null;
-        replyDraft = "";
-        changed();
-      };
-      if (replyDraft.trim() !== "") env.requestClose(close);
-      else close();
+      // Neither the target comment nor any thread root survives, so the composer has
+      // nowhere to render. Typed text is kept as an orphaned reply (offered as a new
+      // comment), the same as when the target vanishes during an image upload.
+      if (replyDraft.trim() !== "") orphanedReply ??= { text: replyDraft };
+      replyingCommentId = null;
+      replyingRootId = null;
+      replyDraft = "";
+      changed();
     },
     async uploadReplyImage(file: File): Promise<{ url: string; alt: string }> {
       const capturedGeneration = replyGeneration;

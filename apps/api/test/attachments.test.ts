@@ -1005,24 +1005,25 @@ describe("card transfer route and R2 lifecycle", () => {
     }
   });
 
-  it("refuses an over-limit upload that declares no length, which cannot be streamed", async () => {
+  it("refuses an upload that declares no length instead of buffering it", async () => {
     const owner = await signup("att-undeclared-length@foxban.test");
     const boardId = await createBoard(owner, "Undeclared length");
-    // A stream body is sent chunked, with no content-length: the bounded reader must stop it at the limit.
+    // A stream body is sent chunked, with no content-length. Even a small one is refused:
+    // buffering it would hold up to the 50 MiB limit (twice over) in the Worker's memory.
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(10_485_760));
-        controller.enqueue(new Uint8Array(1));
+        controller.enqueue(new Uint8Array(16));
         controller.close();
       },
     });
     const response = await SELF.fetch(`${ORIGIN}/boards/${boardId}/attachments`, {
       method: "POST",
-      headers: { "content-type": "image/png", cookie: owner },
+      headers: { "content-type": "application/zip", cookie: owner },
       body,
-    });
-    expect(response.status).toBe(413);
-    expect(await response.json()).toEqual({ error: "too large" });
+      duplex: "half",
+    } as RequestInit);
+    expect(response.status).toBe(411);
+    expect(await response.json()).toEqual({ error: "length required" });
   });
 
   it("refuses an upload whose content-length is over the limit before reading the body", async () => {

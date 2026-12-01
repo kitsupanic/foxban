@@ -440,7 +440,7 @@ test("the reply composer re-anchors to the surviving root when the target reply 
   expect(second.env.parked).toEqual([]);
 });
 
-test("with no anchor left an empty reply just closes and a typed one goes through requestClose", () => {
+test("with no anchor left an empty reply just closes and a typed one is kept as an orphaned reply", () => {
   const root = comment("c1", "Root");
   const empty = setup([root]);
   empty.thread.startReply(root);
@@ -454,10 +454,19 @@ test("with no anchor left an empty reply just closes and a typed one goes throug
   typed.thread.setReplyDraft("Agreed");
   typed.env.comments = [];
   typed.thread.reconcile();
-  expect(typed.thread.getState()).toMatchObject({ replyingCommentId: "c1", replyDraft: "Agreed" });
-  expect(typed.env.parked).toHaveLength(1);
-  typed.env.parked[0]();
-  expect(typed.thread.getState()).toMatchObject({ replyingCommentId: null, replyingRootId: null, replyDraft: "" });
+  // The composer has nowhere to render, so the text moves to the visible orphaned-reply strip.
+  expect(typed.thread.getState()).toMatchObject({
+    replyingCommentId: null,
+    replyingRootId: null,
+    replyDraft: "",
+    orphanedReply: { text: "Agreed" },
+  });
+  expect(typed.env.parked).toEqual([]);
+  // A later reconcile does not raise anything again, and the text can become a comment.
+  typed.thread.reconcile();
+  expect(typed.env.parked).toEqual([]);
+  typed.thread.moveOrphanedReplyToComment();
+  expect(typed.thread.getState()).toMatchObject({ orphanedReply: null, draft: "Agreed", composing: true });
 });
 
 test("a live target is left alone, and an uploading composer keeps ownership of a vanished one", async () => {
