@@ -1111,16 +1111,17 @@ const app = new Hono<AppEnv>()
   .post("/boards/:id/attachments", requireAuth, requireMember, async (c) => {
     const contentType = normalizeAttachmentContentType(c.req.header("content-type"));
     const maxBytes = attachmentMaxBytes(contentType);
-    // A declared length within the limit streams straight into R2, so a large file is never
-    // held in memory: FixedLengthStream fails the put if the body is not exactly that long.
-    // Anything else (no length, or one past the limit) is read with the bounded reader.
+    // The body streams straight into R2, so a large file is never held in memory:
+    // FixedLengthStream fails the put if the body is not exactly the declared length.
+    // A body without a length (chunked) is refused rather than buffered; the web client
+    // always sends a Blob, which carries one.
     const declared = Number(c.req.header("content-length") ?? NaN);
     const raw = c.req.raw.body;
-    const streamed = raw && Number.isSafeInteger(declared) && declared > 0 && declared <= maxBytes;
-    const body = streamed ? raw.pipeThrough(new FixedLengthStream(declared)) : await readBoundedBody(c.req.raw, maxBytes);
-    if (body === null) return c.json({ error: "too large" } as const, 413);
-    const size = streamed ? declared : (body as Uint8Array).byteLength;
-    if (size === 0) return c.json({ error: "empty body" } as const, 400);
+    if (!Number.isSafeInteger(declared) || declared < 0) return c.json({ error: "length required" } as const, 411);
+    if (declared > maxBytes) return c.json({ error: "too large" } as const, 413);
+    if (declared === 0 || raw === null) return c.json({ error: "empty body" } as const, 400);
+    const size = declared;
+    const body = raw.pipeThrough(new FixedLengthStream(declared));
     const id = crypto.randomUUID();
     const boardId = c.get("board").id;
     const objectKey = attachmentObjectKey(boardId, id);

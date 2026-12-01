@@ -110,3 +110,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0100 — Board bounds count escaped JSON; a paused backfill goes to the back; an admin invite never commits as a member](0100-escaped-board-bounds-fair-backfill-invite-role-check.md) (amends 0088, 0095, 0097, 0099)
 - [0101 — Stable Markdown callbacks, the panel's own upload state, animations kept, a resumed branch listing must fit](0101-stable-markdown-callbacks-own-upload-state-animations-kept-backfill-branch-fit.md) (amends 0038, 0048, 0099)
 - [0102 — Connected repos are for workspace members; a renamed branch is gone; retry answers pass through](0102-repositories-for-workspace-members-renamed-branches-gone.md) (amends 0064, 0066)
+- [0103 — An attachment upload needs a length; a reply whose thread is deleted is kept](0103-attachment-upload-needs-length-orphaned-reply-kept.md) (amends 0091)
