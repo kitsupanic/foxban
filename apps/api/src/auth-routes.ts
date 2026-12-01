@@ -26,6 +26,7 @@ import {
   verifyPassword,
   verifyUserPassword,
   revokeRealtimeSessions,
+  readSessionUser,
   type AppEnv,
   type SessionUser,
 } from "./auth";
@@ -391,12 +392,16 @@ export const authRouter = new Hono<AppEnv>()
     await storeGitHubFlow(c, state, c.req.valid("query")?.returnTo === "mcp-server" ? "reauth-mcp-server" : "reauth");
     return c.json({ url });
   })
-  .get("/auth/github/callback", requireAuth, async (c) => {
+  // Not behind `requireAuth`: a session that ended during the round trip is a full-page navigation, so it gets the
+  // error redirect (its state cookie cleared) rather than a JSON 401.
+  .get("/auth/github/callback", async (c) => {
     const fail = (reason: "error" | "taken" | "reauth-error" = "error", page = "/profile") => c.redirect(`${appOrigin(c.env, c.req.url)}${page}?github=${reason}`);
     const state = c.req.query("state");
     const code = c.req.query("code");
     const expected = takeFlowCookie(c, GITHUB_STATE_COOKIE);
     const sessionHash = await requestSessionHash(c);
+    const user = await readSessionUser(c);
+    if (!user) return fail();
     // The stored state is single use: the first callback spends it, whatever comes of the rest. The first statement
     // answers the purpose it was stored with only when it was this one that spent it (RETURNING shows the row after
     // the update, so it leaves the purpose for the second statement to clear).
@@ -440,7 +445,7 @@ export const authRouter = new Hono<AppEnv>()
       const { meta } = await c.env.DB.prepare(
         "UPDATE users SET github_login = ?, github_user_id = ? WHERE id = ? AND (github_user_id IS NULL OR github_user_id = ?)",
       )
-        .bind(account.login, account.id, c.get("user").id, account.id)
+        .bind(account.login, account.id, user.id, account.id)
         .run();
       if (meta.changes === 0) return fail();
     } catch (error) {

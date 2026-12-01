@@ -239,6 +239,26 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board)).toEqual([]);
   });
 
+  it("says the App lost access when GitHub refuses the installation token, not that the pull request is missing", async () => {
+    const board = await newBoard();
+    await connect();
+    pulls.set(5, { title: "Behind a lost installation" });
+    const inner = globalThis.fetch;
+    // 404 or 422 from the token mint: the repo left the installation, or the installation is gone.
+    for (const status of [404, 422]) {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        return url.endsWith("/access_tokens") ? Response.json({ message: "Not Found" }, { status }) : inner(input, init);
+      }) as typeof fetch;
+      const response = await link(board, 0, { pullRequest: "5", repositoryId: REPO_ID });
+      expect([response.status, (await response.json<{ code: string }>()).code]).toEqual([409, "github_access"]);
+    }
+    globalThis.fetch = inner;
+
+    expect(pullReads).toBe(0);
+    expect(await pullRequestsOn(board)).toEqual([]);
+  });
+
   it("is limited to members of the board, and to cards that exist", async () => {
     const board = await newBoard();
     await connect();

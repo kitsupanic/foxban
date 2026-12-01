@@ -105,6 +105,8 @@ export function useBoardSocket(
 ): {
   connected: boolean;
   accessState: "ready" | "transitioning";
+  /** A snapshot has landed since this hook mounted: until then the cached board may be a stale copy from an earlier visit. */
+  synced: boolean;
   handshakeFailed: boolean;
   /** The server ended this session (close `SESSION_REVOKED_CLOSE`, ADR 0082): terminal, nothing reconnects. */
   signedOut: boolean;
@@ -115,6 +117,7 @@ export function useBoardSocket(
   cardCommentsQuery: (cardId: string) => {
     queryKey: readonly unknown[];
     queryFn: (context: { signal: AbortSignal }) => Promise<CardCommentsLoaded>;
+    gcTime: number;
   };
   /** Loads the next older page of one card's comments into the board state; a no-op when all of them are loaded. */
   loadOlderCardComments: (cardId: string) => Promise<void>;
@@ -131,6 +134,7 @@ export function useBoardSocket(
   const [handshakeFailed, setHandshakeFailed] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
   const [accessState, setAccessState] = useState<"ready" | "transitioning">("transitioning");
+  const [synced, setSynced] = useState(false);
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
   const socketRef = useRef<WebSocket | null>(null);
@@ -193,6 +197,8 @@ export function useBoardSocket(
         }
         throw new Error("The card's comments kept changing while loading.");
       },
+      // A remount starts a reconciler with no comments and no cursors: never serve it this mount's leftover entry.
+      gcTime: 0,
     }),
     [boardId, queryClient, fetchCommentPage],
   );
@@ -380,6 +386,7 @@ export function useBoardSocket(
         // just replaces the base; frames sent before it are late, so they stay pending with their timers.
         const firstOnSocket = !snapshotSeenRef.current;
         snapshotSeenRef.current = true;
+        setSynced(true);
         setAccessState("ready");
         inTransition = false;
         // A reconnect snapshot is the missed-event backstop: whatever changed
@@ -642,6 +649,7 @@ export function useBoardSocket(
 
   return {
     accessState,
+    synced,
     connected,
     handshakeFailed,
     signedOut,

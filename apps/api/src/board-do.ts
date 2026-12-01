@@ -796,7 +796,7 @@ type ProtectedAdmission =
 function activeCard(sql: SqlStorage, cardId: string): WriteBackCard | undefined {
   return sql
     .exec<WriteBackCard>(
-      "SELECT id, title, task_number AS taskNumber FROM cards WHERE id = ? AND task_number IS NOT NULL AND archived_at IS NULL",
+      "SELECT id, title, task_number AS taskNumber FROM cards WHERE id = ? AND archived_at IS NULL",
       cardId,
     )
     .toArray()[0];
@@ -2805,7 +2805,7 @@ export class BoardDO extends DurableObject<Env> {
           )
           .toArray()[0]?.count ?? 0;
 
-        if (deletedAt === null && (isOwned > 0 || isStagedLease(this.ctx.storage.sql, objectKey, now))) {
+        if (deletedAt === null && isOwned > 0) {
           obsoleteCleanup.push({ objectKey, claimToken });
         } else if (claimToken !== null) {
           // Previously claimed row (abandoned claim, retry, or tombstone redelete): keep exact claimToken and retry idempotent R2 delete
@@ -2944,7 +2944,7 @@ export class BoardDO extends DurableObject<Env> {
                 assignee_id AS assigneeId, priority, task_type AS taskType, due_date AS dueDate,
                 created_at AS createdAt, updated_at AS updatedAt,
                 archived_at AS archivedAt, archived_column_title AS archivedColumnTitle
-           FROM cards WHERE id = ? AND task_number IS NOT NULL`,
+           FROM cards WHERE id = ?`,
         cardId,
       )
       .toArray()[0];
@@ -3090,7 +3090,7 @@ export class BoardDO extends DurableObject<Env> {
     // state, column and assignee filter exactly in SQL (effectiveColumnId is column_id). The
     // title query stays in JS: SQLite lower() is ASCII-only, so it would differ from toLowerCase.
     // The cursor is lazy, so breaking at limit + 1 reads no further rows.
-    const where = ["task_number > ?", "task_number IS NOT NULL"];
+    const where = ["task_number > ?"];
     const args: Array<string | number | null> = [after];
     if (input.state === "active") where.push("archived_at IS NULL");
     if (input.state === "archived") where.push("archived_at IS NOT NULL");

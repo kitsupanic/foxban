@@ -11,7 +11,6 @@ interface GitHubRepositoryRef {
 interface GitHubBranchRef {
   name: string;
   url: string;
-  sha: string;
 }
 
 export interface GitHubPullRequestRef {
@@ -38,6 +37,12 @@ export class GitHubApiError extends Error {
     this.retryAfterMs = options.retryAfterMs ?? null;
   }
 }
+
+/**
+ * GitHub refused to mint an installation token (`createInstallationToken`). Its 404 or 422 is about the
+ * installation (deleted, or no longer holding the repo), not about whatever the token was meant to read.
+ */
+export class InstallationTokenError extends GitHubApiError {}
 
 function base64UrlEncodeString(str: string): string {
   return base64Url(new TextEncoder().encode(str));
@@ -351,6 +356,9 @@ export async function createInstallationToken(
     method: "POST",
     token: jwt,
     body: Object.keys(body).length > 0 ? body : undefined,
+  }).catch((err: unknown) => {
+    if (!(err instanceof GitHubApiError)) throw err;
+    throw new InstallationTokenError(err.status, err.message, err.data, { rateLimited: err.isRateLimited, retryAfterMs: err.retryAfterMs });
   });
 
   return data.token;
@@ -376,15 +384,19 @@ export type GitHubBranchHead = { sha: string; message: string; committedAt: numb
 
 /**
  * Re-reads one branch (`GET /repos/{owner}/{repo}/branches/{branch}`): its tip commit's
- * sha, message and committer time, in one call. Returns null if the branch is gone (404).
+ * sha, message and committer time, in one call. Returns null if the branch is gone (404),
+ * or renamed: GitHub answers a renamed branch's old name with a 301 that fetch follows,
+ * so the answer names the new branch.
  */
 export async function getBranchHead(apiBase: string, token: string, fullName: string, branch: string): Promise<GitHubBranchHead | null> {
   const url = `${apiBase}/repos/${fullName}/branches/${encodeURIComponent(branch)}`;
   try {
     const data = await githubFetch<{
+      name?: string;
       commit: { sha: string; commit: { message: string; committer?: { date?: string } | null; author?: { date?: string } | null } };
       _links: { html: string };
     }>(url, { token });
+    if (data.name !== branch) return null;
     const date = data.commit.commit.committer?.date ?? data.commit.commit.author?.date;
     return { sha: data.commit.sha, message: data.commit.commit.message, committedAt: (date && Date.parse(date)) || 0, url: data._links.html };
   } catch (err) {
@@ -450,14 +462,13 @@ export async function createBranchRef(
 
     return {
       name: branch,
-      sha,
       url: `https://github.com/${owner}/${repo}/tree/${branch}`,
     };
   } catch (err) {
     if (err instanceof GitHubApiError && err.status === 422) {
       // Already exists or race condition; re-fetch existing branch
       const existing = await getBranchHead(apiBase, token, `${owner}/${repo}`, branch);
-      if (existing) return { name: branch, sha: existing.sha, url: existing.url };
+      if (existing) return { name: branch, url: existing.url };
     }
     throw err;
   }

@@ -133,6 +133,7 @@ export function BoardView({
   const boardAttachments = useBoardAttachments(boardId);
   const {
     accessState,
+    synced,
     connected,
     handshakeFailed,
     signedOut,
@@ -562,9 +563,11 @@ export function BoardView({
   // itself out of the URL and leaves the visitor on the board. A missing,
   // deleted, foreign-card, or non-image attachment id drops out the same way,
   // leaving the card open. Both state and board metadata must load before
-  // semantic validation.
+  // semantic validation. It waits for this mount's first snapshot: the cache may hold a
+  // stale copy of the board from an earlier visit (back/forward, or a transfer's
+  // destination) that lacks a card created since.
   useEffect(() => {
-    if (state === undefined || cardParam === undefined) {
+    if (state === undefined || !synced || cardParam === undefined) {
       return;
     }
     const matchedCard = cardForTaskKey(state.cards, meta.key, cardParam);
@@ -594,7 +597,7 @@ export function BoardView({
         resetScroll: false,
       });
     }
-  }, [cardParam, attachmentParam, state, meta.key, navigate]);
+  }, [cardParam, attachmentParam, state, synced, meta.key, navigate]);
   useEffect(() => {
     if (!canManageColumns && columnDeleteId !== null) {
       setColumnDeleteId(null);

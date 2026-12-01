@@ -1,5 +1,6 @@
 import { TRANSFER_TERMINAL_CODE } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
+import { BoardRetryError } from "../src/board-client";
 import type { PreparedCardTransferBundle } from "../src/board-do";
 import {
   MAX_TRANSFER_ATTACHMENT_BYTES,
@@ -43,6 +44,7 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
     calls.push(step);
     const a = step in overrides ? overrides[step]! : fallback;
     if (a === "throw") throw new Error(`${step} unreachable`);
+    if (a instanceof Error) throw a;
     return a;
   };
   const source: SourceParticipant = {
@@ -70,8 +72,9 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
 const moved: RunOutcome = { kind: "moved", receipt };
 const refused = (status: number, error: string, code?: string) => ({ kind: "refused", status, error, ...(code ? { code } : {}) });
 const compensationFailed = refused(500, "transfer compensation failed; retry required");
-/** What finishing a committed operation calls: the late-link reads, then finalize. */
-const finishing: Step[] = ["sourceLinks", "destinationLinks", "finalize"];
+/** What finishing a committed operation calls: the source's late links (none here, so the destination is not read), then finalize. */
+const finishing: Step[] = ["sourceLinks", "finalize"];
+const lateBranch = { pullRequests: [], branches: [{ repositoryId: 9, repository: "o/r", name: "b", url: "https://x.example/b", sha: "a".repeat(40), message: "m", committedAt: 3 }] };
 const full: Step[] = ["receipt", "prepare", "stage", "copy", "import", ...finishing];
 const compensated = (failedAt: Step, ...after: Step[]): Step[] => [...full.slice(0, full.indexOf(failedAt) + 1), "abort", ...after];
 
@@ -143,7 +146,9 @@ describe("CardTransfer.run", () => {
     // Late links and finalize
     { name: "finalize fails after import", inject: { finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: full },
     { name: "source links unreadable: lock kept for a retry", inject: { sourceLinks: "throw" }, outcome: refused(500, "transfer needs retry"), calls: full.slice(0, -1) },
-    { name: "destination links unreadable: lock kept for a retry", inject: { destinationLinks: "throw" }, outcome: refused(500, "transfer needs retry"), calls: full.slice(0, -1) },
+    { name: "destination links unreadable: lock kept for a retry", inject: { sourceLinks: lateBranch, destinationLinks: "throw" }, outcome: refused(500, "transfer needs retry"), calls: [...full.slice(0, -1), "destinationLinks"] },
+    { name: "destination access changing: retry answered as such", inject: { sourceLinks: lateBranch, destinationLinks: new BoardRetryError({ code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", "access_change_pending"), calls: [...full.slice(0, -1), "destinationLinks"] },
+    { name: "source holds no late links: an unreadable destination is not read and the move finalizes", inject: { destinationLinks: "throw" }, outcome: moved, calls: full },
     { name: "source card already gone: finalizes", inject: { sourceLinks: null }, outcome: moved, calls: full },
   ];
 
@@ -178,7 +183,7 @@ describe("CardTransfer.run", () => {
   });
 
   it("keeps the lock for a retry when a late link cannot be written", async () => {
-    const f = fakes({ sourceLinks: { pullRequests: [], branches: [{ repositoryId: 9, repository: "o/r", name: "b", url: "https://x.example/b", sha: "a".repeat(40), message: "m", committedAt: 3 }] }, writeBranch: "throw" });
+    const f = fakes({ sourceLinks: lateBranch, writeBranch: "throw" });
     expect(await run(ids, f.source, f.destination, "col", new Set())).toEqual(refused(500, "transfer needs retry"));
     expect(f.calls).not.toContain("finalize");
   });

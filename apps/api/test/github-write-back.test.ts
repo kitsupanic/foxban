@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -95,7 +95,7 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
   if (method === "GET" && branch) {
     const sha = remote.branches.get(decodeURIComponent(branch[1]!));
     if (!sha) return json({ message: "Not Found" }, 404);
-    return json({ commit: { sha, commit: { message: "Start work", committer: { date: "2026-11-12T10:00:00Z" } } }, _links: { html: `https://github.com/${REPO_NAME}/tree/${branch[1]}` } });
+    return json({ name: decodeURIComponent(branch[1]!), commit: { sha, commit: { message: "Start work", committer: { date: "2026-11-12T10:00:00Z" } } }, _links: { html: `https://github.com/${REPO_NAME}/tree/${branch[1]}` } });
   }
   return json({ message: "Not Found" }, 404);
 }
@@ -114,11 +114,20 @@ async function signupAs(email: string, name: string, invite?: string): Promise<S
   return { cookie, id: (await (await get("/me", cookie)).json<{ id: string }>()).id };
 }
 
-/** A member who is neither Admin nor owner, added to `boardId` by `owner`. */
-async function addMember(owner: Session, boardId: string, name = "Ada Lovelace"): Promise<Session> {
+/** A Guest of `boardId`: neither Admin nor owner, added to the board by `owner` but not to its workspace. */
+async function addGuest(owner: Session, boardId: string, name = "Ada Lovelace"): Promise<Session> {
   const invite = (await (await post("/invites", owner.cookie, {})).json<{ token: string }>()).token;
-  const member = await signupAs(`member-${++counter}-${crypto.randomUUID()}@example.test`, name, invite);
-  expect((await post(`/boards/${boardId}/members`, owner.cookie, { userId: member.id })).status).toBe(200);
+  const guest = await signupAs(`member-${++counter}-${crypto.randomUUID()}@example.test`, name, invite);
+  expect((await post(`/boards/${boardId}/members`, owner.cookie, { userId: guest.id })).status).toBe(200);
+  return guest;
+}
+
+/** A member who is neither Admin nor owner: a member of the board's workspace, added to `boardId` by `owner`. */
+async function addMember(owner: Session, boardId: string, name = "Ada Lovelace"): Promise<Session> {
+  const member = await addGuest(owner, boardId, name);
+  const { workspaceId } = await (await get(`/boards/${boardId}`, owner.cookie)).json<{ workspaceId: string }>();
+  const joined = await post(`/workspaces/${workspaceId}/members`, owner.cookie, { userId: member.id, role: "member", operationId: crypto.randomUUID() });
+  expect(joined.status).toBe(200);
   return member;
 }
 
@@ -196,6 +205,36 @@ describe("choosing a repo on a card", () => {
 
     expect((await get(`/boards/${board.id}/connected-repos`, outsider.cookie)).status).toBe(403);
     expect((await request("GET", `/boards/${board.id}/connected-repos`)).status).toBe(401);
+  });
+});
+
+describe("a Guest of the board", () => {
+  // A Guest's only access is a board_members row: the instance's repos are for its workspace's members and Operators.
+  it("cannot list, link, branch or open a pull request in a connected repo, though a member of its workspace can", async () => {
+    const board = await newBoard();
+    const guest = await addGuest(board.owner, board.id, "Guest");
+    const member = await addMember(board.owner, board.id);
+    pushTaskBranch(board);
+
+    const refused = [
+      await get(`/boards/${board.id}/connected-repos`, guest.cookie),
+      await post(`/boards/${board.id}/cards/${board.cardId}/development/pull-requests`, guest.cookie, { pullRequest: "1", repositoryId: REPO_ID }),
+      await post(branchPath(board), guest.cookie, { repositoryId: REPO_ID }),
+      await post(pullRequestPath(board), guest.cookie, { repositoryId: REPO_ID }),
+    ];
+    for (const response of refused) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "guests cannot use connected repositories" });
+    }
+    expect(remote.writes).toEqual([]);
+
+    // The Guest still opens the board and reads its development info; the board says what they may not do.
+    expect((await get(`/boards/${board.id}/cards/${board.cardId}/development`, guest.cookie)).status).toBe(200);
+    const asGuest = await (await get(`/boards/${board.id}`, guest.cookie)).json<{ capabilities: object }>();
+    expect(asGuest.capabilities).toMatchObject({ canUseRepositories: false });
+    const asMember = await (await get(`/boards/${board.id}`, member.cookie)).json<{ capabilities: object }>();
+    expect(asMember.capabilities).toMatchObject({ canUseRepositories: true });
+    expect((await get(`/boards/${board.id}/connected-repos`, member.cookie)).status).toBe(200);
   });
 });
 
@@ -420,6 +459,24 @@ describe("board access is rechecked right before each GitHub write", () => {
       expect(remote.writes).toEqual([]);
     });
 
+    it(`answers a retry when the board freezes for an access change while GitHub is being read, for a ${operation}`, async () => {
+      const board = await newBoard();
+      if (operation === "pull-request") pushTaskBranch(board);
+      remote.onRead = async () => {
+        // The board as an access fence leaves it: frozen by an operation that has not finished.
+        await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board.id)), (_instance, state) => {
+          state.storage.sql.exec(`UPDATE board_access_state SET generation=generation+1,frozen=1,pending_operation_id='write-test' WHERE id=1`);
+        });
+      };
+
+      const response = await post(path(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("2");
+      expect(await response.json()).toMatchObject({ code: "access_change_pending" });
+      expect(remote.writes).toEqual([]);
+    });
+
     it(`refuses when the repo is disconnected while GitHub is being read, for a ${operation}`, async () => {
       const board = await newBoard();
       if (operation === "pull-request") pushTaskBranch(board);
@@ -431,6 +488,26 @@ describe("board access is rechecked right before each GitHub write", () => {
       const response = await post(path(board), board.owner.cookie, { repositoryId: REPO_ID });
 
       expect(response.status).toBe(409);
+      expect(remote.writes).toEqual([]);
+    });
+  }
+});
+
+describe("an installation token GitHub refuses", () => {
+  // 404 or 422 from the token mint: the repo left the installation, or the installation is gone. Not a passing failure.
+  for (const status of [404, 422]) {
+    it(`says the App lost access to the repo, not to try again (${status})`, async () => {
+      const board = await newBoard();
+      const inner = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        return url.endsWith("/access_tokens") ? Response.json({ message: "Unprocessable Entity" }, { status }) : inner(input, init);
+      }) as typeof fetch;
+
+      const response = await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: "The GitHub App no longer has access to this repository. Ask an Admin to check its installation." });
       expect(remote.writes).toEqual([]);
     });
   }

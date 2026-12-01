@@ -368,7 +368,7 @@ describe("boards and membership", () => {
         workspaceName: expect.stringMatching(/'s workspace$/),
         accessMode: "restricted",
         accessVersion: 0,
-        capabilities: { canManageBoard: true },
+        capabilities: { canManageBoard: true, canUseRepositories: true },
         viaWorkspaceAdmin: false,
       },
     ]);
@@ -651,7 +651,7 @@ describe("boards and membership", () => {
         workspaceName: expect.stringMatching(/'s workspace$/),
         accessMode: "restricted",
         accessVersion: 0,
-        capabilities: { canManageBoard: true },
+        capabilities: { canManageBoard: true, canUseRepositories: true },
         viaWorkspaceAdmin: false,
       },
       {
@@ -665,7 +665,7 @@ describe("boards and membership", () => {
         workspaceName: expect.stringMatching(/'s workspace$/),
         accessMode: "restricted",
         accessVersion: 0,
-        capabilities: { canManageBoard: true },
+        capabilities: { canManageBoard: true, canUseRepositories: true },
         viaWorkspaceAdmin: false,
       },
     ]);
@@ -684,7 +684,7 @@ describe("boards and membership", () => {
       workspaceName: expect.stringMatching(/'s workspace$/),
       accessMode: "restricted",
       accessVersion: 0,
-      capabilities: { canManageBoard: true },
+      capabilities: { canManageBoard: true, canUseRepositories: true },
       viaWorkspaceAdmin: false,
     });
 
@@ -1310,6 +1310,18 @@ describe("profile", () => {
     }
 
     expect(await (await get("/me", cookie)).json()).toMatchObject({ githubLogin: null });
+  });
+
+  it("redirects a callback whose session ended during the round trip, clearing its state cookie", async () => {
+    const cookie = await signup("gh-ended@foxban.test", "Gh Ended");
+    await createGitHubApp(cookie);
+    const state = await linkState(await startGitHubLink(cookie, PASSWORD));
+    expect((await post("/auth/logout", {}, cookie)).status).toBe(200);
+
+    const callback = await githubLinkCallback(cookie, "x", state);
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("location")).toBe("https://app.example/profile?github=error");
+    expect(callback.headers.getSetCookie().some((c) => c.startsWith("__Host-github_oauth_state=;"))).toBe(true);
   });
 
   it("links the GitHub account the App's sign-in approved, signing the exchange with the App's own credentials", async () => {
@@ -3167,7 +3179,7 @@ describe("board metadata editing", () => {
       // a successful membership change advances the board's policy version, which
       // is what keeps D1 and the board's own generation in lockstep.
       accessVersion: 1,
-      capabilities: { canManageBoard: true },
+      capabilities: { canManageBoard: true, canUseRepositories: true },
       viaWorkspaceAdmin: false,
     });
 
@@ -3212,7 +3224,7 @@ describe("board metadata editing", () => {
       workspaceName: expect.stringMatching(/'s workspace$/),
       accessMode: "restricted",
       accessVersion: 1,
-      capabilities: { canManageBoard: true },
+      capabilities: { canManageBoard: true, canUseRepositories: true },
       viaWorkspaceAdmin: false,
     });
 
@@ -3820,6 +3832,7 @@ describe("GitHub response bounds", () => {
   /** A `branches/{branch}` answer carrying `padBytes` of extra payload GitHub's real answers never do. */
   function branchBody(padBytes: number): string {
     return JSON.stringify({
+      name: "feature",
       commit: { sha: "abc123", commit: { message: "m", committer: { date: "2026-01-01T00:00:00Z" } } },
       _links: { html: "https://github.com/o/r/tree/feature" },
       pad: "x".repeat(padBytes),

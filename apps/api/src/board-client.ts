@@ -132,7 +132,9 @@ export function boardClient(env: Env, boardId: string) {
      */
     async writeBackCard(cardId: string): Promise<WriteBackCard | null | "unreadable"> {
       const response = await call("writeBack", { params: { cardId } });
-      if (response.status === 404) return null;
+      // A deleted board holds no card; a 503 is the board asking for a retry.
+      if (response.status === 404 || response.status === 410) return null;
+      if (response.status === 503) throw await readFailure(response, "card");
       if (!response.ok) return "unreadable";
       const parsed = WriteBackCardSchema.safeParse(await response.json().catch(() => null));
       return parsed.success ? parsed.data : "unreadable";
@@ -144,7 +146,8 @@ export function boardClient(env: Env, boardId: string) {
     /** A card's development info with the old manual links to adopt, or null when the card is missing or archived. */
     async cardDevelopment(cardId: string) {
       const response = await call("cardDevelopment", { params: { cardId } });
-      if (response.status === 404) return null;
+      // 410: the board was deleted, so like a missing card there is nothing to read.
+      if (response.status === 404 || response.status === 410) return null;
       if (!response.ok) throw await readFailure(response, "development info");
       return CardDevelopmentReadSchema.parse(await response.json());
     },

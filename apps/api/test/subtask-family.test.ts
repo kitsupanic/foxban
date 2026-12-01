@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import type { ClientMessage } from "@foxban/shared";
+import { buildSubtaskHierarchy, type Card, type CardRelation, type ClientMessage, type SubtaskHierarchy } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
 import {
   cardFamily,
@@ -8,7 +8,6 @@ import {
   checkSubtaskParent,
   completionFor,
   isCompleted,
-  loadFamily,
   placementFor,
   roleColumn,
 } from "../src/subtask-family";
@@ -24,6 +23,21 @@ type Board = {
   cards: Row[];
   links?: [parent: string, child: string][];
 };
+
+/** The whole board's forest by the shared resolver: the oracle `cardFamily` must agree with. */
+function loadFamily(sql: SqlStorage, scope: "active" | "retained"): SubtaskHierarchy {
+  const cards = sql
+    .exec<Pick<Card, "id" | "columnId" | "position">>(
+      `SELECT id, column_id AS columnId, position FROM cards${scope === "active" ? " WHERE archived_at IS NULL" : ""}`,
+    )
+    .toArray();
+  const relations = sql
+    .exec<CardRelation>(
+      "SELECT id, source_card_id AS sourceCardId, target_card_id AS targetCardId, kind FROM card_relations",
+    )
+    .toArray();
+  return buildSubtaskHierarchy(cards, relations);
+}
 
 let boardCount = 0;
 async function onBoard(board: Board, check: (sql: SqlStorage) => void): Promise<void> {

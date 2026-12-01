@@ -1,10 +1,8 @@
 import {
-  buildSubtaskHierarchy,
   familyCompletionRows,
   type Card,
   type CardRelation,
   type ClientMessage,
-  type SubtaskHierarchy,
 } from "@foxban/shared";
 import { MutationRefusal } from "./mutation-gate";
 
@@ -34,18 +32,11 @@ function relations(sql: SqlStorage): CardRelation[] {
 }
 
 /**
- * The board's forest by the shared resolver the web reducer also runs. `active`
- * is the live family; `retained` also counts archived cards, whose links survive.
- */
-export function loadFamily(sql: SqlStorage, scope: "active" | "retained"): SubtaskHierarchy {
-  return buildSubtaskHierarchy(placements(sql, scope), relations(sql));
-}
-
-/**
  * One card's place in the forest without loading it: the same answer
- * `loadFamily(sql, scope)` gives for this card, read through the card's own
- * subtask relations. A card's parent counts only when it is the one distinct
- * in-scope parent, and an edge on a cycle counts for no one, so the walk goes
+ * `buildSubtaskHierarchy` gives for this card over the in-scope cards and
+ * every relation, read through the card's own subtask relations. A card's
+ * parent counts only when it is the one distinct in-scope parent, and an
+ * edge on a cycle counts for no one, so the walk goes
  * up from this card only: the card is on a cycle when the walk comes back to
  * it, and a child is when the walk passes through that child.
  */

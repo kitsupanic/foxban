@@ -45,11 +45,13 @@ export function boardDevelopmentQueryOptions(boardId: string) {
 /** The repos a card may create a branch or pull request in: the instance's, not the board's. */
 export type ConnectedRepo = { id: number; fullName: string; private: boolean };
 
+/** Null when the viewer may not use connected repositories at all (403: a Guest of the board), so nothing offers them. */
 export function connectedReposQueryOptions(boardId: string) {
   return {
     queryKey: ["connected-repos", boardId] as const,
-    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<ConnectedRepo[]> => {
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<ConnectedRepo[] | null> => {
       const response = await api.boards[":id"]["connected-repos"].$get({ param: { id: boardId } }, { init: { signal } });
+      if (response.status === 403) return null;
       if (!response.ok) throw new Error("Could not load the connected repositories.");
       return (await response.json()).repos;
     },
