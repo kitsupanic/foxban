@@ -15,7 +15,7 @@ import type { BranchWrite, PullRequestWrite } from "./development-info";
  * The real adapters below are thin wrappers over `boardClient`; tests pass fakes.
  */
 
-export type TransferIds = { transferId: string; sourceBoardId: string; cardId: string; destinationBoardId: string };
+type TransferIds = { transferId: string; sourceBoardId: string; cardId: string; destinationBoardId: string };
 type ErrorBody = { error?: string; code?: string };
 export type { Reply };
 const ok = (r: Reply<unknown>) => r.status >= 200 && r.status < 300;

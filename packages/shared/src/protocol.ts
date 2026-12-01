@@ -96,7 +96,7 @@ export function descriptionByteLength(value: string): number {
   }
   return bytes;
 }
-const Description = z.string().refine(
+export const Description = z.string().refine(
   (value) => descriptionByteLength(value) <= DESCRIPTION_MAX_BYTES,
   { message: "Description must be 100,000 bytes or fewer." },
 );
@@ -114,9 +114,9 @@ export const stripControlCharacters = (value: string) => value.replace(CONTROL_C
 export const CONTROL_CHARACTER_MESSAGE = { message: "Text must not contain control characters." };
 /** Client-sent text: a `Title` without control characters. */
 const InboundTitle = Title.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
-const InboundDescription = Description.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
+export const InboundDescription = Description.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 /** A comment must have content; `Description` allows empty. */
-const CommentBody = z.string().min(1).max(10_000).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
+export const CommentBody = z.string().min(1).max(10_000).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 /** A newly created subtask must carry real text; whitespace-only is refused here. */
 const NewSubtaskTitle = InboundTitle.refine((value) => value.trim().length > 0, {
   message: "Title must not be blank.",

@@ -220,8 +220,11 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
 async function backfillBranches(env: Env, token: string, repo: { id: number; fullName: string }, boards: Boards, budget: Budget, from: Cursor | null): Promise<void> {
   const boardKeys = new Set(boards.map((board) => board.boardKey));
   // The branch names are gathered in one go each run (they are small: 30 pages of names stay far under the byte cap and,
-  // with the token, under GITHUB_CALLS). Like a list's resume page, a run resumed in this phase does not check them, so it moves on.
+  // with the token, under GITHUB_CALLS). Like a list's resume page, a run resumed in this phase does not check them, so it moves on;
+  // it first makes sure all 30 pages fit what is left. They always do for a drain's first repo; one resumed after others waits
+  // for a fresh drain as a spent budget does (attempt refunded, stored cursor and place in the queue kept, so it runs first there).
   const resumed = from?.list === "branches";
+  if (resumed && budget.github + MAX_PAGES * 3 > GITHUB_CALLS) throw new BudgetSpent();
   const names: string[] = [];
   for (let page = 1; page <= MAX_PAGES * 3; page++) {
     if (!resumed) checkDrain(budget, { list: "branches", page: 1 });

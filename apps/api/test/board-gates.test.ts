@@ -95,7 +95,7 @@ const classes: Record<
   cleanup: {
     route: "attachmentsReconcile",
     ok: 200,
-    send: (board, who) => call(board, "POST", RECONCILE_ATTACHMENTS_PATH, {}, who),
+    send: (board, who) => call(board, "POST", RECONCILE_ATTACHMENTS_PATH, { objects: [] }, who),
   },
   open: {
     route: "boardDevelopment",

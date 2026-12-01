@@ -1,4 +1,4 @@
-export type TaskKeyMention = { boardKey: string; taskNumber: number };
+type TaskKeyMention = { boardKey: string; taskNumber: number };
 
 /**
  * A board key (2-10 letters or digits, starting with a letter), a hyphen and a task

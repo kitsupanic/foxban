@@ -400,13 +400,11 @@ export function CardModal({
     // not own: the card stays open so it is not thrown away by closing.
     pullRequestWorkRef.current ||
     subtasks.current().keepsCardOpen;
-  /** The one upload path, shared by the panel and the image-only Markdown entry points. */
-  const upload = useMutation({
-    mutationFn: ({ file, rasterizeSvg }: { file: File; rasterizeSvg?: boolean }) =>
-      boardAttachments.upload({ file, cardId: card.id, scope: uploadScope, rasterizeSvg }),
-  });
-
-  const uploadFile: UploadImage = (file, options) => upload.mutateAsync({ file, ...options });
+  /** The editors' image upload: each editor shows its own pending state and error. */
+  const uploadFile: UploadImage = (file, options) =>
+    boardAttachments.upload({ file, cardId: card.id, scope: uploadScope, rasterizeSvg: options?.rasterizeSvg });
+  /** The Attachments panel's own upload, so its button and error never reflect an editor's image. */
+  const upload = useMutation({ mutationFn: (file: File) => uploadFile(file) });
   const uploadDescriptionImage = useMemo(
     () => uploadImageFor(uploadFile, { begin: cardDraft.beginUpload, end: cardDraft.endUpload }, true),
     [cardDraft.beginUpload, cardDraft.endUpload],
@@ -1071,7 +1069,7 @@ export function CardModal({
           // Cleared so picking the same file again still fires a change event.
           event.target.value = "";
           // Attach-only: nothing is spliced into the description here.
-          if (file) upload.mutate({ file });
+          if (file) upload.mutate(file);
         }}
       />
       {upload.error && <p className="mt-1 text-xs text-destructive">{upload.error.message}</p>}

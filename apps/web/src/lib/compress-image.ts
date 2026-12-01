@@ -18,6 +18,26 @@ import { skipXmlMarkup } from "./xml-scan";
 const MAX_EDGE = 2048;
 const WEBP_QUALITY = 0.8;
 
+const EXTENSIONS: Record<string, string> = { "image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif" };
+
+const ascii = (bytes: Uint8Array, at: number, length: number) => String.fromCharCode(...bytes.subarray(at, at + length));
+
+/**
+ * Whether the bytes are an animated WebP (a VP8X header with its animation flag) or an animated PNG
+ * (an `acTL` chunk before the first `IDAT`). Decoding either gives only its first frame.
+ */
+export function isAnimated(contentType: string, bytes: Uint8Array): boolean {
+  if (contentType === "image/webp") return ascii(bytes, 12, 4) === "VP8X" && ((bytes[20] ?? 0) & 0x02) !== 0;
+  if (contentType !== "image/png") return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
+    const type = ascii(bytes, at + 4, 4);
+    if (type === "acTL") return true;
+    if (type === "IDAT") return false;
+  }
+  return false;
+}
+
 export async function compressImage(
   file: File,
   options?: {
@@ -36,9 +56,11 @@ export async function compressImage(
     return rasterizeSvgToWebp(file, options);
   }
 
-  // Non-images are not decoded; re-encoding a GIF would drop every frame but the first.
+  // Non-images are not decoded; re-encoding an animation would drop every frame but the first.
   if (!isPreviewableImageContentType(contentType) || contentType === "image/gif") return original;
   try {
+    // An avatar (forceWebp) is a small still whatever it was given; other uploads keep their animation.
+    if (!options?.forceWebp && isAnimated(contentType, new Uint8Array(await file.arrayBuffer()))) return original;
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
@@ -55,15 +77,16 @@ export async function compressImage(
     const encoded = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(resolve, "image/webp", quality);
     });
-    // A tiny or already-optimal image can encode larger than it started; keep
-    // whichever is smaller so compression never costs bytes, unless forceWebp is set.
-    // Safari ignores the requested type and hands back PNG: that is not WebP, so keep the original.
-    if (encoded === null || encoded.type !== "image/webp") return original;
+    // Safari ignores the requested type and hands back PNG: still a type the server takes, so the
+    // downscale is kept. A tiny or already-optimal image can encode larger than it started; keep
+    // whichever is smaller so compression never costs bytes, unless forceWebp (a resize that must hold) is set.
+    const encodedType = encoded === null ? "" : normalizeAttachmentContentType(encoded.type);
+    if (encoded === null || !isPreviewableImageContentType(encodedType)) return original;
     if (!options?.forceWebp && encoded.size >= file.size) return original;
     return {
       blob: encoded,
-      fileName: file.name.replace(/\.[^.]+$/, "") + ".webp",
-      contentType: "image/webp",
+      fileName: file.name.replace(/\.[^.]+$/, "") + EXTENSIONS[encodedType],
+      contentType: encodedType,
     };
   } catch {
     // Corrupt or undecodable input: hand the original over untouched.

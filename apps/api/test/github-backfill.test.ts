@@ -712,6 +712,34 @@ describe("the free plan's subrequest cap", () => {
   });
 });
 
+describe("a run resumed in its branch phase behind another repo", () => {
+  const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, cursor FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; cursor: string | null }>()).results;
+
+  // Its branch-name pages are not checked one by one, so they must all fit what the drain has left: 13 calls spent
+  // before it plus its token and 30 pages would pass the free plan's 50 outbound calls and waste the run.
+  it("waits for a fresh drain, keeping its cursor and its attempt", async () => {
+    const BUSY_ID = 102;
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [
+      { id: REPO_ID, fullName: REPO_NAME, private: false },
+      { id: BUSY_ID, fullName: `${OWNER}/busy`, private: false },
+    ]);
+    await enqueueBackfill(env, [REPO_ID, BUSY_ID]);
+    await env.DB.exec(`UPDATE github_backfill_queue SET queued_at = CASE repo_id WHEN ${BUSY_ID} THEN 1 ELSE 2 END`);
+    await env.DB.exec(`UPDATE github_backfill_queue SET cursor = 'branches:1' WHERE repo_id = ${REPO_ID}`);
+    fake.pulls = Array.from({ length: 300 }, (_, index): FakePull => ({
+      number: index + 1, title: "Chore", state: "open", updated: daysAgo(1), repo: `${OWNER}/busy`,
+    }));
+
+    await drainBackfill(env);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "branches:1" }]);
+    expect(fake.branchLists).toEqual(["page 1"]);
+
+    await drainBackfill(env);
+    expect(await queue()).toEqual([]);
+  });
+});
+
 describe("a repo queued again while its backfill runs", () => {
   const queue = async () => (await env.DB.prepare("SELECT repo_id AS id, attempts, run_after AS at FROM github_backfill_queue ORDER BY repo_id").all<{ id: number; attempts: number; at: number }>()).results;
   const states = async (board: TestBoard) => (await developmentOf(board)).pullRequests.map((pr) => pr.state);
