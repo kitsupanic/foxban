@@ -1,7 +1,7 @@
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, boardOpenSql, findAccessibleBoard, findAccessibleBoardByKey, toBoardRow, type BoardRow } from "./auth";
+import { appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, boardOpenSql, findAccessibleBoard, findAccessibleBoardByKey, type BoardRow } from "./auth";
 import {
   authenticateAgentCredential,
   listAuthorizedBoards,
@@ -195,7 +195,7 @@ function createServer(env: Env, authorization: string, base: string): McpServer 
   register("list_boards", "List boards allowed by the credential and current user access.", ListBoardsInputSchema, ListBoardsOutputSchema, async (input) => {
     try {
       const principal = await currentPrincipal(env, authorization, "boards:read");
-      const boards = (await listAuthorizedBoards(env, principal)).map(toBoardRow);
+      const boards = await listAuthorizedBoards(env, principal);
       let after = "";
       if (input.cursor) {
         const cursor = decodeCursor(input.cursor);

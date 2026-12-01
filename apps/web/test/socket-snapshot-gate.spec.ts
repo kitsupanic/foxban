@@ -315,3 +315,42 @@ test("a resync does not wait for a dead socket's close: it reconnects at once an
   expect(socket.current!.handshakeFailed).toBe(false);
   await unmount();
 });
+
+test("a remount over a cached board reports synced only once its own snapshot lands, and comment reads are not kept", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { useBoardSocket } = await import("../src/lib/socket");
+  const { boardQueryKey } = await import("../src/lib/board-cache");
+  const socket: { current: ReturnType<typeof useBoardSocket> | null } = { current: null };
+  const boardId = crypto.randomUUID();
+  const client = new QueryClient();
+  function Probe() {
+    socket.current = useBoardSocket(boardId);
+    return null;
+  }
+  const mount = async () => {
+    const root = createRoot(fakeContainer() as unknown as Element);
+    await act(async () => {
+      root.render(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    });
+    await wait(5);
+    return root;
+  };
+
+  const firstRoot = await mount();
+  expect(socket.current!.synced).toBe(false);
+  await act(async () => FakeSocket.last!.open());
+  await act(async () => FakeSocket.last!.receive(boardSnapshot()));
+  expect(socket.current!.synced).toBe(true);
+  expect(socket.current!.cardCommentsQuery("card-x").gcTime).toBe(0);
+  await act(async () => firstRoot.unmount());
+
+  // Back on the board: the left board's state is still cached, but it is an earlier visit's copy.
+  expect(client.getQueryData(boardQueryKey(boardId))).toBeDefined();
+  const secondRoot = await mount();
+  expect(socket.current!.synced).toBe(false);
+  await act(async () => FakeSocket.last!.open());
+  expect(socket.current!.synced).toBe(false);
+  await act(async () => FakeSocket.last!.receive(boardSnapshot([card("created-since")])));
+  expect(socket.current!.synced).toBe(true);
+  await act(async () => secondRoot.unmount());
+});

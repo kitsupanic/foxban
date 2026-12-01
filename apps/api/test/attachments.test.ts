@@ -413,6 +413,17 @@ describe("attachment serving", () => {
     expect(await response.json()).toEqual({ error: "not found" });
   });
 
+  it("answers 404 for an object under the board's prefix that the board has no record of", async () => {
+    const owner = await signup("att-unrecorded@foxban.test");
+    const boardId = await createBoard(owner, "Uploads");
+    const id = crypto.randomUUID();
+    await env.ATTACHMENTS.put(`${boardId}/${id}`, PNG_1X1, { httpMetadata: { contentType: "image/png" } });
+
+    const response = await get(`/boards/${boardId}/attachments/${id}`, owner);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not found" });
+  });
+
   it("answers 404 for a key that is not a uuid, before touching R2", async () => {
     const owner = await signup("att-traversal@foxban.test");
     const boardId = await createBoard(owner, "Uploads");

@@ -21,6 +21,8 @@ import {
   rateLimitLookup,
   requireAuth,
   requireMember,
+  requireRepositoryAccess,
+  GUESTS_CANNOT_USE_REPOSITORIES,
   findAccessibleBoard,
   findAccessibleBoardByKey,
   SESSION_USER_COLS,
@@ -72,6 +74,7 @@ import {
   getRepository,
   parsePullRequestReference,
   GitHubApiError,
+  InstallationTokenError,
   type GitHubPullRequestRef,
 } from "./github";
 import { handleMcpRequest } from "./mcp";
@@ -314,6 +317,14 @@ function classifyPullRequestFailure(err: unknown): {
   retryAfterMs: number | null;
 } {
   if (err instanceof GitHubApiError) {
+    // GitHub refusing the token itself: the repo left the installation, or the installation is gone.
+    if (err instanceof InstallationTokenError && (err.status === 404 || err.status === 422)) {
+      return {
+        code: "github_access",
+        message: "GitHub App no longer has access to this repository. Reconnect it from Boards.",
+        retryAfterMs: null,
+      };
+    }
     if (err.status === 404) {
       return {
         code: "pr_unavailable",
@@ -374,6 +385,7 @@ async function checkGitHubWrite(c: Context<AppEnv>, cardContext: WriteBackCard, 
   const currentCard = await boardClient(c.env, board.id).writeBackCard(cardContext.id);
   const currentBoard = await findAccessibleBoard(c.env, c.get("user"), board.id);
   if (!currentBoard) return c.json({ error: "forbidden" } as const, 403);
+  if (!currentBoard.capabilities.canUseRepositories) return c.json(GUESTS_CANNOT_USE_REPOSITORIES, 403);
   if (currentBoard.pendingAccessChange) {
     return accessPendingResponse(c);
   }
@@ -454,12 +466,14 @@ async function openPullRequest(
 
 /** One answer for a GitHub failure on a write-back route, classified as the per-board routes classify it. */
 function githubWriteFailure(c: Context<AppEnv>, err: unknown) {
+  // The board froze for an access change during the GitHub reads: app.onError answers 503 with Retry-After.
+  if (err instanceof BoardRetryError) throw err;
   const failure = classifyPullRequestFailure(err);
   if (failure.code === "github_rate_limited") {
     if (failure.retryAfterMs !== null) c.header("Retry-After", String(Math.ceil(failure.retryAfterMs / 1000)));
     return c.json({ code: failure.code, error: failure.message } as const, 429);
   }
-  if (err instanceof GitHubApiError && (err.status === 404 || err.status === 401 || err.status === 403)) {
+  if (failure.code === "github_access" || (err instanceof GitHubApiError && err.status === 404)) {
     return c.json({ error: "The GitHub App no longer has access to this repository. Ask an Admin to check its installation." } as const, 409);
   }
   return c.json({ error: "transient github error" } as const, 502);
@@ -806,7 +820,7 @@ const app = new Hono<AppEnv>()
       id: crypto.randomUUID(), name, key, ownerId: user.id, icon, color,
       workspaceId: destination.id, workspaceName: destination.name,
       accessMode, accessVersion: 0,
-      capabilities: { canManageBoard:true },
+      capabilities: { canManageBoard:true, canUseRepositories:true },
       viaWorkspaceAdmin: false,
     };
     try {
@@ -1146,16 +1160,14 @@ const app = new Hono<AppEnv>()
       c.header("Retry-After", "2");
       return c.json({ error: "could not read the attachment; please retry" } as const, 503);
     }
-    // Deleted, its object waiting for the collector: gone to readers already.
-    if (resolvedKey === "deleted") return c.json({ error: "not found" } as const, 404);
-    // No row: the pre-lookup key an older upload still lives under.
-    const targetKey = resolvedKey ?? attachmentObjectKey(boardId, key);
+    // Deleted, its object waiting for the collector, or never recorded: gone to readers either way.
+    if (resolvedKey === "deleted" || resolvedKey === null) return c.json({ error: "not found" } as const, 404);
     // Only the request's `If-None-Match` is R2's precondition: a match returns the object without its body,
     // answered 304. Any other conditional header is dropped, since a failed If-Match would also come back
     // body-less and be answered as a false 304.
     const ifNoneMatch = c.req.header("If-None-Match");
     const object = await c.env.ATTACHMENTS.get(
-      targetKey,
+      resolvedKey,
       ifNoneMatch ? { onlyIf: new Headers({ "If-None-Match": ifNoneMatch }) } : undefined,
     );
     if (object === null) return c.json({ error: "not found" } as const, 404);
@@ -1325,12 +1337,13 @@ const app = new Hono<AppEnv>()
       c.json(await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId"), c.req.valid("query").before ?? null)),
   )
   // The repos a card may create its branch or pull request in (ADR 0064): the instance's, read from D1 with no GitHub call.
-  .get("/boards/:id/connected-repos", requireAuth, requireMember, async (c) => c.json({ repos: await listConnectedRepos(c.env) }))
+  .get("/boards/:id/connected-repos", requireAuth, requireMember, requireRepositoryAccess, async (c) => c.json({ repos: await listConnectedRepos(c.env) }))
   // Manual link (ADR 0064): a PR that names no task key, by number plus a connected repo, or by URL.
   .post(
     "/boards/:id/cards/:cardId/development/pull-requests",
     requireAuth,
     requireMember,
+    requireRepositoryAccess,
     zValidator("json", ManualPullRequestLinkBodySchema, (result, c) => {
       if (!result.success) return c.json({ code: "invalid_pr_reference", error: "Enter a pull request URL or number." } as const, 400);
     }),
@@ -1395,7 +1408,7 @@ const app = new Hono<AppEnv>()
       : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
   })
   // Write-back (ADR 0064): the task-key branch in a connected repo the card picks. The branch reaches the card through GitHub's `create` webhook, like any other.
-  .post("/boards/:id/cards/:cardId/development/create-branch", requireAuth, requireMember, zValidator("json", RepositoryChoiceSchema), async (c) => {
+  .post("/boards/:id/cards/:cardId/development/create-branch", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
@@ -1418,7 +1431,7 @@ const app = new Hono<AppEnv>()
     }
   })
   // Write-back (ADR 0064): the pull request from the task branch, against the live default branch. The installation token makes foxban[bot] the author; the body names the member.
-  .post("/boards/:id/cards/:cardId/development/create-pull-request", requireAuth, requireMember, zValidator("json", RepositoryChoiceSchema), async (c) => {
+  .post("/boards/:id/cards/:cardId/development/create-pull-request", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;

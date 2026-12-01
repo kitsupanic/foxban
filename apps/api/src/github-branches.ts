@@ -45,9 +45,10 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
   }
   if (boards.size === 0) return false;
 
-  // `installationId` is the connected repo's own (the caller checked the event came from it).
+  // `installationId` is the connected repo's own (the caller checked the event came from it). The token reaches
+  // only this repo, so a stale name (renamed, and another repo took it) answers 404 rather than that repo's branch.
   const observedAt = Date.now();
-  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId);
+  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, [repository.id]);
   const head = await getBranchHead(env.GITHUB_API_BASE, token, repository.full_name, name);
   return writeBranch(env, { id: repository.id, fullName: repository.full_name }, name, head, observedAt, boards);
 }

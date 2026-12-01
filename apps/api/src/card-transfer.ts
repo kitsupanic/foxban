@@ -1,7 +1,7 @@
 import { TRANSFER_TERMINAL_CODE, rewriteAttachmentUrls, type CardDevelopment } from "@foxban/shared";
 import { attachmentTransferObjectKey } from "./attachment-lifecycle";
 import type { CardTransferReceipt, PreparedCardTransferBundle } from "./board-api";
-import { boardClient, type Reply } from "./board-client";
+import { BoardRetryError, boardClient, type Reply } from "./board-client";
 import type { BranchWrite, PullRequestWrite } from "./development-info";
 
 /**
@@ -136,8 +136,12 @@ function importRefusal({ status, body }: Reply): Refused {
  * A link that lands after these reads and before finalize is still lost.
  */
 async function carryLateLinks(source: SourceParticipant, destination: DestinationParticipant, taskNumber: number): Promise<void> {
-  const [held, landed] = await Promise.all([source.development(), destination.development()]);
-  if (!held || !landed) return;
+  // The source first: when it holds nothing there is nothing to carry, so a destination that
+  // cannot answer (deleted, or its access changing) does not hold the settled transfer back.
+  const held = await source.development();
+  if (!held || (held.pullRequests.length === 0 && held.branches.length === 0)) return;
+  const landed = await destination.development();
+  if (!landed) return;
   const pullRequests = new Set(landed.pullRequests.map((pr) => `${pr.repositoryId}#${pr.number}`));
   const branches = new Set(landed.branches.map((branch) => `${branch.repositoryId}:${branch.name}`));
   for (const pullRequest of held.pullRequests) {
@@ -170,8 +174,8 @@ export async function run(
     // Like a failed finalize: the lock stays, and a retry (or the lock's settlement, which carries nothing) finishes.
     try {
       await carryLateLinks(source, destination, receipt.taskNumber);
-    } catch {
-      return failed("transfer needs retry");
+    } catch (error) {
+      return error instanceof BoardRetryError ? ACCESS_CHANGING : failed("transfer needs retry");
     }
     return ok(await source.finalize()) ? { kind: "moved", receipt } : failed("transfer needs retry");
   };

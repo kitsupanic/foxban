@@ -20,6 +20,7 @@ import { isComposing } from "../lib/keyboard";
  * linked to it by task key, and the three things a member can do from here: create a
  * branch or pull request in a connected repository they pick, link a pull request that
  * names no key (by number or URL), and unlink a pull request or branch that does not belong.
+ * A Guest of the board may only unlink: connected repositories are not theirs to use.
  */
 export function CardDevelopment({
   boardId,
@@ -38,7 +39,11 @@ export function CardDevelopment({
   onEdit: () => void;
 }) {
   const queryClient = useQueryClient();
-  const repos = useQuery(connectedReposQueryOptions(boardId)).data ?? [];
+  const connected = useQuery(connectedReposQueryOptions(boardId)).data;
+  // Null: a Guest of the board, who may not use connected repositories, so nothing here offers them.
+  // Undefined (still loading, or failed): nothing is offered yet either, so a Guest never sees the controls.
+  const canUseRepositories = connected != null;
+  const repos = connected ?? [];
   const [picked, setPicked] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ kind: "error" | "info"; text: string; href?: string } | null>(null);
 
@@ -174,7 +179,7 @@ export function CardDevelopment({
         <p className="text-xs text-muted-foreground">Branches and pull requests that name this card&rsquo;s task key show here.</p>
       )}
 
-      {repos.length === 0 ? (
+      {!canUseRepositories ? null : repos.length === 0 ? (
         <p className="text-xs text-muted-foreground">No repository is connected. An Admin connects repositories from the GitHub page.</p>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -233,82 +238,84 @@ export function CardDevelopment({
         </p>
       )}
 
-      <div className="flex flex-col gap-1.5">
-        <div>
-          <Button
-            ref={link.triggerRef}
-            type="button"
-            variant="outline"
-            size="xs"
-            data-testid="pr-link-trigger"
-            onClick={link.start}
-            className="pointer-coarse:min-h-11 pointer-coarse:px-3"
-          >
-            Link pull request
-          </Button>
-        </div>
-
-        {link.announcement !== null && (
-          <p role="status" className="text-xs text-muted-foreground">
-            {link.announcement}
-          </p>
-        )}
-
-        {link.open && (
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-foreground" htmlFor={`pr-link-${cardId}`}>
-              Pull request URL or number
-            </label>
-            <Input
-              id={`pr-link-${cardId}`}
-              value={link.draft}
-              readOnly={link.phase === "pending"}
-              aria-invalid={link.error !== null}
-              aria-describedby={`pr-link-help-${cardId}`}
-              placeholder="https://github.com/owner/repo/pull/123 or #123"
-              onChange={(event) => {
-                onEdit();
-                link.change(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || isComposing(event)) return;
-                event.preventDefault();
-                link.submit(repo?.id ?? null);
-              }}
-              className="text-base sm:text-sm pointer-coarse:min-h-11"
-            />
-            <p id={`pr-link-help-${cardId}`} className="text-xs text-muted-foreground">
-              A number means a pull request in {repo?.fullName ?? "the repository above"}. A URL can name any connected repository.
-            </p>
-            {link.error !== null && (
-              <p role="alert" className="text-xs text-destructive">
-                {link.error}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                disabled={link.draft.trim() === "" || link.phase === "pending"}
-                onClick={() => link.submit(repo?.id ?? null)}
-                className="pointer-coarse:min-h-11 pointer-coarse:px-3"
-              >
-                {link.phase === "pending" ? "Linking pull request…" : "Link pull request"}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={link.phase === "pending"}
-                onClick={link.cancel}
-                className="pointer-coarse:min-h-11 pointer-coarse:px-3"
-              >
-                Cancel
-              </Button>
-            </div>
+      {canUseRepositories && (
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <Button
+              ref={link.triggerRef}
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="pr-link-trigger"
+              onClick={link.start}
+              className="pointer-coarse:min-h-11 pointer-coarse:px-3"
+            >
+              Link pull request
+            </Button>
           </div>
-        )}
-      </div>
+
+          {link.announcement !== null && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {link.announcement}
+            </p>
+          )}
+
+          {link.open && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium text-foreground" htmlFor={`pr-link-${cardId}`}>
+                Pull request URL or number
+              </label>
+              <Input
+                id={`pr-link-${cardId}`}
+                value={link.draft}
+                readOnly={link.phase === "pending"}
+                aria-invalid={link.error !== null}
+                aria-describedby={`pr-link-help-${cardId}`}
+                placeholder="https://github.com/owner/repo/pull/123 or #123"
+                onChange={(event) => {
+                  onEdit();
+                  link.change(event.target.value);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || isComposing(event)) return;
+                  event.preventDefault();
+                  link.submit(repo?.id ?? null);
+                }}
+                className="text-base sm:text-sm pointer-coarse:min-h-11"
+              />
+              <p id={`pr-link-help-${cardId}`} className="text-xs text-muted-foreground">
+                A number means a pull request in {repo?.fullName ?? "the repository above"}. A URL can name any connected repository.
+              </p>
+              {link.error !== null && (
+                <p role="alert" className="text-xs text-destructive">
+                  {link.error}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={link.draft.trim() === "" || link.phase === "pending"}
+                  onClick={() => link.submit(repo?.id ?? null)}
+                  className="pointer-coarse:min-h-11 pointer-coarse:px-3"
+                >
+                  {link.phase === "pending" ? "Linking pull request…" : "Link pull request"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={link.phase === "pending"}
+                  onClick={link.cancel}
+                  className="pointer-coarse:min-h-11 pointer-coarse:px-3"
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

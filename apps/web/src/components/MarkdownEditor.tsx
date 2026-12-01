@@ -187,22 +187,13 @@ export function MarkdownEditor({
   const italic = () => splice((text, start, end) => wrap(text, start, end, "_"));
 
   /** Shared by the toolbar button and the clipboard: upload, then embed at the caret. */
+  // `onUploadImage` (uploadImageFor) refuses other types and a busy section; its message lands in the catch.
+  // The paste handler and the disabled toolbar button keep a second upload off this editor's anchor.
   const uploadAndInsert = async (file: File, isSvgCandidate = false) => {
-    const contentType = normalizeAttachmentContentType(file.type);
-    const isSvg = contentType === "image/svg+xml";
-    if (isSvg) {
-      if (!allowSvgPaste || !isSvgCandidate) {
-        setUploadError("Choose a PNG, JPEG, GIF, or WebP image.");
-        setStatusMessage(null);
-        return;
-      }
-    } else if (!isPreviewableImageContentType(contentType)) {
+    const isSvg = normalizeAttachmentContentType(file.type) === "image/svg+xml";
+    // Only a pasted SVG converts: one picked from the toolbar is refused here.
+    if (isSvg && (!allowSvgPaste || !isSvgCandidate)) {
       setUploadError("Choose a PNG, JPEG, GIF, or WebP image.");
-      setStatusMessage(null);
-      return;
-    }
-    if (uploadingRef.current) {
-      setUploadError("An image is still uploading. Paste again when it finishes.");
       setStatusMessage(null);
       return;
     }

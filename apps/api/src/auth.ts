@@ -160,8 +160,9 @@ export function boardMemberIdsSql(board: string): string {
 }
 
 export function toBoardRow(raw: RawBoardRecord): BoardRow {
+  const operator = raw.operatorAccess === 1;
   const canManage = canManageBoard({
-    operator: raw.operatorAccess === 1,
+    operator,
     owner: raw.ownerAccess === 1,
     accessMode: raw.accessMode,
     explicitRole: raw.explicitRole,
@@ -180,6 +181,7 @@ export function toBoardRow(raw: RawBoardRecord): BoardRow {
     accessVersion: raw.accessVersion,
     capabilities: {
       canManageBoard: canManage,
+      canUseRepositories: operator || raw.workspaceRole != null,
     },
     viaWorkspaceAdmin:
       raw.accessMode === "restricted" &&
@@ -780,10 +782,9 @@ export function recheckSessionAfterUpgrade(c: Context<AppEnv>, response: Respons
   return response;
 }
 
-/** Resolves the session cookie to a user, or answers 401. */
-export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
-  if (!readSessionCookie(c)) return c.json({ error: "unauthorized" } as const, 401);
-
+/** The request's live session user, or null without a cookie or with an ended session. */
+export async function readSessionUser(c: Context<AppEnv>): Promise<SessionUser | null> {
+  if (!readSessionCookie(c)) return null;
   const row = await c.env.DB.prepare(
     `SELECT ${SESSION_USER_COLS}
        FROM sessions
@@ -792,9 +793,14 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   )
     .bind(await requestSessionHash(c), Date.now())
     .first<SessionUserRow>();
-  if (!row) return c.json({ error: "unauthorized" } as const, 401);
+  return row ? toSessionUser(row) : null;
+}
 
-  c.set("user", toSessionUser(row));
+/** Resolves the session cookie to a user, or answers 401. */
+export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
+  const user = await readSessionUser(c);
+  if (!user) return c.json({ error: "unauthorized" } as const, 401);
+  c.set("user", user);
   await next();
 });
 
@@ -956,5 +962,18 @@ export const requireMember = createMiddleware<AppEnv>(async (c, next) => {
   if (!board) return c.json({ error: "forbidden" } as const, 403);
 
   c.set("board", board);
+  await next();
+});
+
+/** The message a Guest gets from the connected-repository routes. */
+export const GUESTS_CANNOT_USE_REPOSITORIES = { error: "guests cannot use connected repositories" } as const;
+
+/**
+ * After `requireMember`: the instance's connected repositories (ADR 0064) are for an
+ * Operator or a member of the board's workspace. A Guest, whose only access is a
+ * board_members row, gets 403.
+ */
+export const requireRepositoryAccess = createMiddleware<AppEnv>(async (c, next) => {
+  if (!c.get("board").capabilities.canUseRepositories) return c.json(GUESTS_CANNOT_USE_REPOSITORIES, 403);
   await next();
 });

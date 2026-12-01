@@ -67,8 +67,11 @@ test.describe("cross-board card transfer end-to-end", () => {
     await expect(alice.page.getByRole("button", { name: "Add column", exact: true })).toBeVisible();
     await addColumn(alice.page, "Done");
 
-    // Back to Source Board to populate card details
-    await alice.page.goto(`/board/${srcBoardKey}`);
+    // Back to Source Board in-app (no reload), so the destination's board stays cached without the card
+    // the transfer is about to create there: the destination's deep link must still open it.
+    await alice.page.getByRole("link", { name: "Home", exact: true }).click();
+    await alice.page.getByRole("link", { name: srcBoardName }).click();
+    await expect(alice.page).toHaveURL(new RegExp(`/board/${srcBoardKey}$`));
     const srcColumn = columnByTitle(alice.page, "Todo");
     const cardEl = cardIn(srcColumn, "Feature Alpha");
     await cardEl.click();

@@ -2,7 +2,6 @@ import { Ellipsis, Inbox, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import type { Card, Column, SubtaskHierarchy } from "@foxban/shared";
 import type { Member } from "../lib/api";
 import { isComposing } from "../lib/keyboard";
@@ -155,7 +154,7 @@ export function ColumnView({
     <section
       ref={setSortableNodeRef}
       style={{
-        transform: isDragging ? undefined : CSS.Translate.toString(transform),
+        transform: isDragging || !transform ? undefined : `translate3d(${Math.round(transform.x)}px, ${Math.round(transform.y)}px, 0)`,
         transition: isDragging ? undefined : transition,
       }}
       data-column-id={column.id}

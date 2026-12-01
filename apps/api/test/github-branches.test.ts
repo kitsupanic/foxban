@@ -19,12 +19,15 @@ const BASE_TIME = Date.UTC(2026, 10, 12, 10, 0, 0);
 const at = (seconds: number) => new Date(BASE_TIME + seconds * 1000).toISOString();
 
 type FakeBranch = { sha: string; message: string; date: string };
-/** Branches the fake GitHub has, by `owner/repo/name`; `reads` counts branch reads, `down` makes them fail. */
-const branches = { heads: new Map<string, FakeBranch>(), reads: 0, down: false, tokens: [] as string[] };
+/**
+ * Branches the fake GitHub has, by `owner/repo/name`; `reads` counts branch reads, `down` makes them fail.
+ * `renamed` maps an old `owner/repo/name` to the branch's new name: GitHub redirects the old name (301) and fetch follows.
+ */
+const branches = { heads: new Map<string, FakeBranch>(), renamed: new Map<string, string>(), reads: 0, down: false, tokens: [] as string[] };
 
 let kitFetch: typeof fetch;
 beforeEach(() => {
-  Object.assign(branches, { heads: new Map(), reads: 0, down: false, tokens: [] });
+  Object.assign(branches, { heads: new Map(), renamed: new Map(), reads: 0, down: false, tokens: [] });
   kitFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -33,7 +36,8 @@ beforeEach(() => {
     branches.reads += 1;
     branches.tokens.push(new Headers(init?.headers).get("authorization") ?? "");
     if (branches.down) return Response.json({ message: "Service Unavailable" }, { status: 503 });
-    const name = decodeURIComponent(match[2]!);
+    const asked = decodeURIComponent(match[2]!);
+    const name = branches.renamed.get(`${match[1]}/${asked}`) ?? asked;
     const head = branches.heads.get(`${match[1]}/${name}`);
     if (!head) return Response.json({ message: "Branch not found" }, { status: 404 });
     return Response.json({
@@ -316,6 +320,45 @@ describe("a deleted branch", () => {
     await deliver("push", pushEvent(name));
 
     expect(await branchesOn(board)).toEqual([]);
+  });
+
+  it("includes one renamed on GitHub, whose old name answers with the new branch", async () => {
+    const board = await newBoard();
+    await connect();
+    const oldName = `${board.key}-1-work`;
+    const newName = `${board.key}-1-renamed`;
+    setBranch(oldName, "1".repeat(40));
+    await deliver("create", branchEvent(oldName));
+    expect((await branchesOn(board)).map((branch) => branch.name)).toEqual([oldName]);
+
+    branches.heads.delete(`${REPO_NAME}/${oldName}`);
+    setBranch(newName, "2".repeat(40));
+    branches.renamed.set(`${REPO_NAME}/${oldName}`, newName);
+    await deliver("delete", branchEvent(oldName));
+
+    expect(await branchesOn(board)).toEqual([]);
+  });
+});
+
+describe("the branch re-read's installation token", () => {
+  // A stale name (the repo was renamed and another repo took the name) must answer 404, not that other repo's branch.
+  it("reaches only the event's repo", async () => {
+    const board = await newBoard();
+    await connect();
+    const name = `${board.key}-1-work`;
+    setBranch(name, "1".repeat(40));
+    const inner = globalThis.fetch;
+    const mints: unknown[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/access_tokens")) mints.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+      return inner(input, init);
+    }) as typeof fetch;
+
+    expect((await deliver("create", branchEvent(name))).status).toBe(200);
+
+    expect(mints).toEqual([{ repository_ids: [REPO_ID] }]);
+    expect(await branchesOn(board)).toHaveLength(1);
   });
 });
 
