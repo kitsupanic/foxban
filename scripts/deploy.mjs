@@ -126,6 +126,10 @@ function main() {
   // Deploy to Cloudflare button (Workers Builds sets WORKERS_CI=1): the button has already
   // provisioned D1/R2 into the committed wrangler.jsonc and prompted for ADMIN_EMAILS as a secret.
   if (!env.ADMIN_EMAILS && env.WORKERS_CI) {
+    if (dryRun) {
+      console.log(`deploy: would run deploy:button, then add ${ENCRYPTION_KEY_SECRET} if the Worker has none`);
+      process.exit(0);
+    }
     const r = spawnSync("pnpm", ["run", "deploy:button"], { cwd: root, stdio: "inherit" });
     if (r.status !== 0) process.exit(r.status ?? 1);
     // The button skips the secret upload below, so add the sealing key here. A failure only

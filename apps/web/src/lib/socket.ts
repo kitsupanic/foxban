@@ -133,7 +133,9 @@ export function useBoardSocket(
   const [connected, setConnected] = useState(false);
   const [handshakeFailed, setHandshakeFailed] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
-  const [accessState, setAccessState] = useState<"ready" | "transitioning">("transitioning");
+  // Ready until a 4010 close or a pending probe says otherwise: a board revisited from the cache is
+  // not "changing access" just because its first snapshot has not landed (`synced` says that).
+  const [accessState, setAccessState] = useState<"ready" | "transitioning">("ready");
   const [synced, setSynced] = useState(false);
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
@@ -519,6 +521,9 @@ export function useBoardSocket(
         }
         setAccessState("transitioning");
         setHandshakeFailed(false);
+        // The reconnect may wait as long as the access change does: show only confirmed state meanwhile.
+        const confirmed = reconcilerRef.current.getCacheState();
+        if (confirmed) queryClient.setQueryData<BoardState>(boardQueryKey(boardId), confirmed);
         // The authoritative read decides whether access survived; the socket
         // itself cannot see the status code of a rejected upgrade.
         void queryClient.invalidateQueries({ queryKey: ["board-meta-by-key"] });
@@ -530,6 +535,7 @@ export function useBoardSocket(
       if (plan.mode === "stopped" || plan.delayMs === null) {
         console.warn("board socket: stopped reconnecting after unsynchronized failures");
         stopped = true;
+        setAccessState("ready");
         // Nothing will resend or resync mutations dropped by this or an earlier close: show only confirmed state. Not on a quick reconnect, whose snapshot replaces the cache anyway.
         const confirmed = reconcilerRef.current.getCacheState();
         if (confirmed) queryClient.setQueryData<BoardState>(boardQueryKey(boardId), confirmed);

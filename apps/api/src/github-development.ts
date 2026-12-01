@@ -2,7 +2,7 @@ import { DEVELOPMENT_TEXT_MAX, type CardDevelopment, type DevelopmentPullRequest
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { PullRequestWrite } from "./development-info";
-import { GitHubApiError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, getRepository, pullRequestState } from "./github";
+import { GitHubApiError, InstallationTokenError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, getRepository, pullRequestState } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
 import { findConnectedRepo, renameRepo } from "./github-repos";
@@ -165,13 +165,25 @@ async function fetchPullRequest(
 }
 
 /**
+ * GitHub's answer that a connected repo can never be read again: the installation no longer holds it (token 422), or
+ * the repo is gone (read by id 404). A token 404 is kept: the stored installation id may be stale (a reinstall whose
+ * webhook has not landed), and the repo may still be readable under the new one.
+ */
+function repoGone(error: unknown): boolean {
+  if (error instanceof InstallationTokenError) return error.status === 422;
+  return error instanceof GitHubApiError && error.status === 404;
+}
+
+/**
  * Pull requests an old per-board integration linked by hand (ADR 0041 section 6) are
  * read from GitHub and written back as ordinary links, once their repo is connected:
  * the write goes through the same path as a webhook, naming the card by its task number.
  * The repo is read by id first, so a renamed repo's links are read at its new name, not dropped as missing.
- * Best effort: one that cannot be read now is tried again on the next read. One GitHub
- * says can never be adopted (no such pull request, 404 or 422, or one whose base is
- * another repo) is dropped from the board, so opening the card stops asking GitHub.
+ * Best effort: one that cannot be read now (GitHub down, rate limited) is tried again on
+ * the next read. One GitHub says can never be adopted (no such pull request, 404 or 422,
+ * one whose base is another repo, or one whose repo is gone, `repoGone`) is dropped from
+ * the board, so opening the card stops asking GitHub. A card holds at most one such link
+ * (`card_github_pull_requests` is keyed by card), so a read costs at most three GitHub calls.
  */
 async function adoptLegacyLinks(
   env: Env,
@@ -184,14 +196,20 @@ async function adoptLegacyLinks(
     legacy.map(async ({ repositoryId, number, taskNumber }) => {
       try {
         const connected = await findConnectedRepo(env, { id: repositoryId });
-        const live = connected && (await liveRepoRead(env, connected));
+        const live =
+          connected &&
+          (await liveRepoRead(env, connected).catch((error: unknown) => {
+            if (repoGone(error)) return "gone" as const;
+            throw error;
+          }));
         if (!live) return false;
-        const { repo, token } = live;
-        const read = await fetchPullRequest(env, repo, token, number).catch((error: unknown) => {
-          if (error instanceof GitHubApiError && (error.status === 404 || error.status === 422)) return null;
-          throw error;
-        });
-        if (!read || read.baseRepositoryId !== repo.id) {
+        const read =
+          live !== "gone" &&
+          (await fetchPullRequest(env, live.repo, live.token, number).catch((error: unknown) => {
+            if (error instanceof GitHubApiError && (error.status === 404 || error.status === 422)) return null;
+            throw error;
+          }));
+        if (!read || read.baseRepositoryId !== repositoryId) {
           await board.dropLegacyPullRequest(cardId, { repositoryId, number });
           return false;
         }

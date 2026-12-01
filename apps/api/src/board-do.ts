@@ -2379,7 +2379,15 @@ export class BoardDO extends DurableObject<Env> {
     // retry of the old id gets its own terminal answer rather than a retryable compensation failure.
     if (!curLock || curLock.transfer_id !== transferId) return Response.json({ ok: true });
 
-    const targetDestBoardId = destinationBoardId || curLock.destination_board_id;
+    // The lock's own destination wins: a request naming another board (a reused id whose receipt there belongs
+    // to another operation) would fence that board and free the lock while the named one may hold the card.
+    if (destinationBoardId && curLock.destination_board_id && curLock.destination_board_id !== destinationBoardId) {
+      return Response.json(
+        { error: "transfer destination board mismatch; lock retained", code: TRANSFER_TERMINAL_CODE },
+        { status: 409 },
+      );
+    }
+    const targetDestBoardId = curLock.destination_board_id || destinationBoardId;
     if (!targetDestBoardId) {
       return Response.json(
         { error: "destination board identity unknown; lock retained", code: TRANSFER_TERMINAL_CODE },
@@ -2389,7 +2397,8 @@ export class BoardDO extends DurableObject<Env> {
     const releaseIds = { transferId, sourceBoardId: boardId, cardId };
     const outcome = await settle(
       releaseIds,
-      this.localTransferSource(cardId, transferId, null, true),
+      // A legacy lock names no destination, so there is none to hold it to.
+      this.localTransferSource(cardId, transferId, curLock.destination_board_id || null, true),
       [boardDestination(this.env, { ...releaseIds, destinationBoardId: targetDestBoardId })],
     );
     if (outcome.kind === "finalized") return Response.json({ ok: true, committed: true });

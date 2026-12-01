@@ -40,6 +40,7 @@ import {
   toBoardRow,
   underAccessChangeLimit,
   underAccountLimit,
+  underAuthLimit,
   type AppEnv,
   type BoardRow,
   type RawBoardRecord,
@@ -835,6 +836,8 @@ const app = new Hono<AppEnv>()
   .post("/boards", requireAuth, zValidator("json", BoardCreateSchema), async (c) => {
     const { name, key, icon, color, workspaceId, accessMode: requestedAccess } = c.req.valid("json");
     const user = c.get("user");
+    // Boards and workspaces share one per-user creation limit, so a script cannot fill D1 with rows.
+    if (!(await underAuthLimit(c, `create:${user.id}`))) return c.json({ error: "too many requests" } as const, 429);
     const destination = await c.env.DB.prepare(`SELECT w.id,w.name,w.default_board_access AS defaultAccess FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=? WHERE w.id=?`).bind(user.id,workspaceId).first<{id:string;name:string;defaultAccess:"workspace"|"restricted"}>();
     if (!destination) return c.json({ error: "forbidden" } as const, 403);
     const accessMode = requestedAccess ?? destination.defaultAccess;

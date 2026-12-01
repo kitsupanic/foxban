@@ -2846,8 +2846,8 @@ describe("linking GitHub proves the account first (ADR 0081)", () => {
     const second = await linkState(await startGitHubLink(cookie, PASSWORD));
     expect((await githubLinkCallback(cookie, "octo", first)).headers.get("location")).toBe("https://app.example/profile?github=error");
     expect(await githubIdOf(cookie)).toBeNull();
-    // ...and a failed attempt spent the second one too, so it starts again.
-    expect((await githubLinkCallback(cookie, "octo", second)).headers.get("location")).toBe("https://app.example/profile?github=error");
+    // ...and a state that matches nothing spends nothing (audit 23), so the second one still works.
+    expect((await githubLinkCallback(cookie, "octo", second)).headers.get("location")).toBe("https://app.example/profile");
   });
 
   it("does not let a stolen session link its own GitHub account to sign back in after the owner changes the password", async () => {
