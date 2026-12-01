@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
+import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
 
 /**
  * Branches on cards (ADR 0064): signed `push`, `create` and `delete` webhooks in,
@@ -340,9 +340,8 @@ describe("a deleted branch", () => {
   });
 });
 
-describe("the branch re-read's installation token", () => {
-  // A stale name (the repo was renamed and another repo took the name) must answer 404, not that other repo's branch.
-  it("reaches only the event's repo", async () => {
+describe("the branch re-read", () => {
+  it("mints a token for the event's repo only", async () => {
     const board = await newBoard();
     await connect();
     const name = `${board.key}-1-work`;
@@ -359,6 +358,23 @@ describe("the branch re-read's installation token", () => {
 
     expect(mints).toEqual([{ repository_ids: [REPO_ID] }]);
     expect(await branchesOn(board)).toHaveLength(1);
+  });
+
+  // The token still reads any public repo (ADR 0106): a late event naming the repo's old name, which a public repo
+  // has since taken, must read the repo by id, not that other repo's branch (or its 404, which would delete the link).
+  it("reads the repo at its live name, not a stale name the event carries", async () => {
+    const board = await newBoard();
+    await connect();
+    const name = `${board.key}-1-work`;
+    const liveName = `${OWNER}/api-renamed`;
+    github.renamed.set(REPO_ID, liveName);
+    setBranch(name, "1".repeat(40), "Ours", 0, liveName);
+    setBranch(name, "2".repeat(40), "Another repo's", 0, REPO_NAME);
+
+    expect((await deliver("create", branchEvent(name))).status).toBe(200);
+
+    expect(await branchesOn(board)).toEqual([expect.objectContaining({ repository: liveName, sha: "1".repeat(40) })]);
+    expect(await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(REPO_ID).first("full_name")).toBe(liveName);
   });
 });
 

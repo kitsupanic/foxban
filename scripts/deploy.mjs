@@ -17,7 +17,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GENERATED = "wrangler.generated.jsonc";
 
 /**
- * KEY=VALUE lines; `#` comments and blanks ignored; one pair of surrounding quotes stripped.
+ * KEY=VALUE lines; `#` comments (whole-line, or after a value and a space) and blanks ignored; one pair of surrounding quotes stripped.
  * A double-quoted value may span lines (a pasted PEM key), and `\n` inside double quotes
  * becomes a newline.
  */
@@ -30,11 +30,20 @@ export function parseEnvFile(text) {
     const eq = line.indexOf("=");
     if (eq < 1) continue;
     let value = line.slice(eq + 1).trim();
-    if (value.startsWith('"') && (value.length === 1 || !value.endsWith('"'))) {
-      while (i + 1 < lines.length && !value.endsWith('"')) value += `\n${lines[++i].trimEnd()}`;
+    const quote = value[0];
+    if (quote === '"' || quote === "'") {
+      // A `\"` inside double quotes does not close the value.
+      const close = () => (quote === '"' ? value.slice(1).search(/(?<!\\)"/) + 1 : value.indexOf(quote, 1));
+      let end = close();
+      while (end < 1 && quote === '"' && i + 1 < lines.length) {
+        value += `\n${lines[++i].trimEnd()}`;
+        end = close();
+      }
+      // The value ends at its closing quote; a ` # comment` after it is not part of it.
+      if (end > 0) value = quote === '"' ? value.slice(1, end).replace(/\\n/g, "\n") : value.slice(1, end);
+    } else {
+      value = value.replace(/\s+#.*$/, "");
     }
-    if (/^"[\s\S]*"$/.test(value)) value = value.slice(1, -1).replace(/\\n/g, "\n");
-    else if (/^'.*'$/.test(value)) value = value.slice(1, -1);
     out[line.slice(0, eq).trim()] = value;
   }
   return out;

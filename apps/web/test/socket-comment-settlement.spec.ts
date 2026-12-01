@@ -43,8 +43,8 @@ function fakeContainer() {
 }
 
 /** What the stubbed comments route answers next; each read is logged by card id. */
-/** `failures`: how many reads answer 503 before the rest succeed. `gate`: held reads wait on it. */
-const server = { comments: [] as Comment[], reads: [] as string[], failures: 0, gate: null as Promise<void> | null, onRead: null as (() => void) | null };
+/** `failures`: how many reads answer 503 before the rest succeed. `gate`: held reads wait on it. `nextBefore`: the page's older-page cursor. */
+const server = { comments: [] as Comment[], reads: [] as string[], failures: 0, gate: null as Promise<void> | null, onRead: null as (() => void) | null, nextBefore: null as string | null };
 
 const g = globalThis as Record<string, unknown>;
 const realFetch = globalThis.fetch;
@@ -60,17 +60,18 @@ test.beforeAll(() => {
   g.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   g.fetch = async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);
-    const match = /\/cards\/([^/]+)\/comments$/.exec(url);
+    const match = /\/cards\/([^/]+)\/comments(?:\?|$)/.exec(url);
     if (!match) throw new Error(`unexpected fetch ${url}`);
     server.reads.push(match[1]);
     const comments = server.comments;
+    const nextBefore = server.nextBefore;
     server.onRead?.();
     if (server.gate) await server.gate;
     if (server.failures > 0) {
       server.failures -= 1;
       return new Response("{}", { status: 503 });
     }
-    return Response.json({ comments });
+    return Response.json({ comments, nextBefore });
   };
 });
 test.afterAll(() => {
@@ -78,7 +79,7 @@ test.afterAll(() => {
   g.fetch = realFetch;
 });
 test.beforeEach(() => {
-  Object.assign(server, { comments: [], reads: [], failures: 0, gate: null, onRead: null });
+  Object.assign(server, { comments: [], reads: [], failures: 0, gate: null, onRead: null, nextBefore: null });
 });
 
 const boardId = crypto.randomUUID();
@@ -231,4 +232,28 @@ test("a comment frame for the card landing mid-read makes the read run again", a
   expect(board()!.comments.map((c) => c.id).sort()).toEqual([stored.id, peer.id].sort());
   expect(board()!.commentCounts).toEqual({ [cardId]: 1 });
   await unmount();
+});
+
+test("an older page that arrives after the board was left is not written back into the cleared cache", async () => {
+  const { socket, board, queryClient, unmount } = await mount();
+  server.comments = [stored];
+  server.nextBefore = stored.id;
+  await act(async () => {
+    await queryClient.fetchQuery(socket.current!.cardCommentsQuery(cardId));
+  });
+  expect(board()!.comments).toEqual([stored]);
+
+  let release!: () => void;
+  server.gate = new Promise((resolve) => (release = resolve));
+  server.comments = [{ ...stored, id: crypto.randomUUID(), createdAt: 0 }];
+  server.nextBefore = null;
+  const loading = socket.current!.loadOlderCardComments(cardId);
+  await expect.poll(() => server.reads.length).toBe(2);
+  // The board is left (or access is denied) and its caches cleared while the page is in flight.
+  await unmount();
+  queryClient.clear();
+  release();
+  await loading;
+  expect(board()).toBeUndefined();
+  expect(queryClient.getQueryData(["card-comments", boardId, cardId])).toBeUndefined();
 });

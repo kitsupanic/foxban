@@ -154,6 +154,15 @@ export function useBoardSocket(
   const commentReadsRef = useRef({ snapshots: 0, byCard: new Map<string, number>() });
   // Per card, how far its thread is loaded: the cursor after the last page read (null: all of it).
   const commentCursorsRef = useRef(new Map<string, CommentCursor | null>());
+  // False once this hook unmounts (the board was left, or access was denied and the caches cleared):
+  // a read that settles after it must not put the board back into the cache.
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchCommentPage = useCallback(
     async (cardId: string, before: CommentCursor | null, signal?: AbortSignal): Promise<CardCommentsPage> => {
@@ -211,6 +220,7 @@ export function useBoardSocket(
         if (!cursor) return;
         const before = generation();
         const page = await fetchCommentPage(cardId, cursor);
+        if (!mountedRef.current) return;
         // A frame, snapshot or reread that landed mid-read may have moved past this page: read again.
         if (generation() !== before || commentCursorsRef.current.get(cardId) !== cursor) continue;
         const known = reconcilerRef.current.getBaseState()?.comments.filter((comment) => comment.cardId === cardId) ?? [];

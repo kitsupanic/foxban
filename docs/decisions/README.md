@@ -114,3 +114,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0104 — A password change unlinks GitHub; the client secret can be rotated; archives wait for their deadline](0104-password-change-unlinks-github-rotatable-client-secret.md) (amends 0072, 0081, 0090, 0091, 0097)
 - [0105 — A GitHub link needs a live session; a transfer imports only its own staged key](0105-github-link-needs-live-session-transfer-key-only.md) (amends 0081, 0104)
 - [0106 — A repo is read by id before its name is used; a failed GitHub sign-up keeps its invite](0106-repo-read-by-id-signup-invite-kept.md) (amends 0064, 0065, 0071, 0099)
+- [0107 — Every GitHub read resolves the repo by id; every no-invite signup costs the same](0107-every-github-read-by-id-signup-timing-equal.md) (amends 0041, 0085, 0106)

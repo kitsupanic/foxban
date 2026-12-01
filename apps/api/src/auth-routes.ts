@@ -176,13 +176,14 @@ export const authRouter = new Hono<AppEnv>()
       // A listed address an email change moved off (an entry nobody removed after its Admin changed address) is
       // no longer the deployer's word for whoever claims it next. Admin access follows the address, so not even an
       // invite opens it: it signs up again only once the deployer takes it off ADMIN_EMAILS.
-      const listed = user.isAdmin
-        ? await c.env.DB.prepare(
-            "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1) AS taken, EXISTS (SELECT 1 FROM released_emails WHERE email = ?1) AS released",
-          )
-            .bind(email)
-            .first<{ taken: number; released: number }>()
-        : null;
+      // The lookup runs for every signup, not only a listed one, so a refusal's timing does not say whether the
+      // address is a listed admin with an account.
+      const taken = await c.env.DB.prepare(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1) AS taken, EXISTS (SELECT 1 FROM released_emails WHERE email = ?1) AS released",
+      )
+        .bind(email)
+        .first<{ taken: number; released: number }>();
+      const listed = user.isAdmin ? taken : null;
       // A taken admin address answers as any address without an invite does, so the
       // signup form does not say which listed admins already have an account. It hashes like that refusal does too,
       // so the answer's timing does not say it either.

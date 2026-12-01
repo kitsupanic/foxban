@@ -1210,6 +1210,28 @@ describe("BoardDO", () => {
     expect(await countDurableRows(destination, "SELECT COUNT(*) AS n FROM cards WHERE id = 'card-1'")).toBe(0);
   });
 
+  it("answers a retried aborted transfer with its terminal 410 while a newer transfer holds the card's lock", async () => {
+    const source = "board-release-newer-source", destination = "board-release-newer-destination";
+    const a = await connect(source); await snapshotOf(a); await seedCard(a, "newer");
+    const b = await connect(destination); await snapshotOf(b);
+    b.send({ type: "column.create", mutationId: "newer-column", id: "col-1", title: "Todo", position: "a0" });
+    await awaitBroadcast(b, "newer-column");
+    const ids = { transferId: "older-transfer", sourceBoardId: source, cardId: "card-1", destinationBoardId: destination };
+    // T1 is fenced aborted at the destination; T2 now holds the source card's lock.
+    expect((await boardDestination(env, ids).abort()).status).toBe(200);
+    await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(source)), (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO card_transfer_locks(card_id, transfer_id, destination_board_id, phase, expires_at) VALUES ('card-1', 'newer-transfer', ?, 'prepared', ?)",
+        destination, Date.now() + 60_000,
+      );
+    });
+
+    const outcome = await runCardTransfer(ids, boardSource(env, ids, "test-user"), boardDestination(env, ids, "test-user"), "col-1", new Set(["test-user"]));
+
+    expect(outcome).toEqual({ kind: "refused", status: 410, error: "transfer operation was aborted", code: TRANSFER_TERMINAL_CODE });
+    expect(await countDurableRows(source, "SELECT COUNT(*) AS n FROM card_transfer_locks WHERE transfer_id = 'newer-transfer'")).toBe(1);
+  });
+
   it("archives cards when a column is deleted, broadcasts cards.archived, and restores into a surviving column", async () => {
     const a = await connect("board-cascade");
     const b = await connect("board-cascade");

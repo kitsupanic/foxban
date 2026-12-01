@@ -271,6 +271,21 @@ describe("invites are stored hashed and need their creator to stay an admin (ADR
       env.ADMIN_EMAILS = configured;
     }
   });
+
+  it("stops listing a demoted admin's unspent invite, since signup no longer honours it, but keeps their spent one", async () => {
+    const [stays, leaves] = ["lists-admin@foxban.test", "unlisted-admin@foxban.test"];
+    const [staysCookie, leavesCookie] = [await adminSession(stays!), await adminSession(leaves!)];
+    const [spent, unspent] = [await mintInvite(leavesCookie), await mintInvite(leavesCookie)];
+    expect((await signup("listed-guest@user.test", spent)).status).toBe(200);
+    const configured = env.ADMIN_EMAILS;
+    env.ADMIN_EMAILS = configured.split(",").filter((entry) => entry.trim().toLowerCase() !== leaves).join(",");
+    try {
+      expect((await listOwn(staysCookie, spent, unspent)).map((row) => row.id)).toEqual([await sha256Hex(spent)]);
+    } finally {
+      env.ADMIN_EMAILS = configured;
+    }
+    expect(await listOwn(staysCookie, unspent)).toHaveLength(1);
+  });
 });
 
 describe("signup with no usable admin configured", () => {

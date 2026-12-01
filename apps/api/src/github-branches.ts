@@ -2,10 +2,11 @@ import { DEVELOPMENT_TEXT_MAX, DevelopmentBranchSchema } from "@foxban/shared";
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { BranchWrite } from "./development-info";
-import { createInstallationToken, getBranchHead, type GitHubBranchHead } from "./github";
+import { createInstallationToken, getBranchHead, getRepository, type GitHubBranchHead } from "./github";
 import type { InstanceApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
 import { boardsNamedIn } from "./github-development";
+import { renameRepo } from "./github-repos";
 
 /**
  * `push` names the ref (`refs/heads/x`); `create` and `delete` name the bare ref and
@@ -45,12 +46,15 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
   }
   if (boards.size === 0) return false;
 
-  // `installationId` is the connected repo's own (the caller checked the event came from it). The token reaches
-  // only this repo, so a stale name (renamed, and another repo took it) answers 404 rather than that repo's branch.
+  // `installationId` is the connected repo's own (the caller checked the event came from it). The token is scoped to
+  // this repo but still reads any public repo, so the repo is read by id (ADR 0106): a late or redelivered event's
+  // name may be stale (renamed, and a public repo took the name), and reading by it would show, or delete, the wrong branch.
   const observedAt = Date.now();
   const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, [repository.id]);
-  const head = await getBranchHead(env.GITHUB_API_BASE, token, repository.full_name, name);
-  return writeBranch(env, { id: repository.id, fullName: repository.full_name }, name, head, observedAt, boards);
+  const live = await getRepository(env.GITHUB_API_BASE, token, repository.id);
+  if (live.fullName !== repository.full_name) await renameRepo(env, repository.id, live.fullName, live.updatedAt);
+  const head = await getBranchHead(env.GITHUB_API_BASE, token, live.fullName, name);
+  return writeBranch(env, { id: repository.id, fullName: live.fullName }, name, head, observedAt, boards);
 }
 
 /**
