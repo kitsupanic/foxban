@@ -59,16 +59,19 @@
     // GITHUB_APP_ENCRYPTION_KEY is a secret too: scripts/deploy.mjs generates it
     // once and never overwrites it. It seals the instance GitHub App's secrets in D1.
   },
-  // Ten password attempts per minute per IP: generous for a human, useless for a
-  // cracker. Two instances on one account need different namespace ids.
+  // Thirty password attempts per minute per IP: a team behind one office address
+  // shares it, so it is sized for a room of people, not one; guessing at a single
+  // account is held by the per-account limit below. The same binding also keys the
+  // per-user email lookups and access changes. Two instances on one account need
+  // different namespace ids.
   "ratelimits": [
     {
       "name": "AUTH_RATE_LIMITER",
       "namespace_id": "1001",
-      "simple": { "limit": 10, "period": 60 }
+      "simple": { "limit": 30, "period": 60 }
     },
     // Password attempts per account (keyed by email), across all IPs. Higher than the
-    // per-IP limit, so one IP alone (capped at 10) cannot lock an account out.
+    // per-IP limit, so one IP alone (capped at 30) cannot lock an account out.
     {
       "name": "ACCOUNT_RATE_LIMITER",
       "namespace_id": "1002",

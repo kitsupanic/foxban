@@ -8,6 +8,8 @@ import { loadInstanceGitHubApp } from "./github-app";
  * D1 caps bound parameters per statement at 100 and an install can hold hundreds.
  */
 export type ConnectedRepo = { id: number; fullName: string; private: boolean };
+/** A repo as GitHub listed it just now: `updatedAt` is its `updated_at`, when the source carried one. */
+export type ListedRepo = ConnectedRepo & { updatedAt?: string };
 
 export async function listConnectedRepos(env: Env): Promise<ConnectedRepo[]> {
   const { results } = await env.DB.prepare(
@@ -26,9 +28,23 @@ export function findConnectedRepo(env: Env, by: { id: number } | { fullName: str
     .first<{ id: number; fullName: string; installationId: number }>();
 }
 
-/** Keeps a connected repo's stored name current: a rename sends no installation event, only a name on its next webhook. */
-export async function renameRepo(env: Env, repoId: number, fullName: string): Promise<void> {
-  await env.DB.prepare("UPDATE github_repos SET full_name = ?2 WHERE repo_id = ?1 AND full_name <> ?2").bind(repoId, fullName).run();
+/**
+ * Keeps a connected repo's stored name current: a rename sends no installation event, only a name on its next webhook.
+ * `updatedAt` is the payload's `repository.updated_at`, which a rename moves forward: a late or redelivered event older
+ * than the stored name leaves it alone. Without one, the name is taken as before.
+ */
+export async function renameRepo(env: Env, repoId: number, fullName: string, updatedAt?: string): Promise<void> {
+  if (updatedAt === undefined) {
+    await env.DB.prepare("UPDATE github_repos SET full_name = ?2 WHERE repo_id = ?1 AND full_name <> ?2").bind(repoId, fullName).run();
+    return;
+  }
+  // ISO 8601 UTC strings in GitHub's one format compare in time order.
+  await env.DB.prepare(
+    `UPDATE github_repos SET full_name = ?2, name_at = ?3
+      WHERE repo_id = ?1 AND (name_at IS NULL OR name_at <= ?3) AND (full_name <> ?2 OR name_at IS NOT ?3)`,
+  )
+    .bind(repoId, fullName, updatedAt)
+    .run();
 }
 
 /** Drops every repo of an installation (it was uninstalled or suspended). */
@@ -53,14 +69,15 @@ export async function disconnectRepos(env: Env, installationId: number, repoIds:
  * Adds the repos, or refreshes the ones already connected (a repo can move between installations), and queues the
  * `queue` ones for backfill in the same batch: saved apart, a failed enqueue left a connected repo that nothing backfills.
  */
-export async function connectRepos(env: Env, installationId: number, repos: ConnectedRepo[], queue: number[] = []): Promise<void> {
+export async function connectRepos(env: Env, installationId: number, repos: ListedRepo[], queue: number[] = []): Promise<void> {
   if (repos.length === 0) return;
   const connect = env.DB.prepare(
     // `WHERE true` keeps SQLite from reading ON CONFLICT as part of the SELECT's join.
-    `INSERT INTO github_repos (repo_id, installation_id, full_name, is_private, connected_at)
-     SELECT json_extract(value, '$.id'), ?1, json_extract(value, '$.fullName'), json_extract(value, '$.private'), ?2
+    // The name is read fresh here, so it is stored with that read's `updated_at`, or NULL (the next event's name is taken) without one.
+    `INSERT INTO github_repos (repo_id, installation_id, full_name, is_private, connected_at, name_at)
+     SELECT json_extract(value, '$.id'), ?1, json_extract(value, '$.fullName'), json_extract(value, '$.private'), ?2, json_extract(value, '$.updatedAt')
      FROM json_each(?3) WHERE true
-     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at`,
+     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at, name_at = excluded.name_at`,
   )
     .bind(installationId, Date.now(), JSON.stringify(repos));
   await env.DB.batch(queue.length > 0 ? [connect, enqueueStatement(env, queue)] : [connect]);

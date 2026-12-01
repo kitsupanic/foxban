@@ -17,7 +17,7 @@ import {
 } from "@foxban/shared";
 import { activityDrafts, insertActivities } from "./activity";
 import { attachmentObjectKey } from "./attachment-lifecycle";
-import { checkMutation, type MutationContext } from "./mutation-gate";
+import { checkMutation, isCardActive, type MutationContext } from "./mutation-gate";
 import {
   checkFinish,
   checkSubtaskLink,
@@ -227,14 +227,17 @@ function requireCommentOnCard(sql: SqlStorage, id: string, cardId: string): { pa
   return row;
 }
 
-/** True for the mutations that may enqueue cleanup keys or create an archive deadline, so the caller schedules the lifecycle alarm before the write. */
-export function createsLifecycleWork(message: ClientMessage): boolean {
-  return (
-    message.type === "attachment.delete" ||
-    message.type === "card.delete" ||
-    message.type === "card.purge" ||
-    message.type === "column.delete"
-  );
+/** True for the mutations that may enqueue cleanup keys, so the caller schedules the lifecycle alarm for now before the write and drains after it. */
+export function queuesCleanupKeys(message: ClientMessage): boolean {
+  return message.type === "attachment.delete" || message.type === "card.purge";
+}
+
+/**
+ * True for the archives (`card.delete`, `column.delete`): they queue no cleanup key, only start a retention deadline
+ * `CARD_ARCHIVE_RETENTION_MS` out, so the caller schedules the lifecycle alarm for that deadline before the write.
+ */
+export function createsArchiveDeadline(message: ClientMessage): boolean {
+  return message.type === "card.delete" || message.type === "column.delete";
 }
 
 /** Deletes these cards and everything they own, and returns the pull requests and branches they held for the caller to settle. */
@@ -418,9 +421,7 @@ export function isStagedLease(sql: SqlStorage, objectKey: string, now: number): 
  * no foreign keys, so the write would commit an orphan. Throwing rolls it back.
  */
 function requireLiveCard(sql: SqlStorage, cardId: string, message = "card is unavailable"): void {
-  if (!sql.exec("SELECT 1 FROM cards WHERE id = ? AND archived_at IS NULL", cardId).toArray()[0]) {
-    throw new Error(message);
-  }
+  if (!isCardActive(sql, cardId)) throw new Error(message);
 }
 
 /**
@@ -536,10 +537,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       );
       return NO_LIFECYCLE_CHANGES;
     case "card.move": {
-      const card = sql
-        .exec<{ id: string }>("SELECT id FROM cards WHERE id = ? AND archived_at IS NULL", message.id)
-        .toArray()[0];
-      if (card) {
+      if (isCardActive(sql, message.id)) {
         const column = sql
           .exec<{ id: string }>("SELECT id FROM columns WHERE id = ?", message.columnId)
           .toArray()[0];

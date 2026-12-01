@@ -2,6 +2,7 @@
  * GitHub App JWT signing and REST API helpers using WebCrypto (no Node APIs).
  */
 import type { DevelopmentPullRequest } from "@foxban/shared";
+import { z } from "zod";
 import { base64Url, fromBase64 } from "./base64url";
 
 interface GitHubRepositoryRef {
@@ -307,16 +308,23 @@ const MAX_REPOSITORY_PAGES = 50;
 export async function listInstallationRepositories(
   apiBase: string,
   installationToken: string,
-): Promise<{ repos: Array<{ id: number; fullName: string; private: boolean }>; truncated: boolean }> {
-  const repos: Array<{ id: number; fullName: string; private: boolean }> = [];
+): Promise<{ repos: Array<{ id: number; fullName: string; private: boolean; updatedAt?: string }>; truncated: boolean }> {
+  const repos: Array<{ id: number; fullName: string; private: boolean; updatedAt?: string }> = [];
   let truncated = true;
   for (let page = 1; page <= MAX_REPOSITORY_PAGES; page++) {
-    const data = await githubFetch<{ repositories?: Array<{ id: number; full_name: string; private?: boolean }> }>(
+    const data = await githubFetch<{ repositories?: Array<{ id: number; full_name: string; private?: boolean; updated_at?: unknown }> }>(
       `${apiBase}/installation/repositories?per_page=${INSTALLATIONS_PAGE_SIZE}&page=${page}`,
       { token: installationToken },
     );
     const items = data.repositories ?? [];
-    repos.push(...items.map((item) => ({ id: item.id, fullName: item.full_name, private: item.private === true })));
+    repos.push(
+      ...items.map((item) => ({
+        id: item.id,
+        fullName: item.full_name,
+        private: item.private === true,
+        ...(typeof item.updated_at === "string" ? { updatedAt: item.updated_at } : {}),
+      })),
+    );
     if (items.length < INSTALLATIONS_PAGE_SIZE) {
       truncated = false;
       break;
@@ -474,6 +482,23 @@ export async function createBranchRef(
   }
 }
 
+/** The pull request fields a link reads its state from, as both GitHub's event and its REST read carry them. */
+const PullRequestStateFieldsSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(["open", "closed"]),
+  draft: z.boolean().optional(),
+  merged_at: z.string().nullish(),
+  html_url: z.string(),
+});
+
+/** The pull request fields development info stores (github-development.ts): the state fields, plus what it shows. */
+export const PullRequestFieldsSchema = PullRequestStateFieldsSchema.extend({
+  title: z.string(),
+  merged: z.boolean().optional(),
+  html_url: z.url({ protocol: /^https?$/ }),
+  updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
+});
+
 /**
  * Validates one pull request payload from GitHub. Only fields this feature acts
  * on are trusted, and the canonical URL must be a github.com pull request URL with
@@ -481,28 +506,13 @@ export async function createBranchRef(
  * rename GitHub redirects and answers with the new name.
  */
 function parsePullRequestPayload(raw: unknown): GitHubPullRequestRef {
-  if (raw === null || typeof raw !== "object") {
+  const parsed = PullRequestStateFieldsSchema.safeParse(raw);
+  if (!parsed.success) {
     throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
-  const number = "number" in raw ? raw.number : undefined;
-  const state = "state" in raw ? raw.state : undefined;
-  const mergedAt = "merged_at" in raw ? raw.merged_at : undefined;
-  const htmlUrl = "html_url" in raw ? raw.html_url : undefined;
-  const draft = "draft" in raw ? raw.draft : undefined;
-  if (
-    typeof number !== "number" ||
-    !Number.isSafeInteger(number) ||
-    number <= 0 ||
-    (state !== "open" && state !== "closed") ||
-    (mergedAt !== null && mergedAt !== undefined && typeof mergedAt !== "string") ||
-    typeof htmlUrl !== "string" ||
-    (draft !== undefined && typeof draft !== "boolean")
-  ) {
-    throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
-  }
+  const { number, state, draft, merged_at: mergedAt, html_url: htmlUrl } = parsed.data;
 
   const canonical = parsePullRequestReference(htmlUrl);
-  const merged = typeof mergedAt === "string";
   if (!canonical || canonical.owner === null || canonical.repo === null || canonical.number !== number) {
     throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
@@ -511,7 +521,7 @@ function parsePullRequestPayload(raw: unknown): GitHubPullRequestRef {
   return {
     number,
     url,
-    state: pullRequestState({ state, draft: draft === true, merged_at: merged ? mergedAt : null }),
+    state: pullRequestState({ state, draft: draft === true, merged_at: typeof mergedAt === "string" ? mergedAt : null }),
   };
 }
 

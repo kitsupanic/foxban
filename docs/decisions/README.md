@@ -111,3 +111,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0101 — Stable Markdown callbacks, the panel's own upload state, animations kept, a resumed branch listing must fit](0101-stable-markdown-callbacks-own-upload-state-animations-kept-backfill-branch-fit.md) (amends 0038, 0048, 0099)
 - [0102 — Connected repos are for workspace members; a renamed branch is gone; retry answers pass through](0102-repositories-for-workspace-members-renamed-branches-gone.md) (amends 0064, 0066)
 - [0103 — An attachment upload needs a length; a reply whose thread is deleted is kept](0103-attachment-upload-needs-length-orphaned-reply-kept.md) (amends 0091)
+- [0104 — A password change unlinks GitHub; the client secret can be rotated; archives wait for their deadline](0104-password-change-unlinks-github-rotatable-client-secret.md) (amends 0072, 0081, 0090, 0091, 0097)

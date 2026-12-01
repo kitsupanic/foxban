@@ -1772,7 +1772,7 @@ describe("profile", () => {
         headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
         body: JSON.stringify({ email, password: "wrong-password" }),
       });
-    // Nine tries from each of six IPs: every IP stays under its own 10, the account passes its 50.
+    // Nine tries from each of six IPs: every IP stays under its own 30, the account passes its 50.
     const statuses: number[] = [];
     for (let ip = 0; ip < 6; ip++) {
       for (let i = 0; i < 9; i++) statuses.push((await attempt(victim, `203.0.113.${ip + 1}`)).status);
@@ -1784,14 +1784,16 @@ describe("profile", () => {
     expect((await attempt("someone-else@foxban.test", "203.0.113.99")).status).toBe(401);
   });
 
-  it("enforces rate limits on email and password changes while requireAuth takes precedence", { timeout: 45_000 }, async () => {
-    await startInFreshRateWindow();
+  it("enforces rate limits on email and password changes while requireAuth takes precedence", { timeout: 60_000 }, async () => {
+    await startInFreshRateWindow(25_000);
     const admin = await signup("admin-rate@foxban.test", "Admin Rate");
-    const invite = await mintInvite(admin);
-    const cookie = await signupWithInvite("user-rate@user.test", invite, "Rate User");
+    const cookie = await signupWithInvite("user-rate@user.test", await mintInvite(admin), "Rate User");
+    // A second account for the password half: thirty tries on each would pass the first account's limit of 50.
+    const pwdCookie = await signupWithInvite("user-rate-pwd@user.test", await mintInvite(admin), "Rate User Two");
 
+    // Thirty a minute per IP (wrangler.jsonc), so a team behind one office address is not locked out.
     const emailIp = "198.51.100.11";
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 30; i++) {
       const res = await post(
         "/auth/email",
         { email: "user-rate@user.test", currentPassword: "wrong-password" },
@@ -1819,11 +1821,11 @@ describe("profile", () => {
     expect(await emailUnauth.json()).toEqual({ error: "unauthorized" });
 
     const pwdIp = "198.51.100.12";
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 30; i++) {
       const res = await post(
         "/auth/password",
         { currentPassword: "wrong-password", newPassword: "some-new-password" },
-        cookie,
+        pwdCookie,
         { "CF-Connecting-IP": pwdIp },
       );
       expect(res.status).not.toBe(429);
@@ -1831,7 +1833,7 @@ describe("profile", () => {
     const pwdThrottled = await post(
       "/auth/password",
       { currentPassword: "wrong-password", newPassword: "some-new-password" },
-      cookie,
+      pwdCookie,
       { "CF-Connecting-IP": pwdIp },
     );
     expect(pwdThrottled.status).toBe(429);
@@ -2084,13 +2086,32 @@ describe("log in with GitHub", () => {
     expect((await get("/me", passwordSession)).status).toBe(200);
   });
 
-  it("leaves the start unlimited, so a sign-in spends the per-IP limit once, and rate limits the callback with a redirect to /login?github=error", { timeout: 45_000 }, async () => {
+  it("is unlinked by a password change, so a GitHub account linked with the old password no longer signs in", async () => {
+    // Linking needs only the current password (ADR 0081): whoever knew it may have linked their own GitHub.
+    const owner = await linkedUser("gh-unlink-on-change@foxban.test", "intruder", { id: 583240, login: "intruder" });
+    expect(signedInCookie(await logInWithGitHub("intruder"))).not.toBeNull();
+
+    expect((await post("/auth/password", { currentPassword: PASSWORD, newPassword: "new horse battery staple" }, owner)).status).toBe(200);
+
+    expect(await (await get("/me", owner)).json()).toMatchObject({ githubLogin: null });
+    // No account has that GitHub id now, so it is a signup, which needs an invite.
+    github.emails.intruder = [];
+    const after = await logInWithGitHub("intruder");
+    expect(after.headers.get("location")).toBe("https://app.example/login?github=unlinked");
+    expect(signedInCookie(after)).toBeNull();
+    // The owner can link it again; a refused change leaves the link alone.
+    expect(await connectGitHub(owner, "intruder", "new horse battery staple")).toBe("https://app.example/profile");
+    expect((await post("/auth/password", { currentPassword: "wrong password", newPassword: "another horse battery" }, owner)).status).toBe(401);
+    expect(signedInCookie(await logInWithGitHub("intruder"))).not.toBeNull();
+  });
+
+  it("leaves the start unlimited, so a sign-in spends the per-IP limit once, and rate limits the callback with a redirect to /login?github=rate-limited", { timeout: 45_000 }, async () => {
     await startInFreshRateWindow();
     await linkedUser("gh-rate@foxban.test", "octo", { id: 583231, login: "octocat" });
 
-    // The start only reads the App summary and redirects to GitHub: eleven from one IP all go there.
+    // The start only reads the App summary and redirects to GitHub: thirty-one from one IP all go there.
     const start = { headers: { "CF-Connecting-IP": "198.51.100.21" }, redirect: "manual" } as const;
-    for (let attempt = 0; attempt < 11; attempt++) {
+    for (let attempt = 0; attempt < 31; attempt++) {
       const res = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, start);
       expect(res.status).toBe(302);
       expect(new URL(res.headers.get("location")!).searchParams.get("state")).not.toBeNull();
@@ -2098,18 +2119,19 @@ describe("log in with GitHub", () => {
 
     // The callback is limited per IP too: a script sets its own state cookie, so each junk request would cost a D1 read and a POST to GitHub.
     const junk = { headers: { "CF-Connecting-IP": "198.51.100.22" }, redirect: "manual" } as const;
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
       const res = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=wrong`, junk);
       expect(res.status).toBe(302);
       expect(res.headers.get("location")).toContain("/login?github=error");
     }
-    // A valid round trip begun elsewhere is refused from the exhausted IP, and signs in from a fresh one.
+    // A valid round trip begun elsewhere is refused from the exhausted IP, with its own reason so the page can say
+    // to wait, and signs in from a fresh one.
     const begun = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { headers: { "CF-Connecting-IP": "198.51.100.23" }, redirect: "manual" });
     const state = new URL(begun.headers.get("location")!).searchParams.get("state")!;
     const cookie = begun.headers.getSetCookie().map((header) => header.split(";")[0]).join("; ");
     const limited = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=${state}`, { headers: { ...junk.headers, cookie }, redirect: "manual" });
     expect(limited.status).toBe(302);
-    expect(new URL(limited.headers.get("location")!).pathname + new URL(limited.headers.get("location")!).search).toBe("/login?github=error");
+    expect(new URL(limited.headers.get("location")!).pathname + new URL(limited.headers.get("location")!).search).toBe("/login?github=rate-limited");
     expect(signedInCookie(limited)).toBeNull();
     expect(signedInCookie(await logInWithGitHub("octo", { "CF-Connecting-IP": "198.51.100.24" }))).not.toBeNull();
   });
@@ -2423,7 +2445,8 @@ describe("GitHub-only accounts", () => {
     expect(await set.json()).toEqual({ ok: true });
 
     expect((await get("/me", otherSession)).status).toBe(401);
-    expect(await (await get("/me", solo.cookie)).json()).toMatchObject({ hasPassword: true });
+    // A first password keeps the link: GitHub itself just proved the account (a change drops it).
+    expect(await (await get("/me", solo.cookie)).json()).toMatchObject({ hasPassword: true, githubLogin: "solo-set" });
     const login = await post("/auth/login", { email: solo.email, password: NEW_PASSWORD });
     expect(login.status).toBe(200);
     expect(await login.json()).toMatchObject({ hasPassword: true });

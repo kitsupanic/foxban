@@ -2,23 +2,11 @@ import { DEVELOPMENT_TEXT_MAX, type CardDevelopment, type DevelopmentPullRequest
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { PullRequestWrite } from "./development-info";
-import { GitHubApiError, createInstallationToken, getPullRequestPayload, pullRequestState } from "./github";
+import { GitHubApiError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, pullRequestState } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
 import { findConnectedRepo } from "./github-repos";
 import { extractBoardKeys, extractTaskKeys } from "./task-keys";
-
-/** The pull request fields development info stores, as both GitHub's event and its REST read carry them. */
-const PullRequestFieldsSchema = z.object({
-  number: z.number().int().positive(),
-  title: z.string(),
-  state: z.enum(["open", "closed"]),
-  draft: z.boolean().optional(),
-  merged: z.boolean().optional(),
-  merged_at: z.string().nullish(),
-  html_url: z.url({ protocol: /^https?$/ }),
-  updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
-});
 
 /**
  * A `pull_request` event, down to the fields development info reads. `updated_at`

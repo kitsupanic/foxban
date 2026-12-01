@@ -36,6 +36,11 @@ function isCardArchived(sql: SqlStorage, cardId: string): boolean {
     .toArray().length > 0;
 }
 
+/** Whether the card is on this board and not archived; a missing card (one a transfer finalized away) is not. */
+export function isCardActive(sql: SqlStorage, cardId: string): boolean {
+  return sql.exec("SELECT 1 FROM cards WHERE id = ? AND archived_at IS NULL", cardId).toArray().length > 0;
+}
+
 export function isCardLocked(sql: SqlStorage, cardId: string): boolean {
   return sql
     .exec<{ card_id: string }>("SELECT card_id FROM card_transfer_locks WHERE card_id = ?", cardId)
@@ -312,8 +317,19 @@ function checkCardCommentBound(sql: SqlStorage, message: Extract<ClientMessage, 
   }
 }
 
-/** Throws MutationRefusal when `message` must not reach `apply`. */
-export function checkMutation(sql: SqlStorage, message: ClientMessage, context: MutationContext, now = Date.now()): void {
+/**
+ * Throws MutationRefusal when `message` must not reach `apply`. `bounds: false` leaves out the size and row bounds
+ * (the board's descriptions and rows, a card's comments), which scan rows: the socket's early pass skips them because
+ * `runMutation` checks them again in the transaction, and their refusals carry no close code, so the socket answers
+ * with the same error frame either way.
+ */
+export function checkMutation(
+  sql: SqlStorage,
+  message: ClientMessage,
+  context: MutationContext,
+  now = Date.now(),
+  { bounds = true }: { bounds?: boolean } = {},
+): void {
   switch (message.type) {
     case "workflow.configure":
     case "column.create":
@@ -348,9 +364,11 @@ export function checkMutation(sql: SqlStorage, message: ClientMessage, context: 
     }
   }
   refuseIfBlocked(sql, touchedCards(sql, message));
-  checkBoardDescriptionBytes(sql, message);
-  checkBoardRowBounds(sql, message);
-  if (message.type === "comment.create") checkCardCommentBound(sql, message);
+  if (bounds) {
+    checkBoardDescriptionBytes(sql, message);
+    checkBoardRowBounds(sql, message);
+    if (message.type === "comment.create") checkCardCommentBound(sql, message);
+  }
   if (
     message.type === "attachment.delete" &&
     context.boardId === null &&

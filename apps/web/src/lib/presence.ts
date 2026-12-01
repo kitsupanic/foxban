@@ -8,7 +8,7 @@ import {
 } from "@foxban/shared";
 import { leaveRevokedSession, type User } from "./auth";
 import { requestAppUpdateCheck } from "./app-update";
-import { BOARD_AUTHORED_RESYNC_CLOSE, planBoardReconnect, RESUME_RESYNC_HIDDEN_MS, STABLE_CONNECTION_MS } from "./access-attempt";
+import { BOARD_AUTHORED_RESYNC_CLOSE, planBoardReconnect, STABLE_CONNECTION_MS, watchResume } from "./access-attempt";
 import { invalidateWorkspaceContext } from "./workspaces";
 
 export const presenceQueryKey = ["presence"] as const;
@@ -186,30 +186,14 @@ export function usePresenceSocket(user: User | null | undefined): void {
       ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
       restart();
     };
-    let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") {
-        hiddenAt ??= Date.now();
-        return;
-      }
-      if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resyncIfOpen("resume resync");
-      hiddenAt = null;
-      restartIfStopped();
-    };
-    const onOnline = () => {
-      resyncIfOpen("online resync");
-      restartIfStopped();
-    };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisible);
+    const stopWatchingResume = watchResume(resyncIfOpen, restartIfStopped);
     retryTimer = window.setTimeout(connect, 0);
 
     return () => {
       unmounted = true;
       clearTimeout(retryTimer);
       clearTimeout(stableTimer);
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisible);
+      stopWatchingResume();
       const ws = socketRef.current;
       socketRef.current = null;
       if (ws) {

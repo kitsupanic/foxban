@@ -198,7 +198,7 @@ describe("a workspace role change to the role the person already holds", () => {
 });
 
 describe("a loop of real board member changes", () => {
-  it("is refused with 429 after ten by the same user, while a replay of a recorded one still answers", async () => {
+  it("is refused with 429 after thirty by the same user, while a replay of a recorded one still answers", async () => {
     const { admin, member, board } = await team();
     // Rate limits apply only to edge requests, which carry the client's address.
     const change = (method: "POST" | "DELETE", operationId: string) =>
@@ -209,8 +209,8 @@ describe("a loop of real board member changes", () => {
       });
     const first = crypto.randomUUID();
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i++) statuses.push((await change(i % 2 === 0 ? "POST" : "DELETE", i === 0 ? first : crypto.randomUUID())).status);
-    expect(statuses).toEqual([...Array(10).fill(200), 429]);
+    for (let i = 0; i < 31; i++) statuses.push((await change(i % 2 === 0 ? "POST" : "DELETE", i === 0 ? first : crypto.randomUUID())).status);
+    expect(statuses).toEqual([...Array(30).fill(200), 429]);
     expect(await (await change("POST", crypto.randomUUID())).json()).toEqual({ error: "too many requests" });
     expect((await change("POST", first)).status).toBe(200);
   });

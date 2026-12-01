@@ -409,6 +409,35 @@ export const STABLE_CONNECTION_MS = 10_000;
 /** Hidden longer than this (a phone asleep, a laptop lid shut), a socket that still reports OPEN is resynced on return. */
 export const RESUME_RESYNC_HIDDEN_MS = 30_000;
 
+/**
+ * Reconnect-on-resume for a board socket. After a sleep or a network change a socket can still report
+ * OPEN while dead: coming back visible after RESUME_RESYNC_HIDDEN_MS, or back online, resyncs it. A short
+ * network drop can exhaust the failure budget, so either event also restarts a stopped loop.
+ * Returns the cleanup that removes both listeners.
+ */
+export function watchResume(resync: (reason: string) => void, restartIfStopped: () => void): () => void {
+  let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
+  const onVisible = () => {
+    if (document.visibilityState !== "visible") {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resync("resume resync");
+    hiddenAt = null;
+    restartIfStopped();
+  };
+  const onOnline = () => {
+    resync("online resync");
+    restartIfStopped();
+  };
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
+
 export type BoardReconnectPlan = {
   mode: "transition" | "transport" | "stopped";
   /** Delay before the next attempt, or null when the loop stops. */

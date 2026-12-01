@@ -37,6 +37,19 @@ test("a bare YouTube link is one whose label is its own address, with or without
   expect(isBareYouTubeLink("https://example.com/x", "https://example.com/x")).toBe(false);
 });
 
+test("a bare link with a non-ASCII query is a video on the card face and in the open card alike", () => {
+  const raw = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&feature=\u00e9";
+  // The card face reads the raw markdown URL; the renderer gets the percent-encoded href.
+  expect(hasYouTubeVideo(raw)).toBe(true);
+  expect(isBareYouTubeLink("https://www.youtube.com/watch?v=dQw4w9WgXcQ&feature=%C3%A9", raw)).toBe(true);
+  // A literal escape in the label still matches its unchanged href, and a malformed one falls back to it.
+  const escaped = "https://youtu.be/dQw4w9WgXcQ?x=%41";
+  expect(isBareYouTubeLink(escaped, escaped)).toBe(true);
+  const malformed = "https://youtu.be/dQw4w9WgXcQ?x=%E0%A4%A";
+  expect(isBareYouTubeLink(malformed, malformed)).toBe(true);
+  expect(isBareYouTubeLink("https://youtu.be/dQw4w9WgXc%C3%A9", "https://youtu.be/dQw4w9WgXc\u00e9")).toBe(false);
+});
+
 test("large descriptions keep answering correctly past the cache's character budget", () => {
   const padding = "y".repeat(100_000);
   for (let i = 0; i <= YOUTUBE_CACHE_CHAR_LIMIT / padding.length + 1; i++) {

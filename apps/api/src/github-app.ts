@@ -122,17 +122,23 @@ export async function createInstanceGitHubApp(env: Env, code: string): Promise<b
 }
 
 /**
- * Replaces the webhook secret, the private key or both, after an Admin regenerated them in the App's settings on GitHub
- * (the manifest flow hands them out once). Each is sealed again with a fresh IV under its own column. False when there is no App.
- * Nothing caches them: webhooks and tokens read the row each time, and the imported key is cached by its PEM.
+ * Replaces any of the webhook secret, the private key and the client secret, after an Admin regenerated them in the App's
+ * settings on GitHub (the manifest flow hands them out once). Each is sealed again with a fresh IV under its own column.
+ * False when there is no App. Nothing caches them: webhooks, tokens and sign-ins read the row each time, and the imported
+ * key is cached by its PEM.
  */
-export async function replaceInstanceGitHubAppSecrets(env: Env, secrets: { webhookSecret?: string; privateKey?: string }): Promise<boolean> {
+export async function replaceInstanceGitHubAppSecrets(
+  env: Env,
+  secrets: { webhookSecret?: string; privateKey?: string; clientSecret?: string },
+): Promise<boolean> {
   const { meta } = await env.DB.prepare(
-    "UPDATE github_app SET webhook_secret_enc = COALESCE(?1, webhook_secret_enc), private_key_enc = COALESCE(?2, private_key_enc) WHERE id = 1",
+    `UPDATE github_app SET webhook_secret_enc = COALESCE(?1, webhook_secret_enc), private_key_enc = COALESCE(?2, private_key_enc),
+        client_secret_enc = COALESCE(?3, client_secret_enc) WHERE id = 1`,
   )
     .bind(
       secrets.webhookSecret === undefined ? null : await seal(env, "webhook_secret_enc", secrets.webhookSecret),
       secrets.privateKey === undefined ? null : await seal(env, "private_key_enc", secrets.privateKey),
+      secrets.clientSecret === undefined ? null : await seal(env, "client_secret_enc", secrets.clientSecret),
     )
     .run();
   return meta.changes === 1;

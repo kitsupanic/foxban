@@ -81,10 +81,21 @@ function isBareYouTubeParagraph(node: Extract<MdNode, { type: "paragraph" }>): b
   return isBareYouTubeLink(linkNode.url, linkNode.children[0].value);
 }
 
-/** A link written as its own address (with or without the scheme) to a YouTube video: the one kind the editor embeds. */
+/**
+ * A link written as its own address (with or without the scheme) to a YouTube video: the one kind the editor embeds.
+ * The renderer's href is percent-encoded (`é` becomes `%C3%A9`) while the card face reads the raw markdown URL,
+ * so the label is matched against the href and its decoded form: both callers then agree.
+ */
 export function isBareYouTubeLink(href: string, label: string): boolean {
   const text = label.trim();
-  return (text === href || text === href.replace(/^https?:\/\//i, "")) && parseYouTubeUrl(href) !== null;
+  let decoded = href;
+  try {
+    decoded = decodeURI(href);
+  } catch {
+    // A malformed escape: only the raw href can match.
+  }
+  const matches = (url: string) => text === url || text === url.replace(/^https?:\/\//i, "");
+  return (matches(href) || matches(decoded)) && parseYouTubeUrl(href) !== null;
 }
 
 // Paragraphs embed at any depth (quotes, list items), so the walk does too, except where the renderer

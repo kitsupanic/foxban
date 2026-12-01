@@ -251,9 +251,12 @@ const subtle: SubtleCrypto & {
   timingSafeEqual?: (a: BufferSource, b: BufferSource) => boolean;
 } = crypto.subtle;
 
-function randomHex(byteLength: number): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(byteLength: number): string {
+  return hex(crypto.getRandomValues(new Uint8Array(byteLength)));
 }
 
 /**
@@ -267,7 +270,7 @@ export function createInviteToken(): string {
 
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return hex(new Uint8Array(digest));
 }
 
 /**
@@ -345,7 +348,11 @@ export async function fetchGitHubUser(
       signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
     });
     if (!tokenResponse.ok) return null;
-    const { access_token } = (await tokenResponse.json()) as { access_token?: string };
+    const { access_token, error } = (await tokenResponse.json()) as { access_token?: string; error?: unknown };
+    // GitHub answers a refused exchange with 200 and an error code. `incorrect_client_credentials` means the stored
+    // client secret is stale (an Admin pastes the new one on the GitHub page). Only GitHub's error code is logged,
+    // never the secret or the sign-in code.
+    if (typeof error === "string") console.warn(`GitHub refused the sign-in code exchange: ${error.slice(0, 64)}`);
     if (!access_token) return null;
     const headers = {
       Authorization: `Bearer ${access_token}`,

@@ -8,7 +8,7 @@ import { buttonVariants } from "./ui/button";
 import { Input } from "./ui/input";
 
 /** Why the GitHub round trip sent the person back here (`?github=`, set by the API's login callback). */
-export type GitHubLoginProblem = "error" | "cancelled" | "unlinked" | "exists" | "unavailable";
+export type GitHubLoginProblem = "error" | "cancelled" | "unlinked" | "exists" | "unavailable" | "rate-limited";
 
 const GITHUB_LOGIN_MESSAGES: Record<GitHubLoginProblem, string> = {
   error: "GitHub sign-in failed. Try again, or sign in with your email and password.",
@@ -19,6 +19,7 @@ const GITHUB_LOGIN_MESSAGES: Record<GitHubLoginProblem, string> = {
   exists:
     "An email on that GitHub account already has a foxban account. Sign in with your password, then link GitHub in your profile.",
   unavailable: "GitHub sign-in is not set up on this instance.",
+  "rate-limited": "Too many sign-in attempts from your network. Wait a minute and try again.",
 };
 
 export function LoginPage({
