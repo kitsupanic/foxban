@@ -24,8 +24,11 @@ let appKey: { pem: string; publicKey: CryptoKey };
 type FakeRepo = { id: number; full_name: string; private?: boolean };
 type FakeInstallation = { id: number; account: string; repos: FakeRepo[]; suspended?: boolean };
 
-/** The fake GitHub: what it knows (`owner`, `installations`) and how it fails. Everything else passes through. */
-export const github = { owner: OWNER as string | null, installations: [] as FakeInstallation[], listingDown: false, calls: [] as string[] };
+/**
+ * The fake GitHub: what it knows (`owner`, `installations`) and how it fails. Everything else passes through.
+ * `GET /repositories/{id}` answers a connected repo's stored name, unless `renamed` names it otherwise (renamed on GitHub since).
+ */
+export const github = { owner: OWNER as string | null, installations: [] as FakeInstallation[], listingDown: false, calls: [] as string[], renamed: new Map<number, string>() };
 let realFetch: typeof fetch;
 
 /** True when the Bearer value is an RS256 JWT for this App, signed by the generated key. */
@@ -72,6 +75,14 @@ async function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       );
     }
   }
+  const byId = url.pathname.match(/^\/repositories\/(\d+)$/);
+  if (method === "GET" && byId) {
+    const id = Number(byId[1]);
+    const stored = await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(id).first<string>("full_name");
+    const fullName = github.renamed.get(id) ?? stored;
+    if (!fullName) return Response.json({ message: "Not Found" }, { status: 404 });
+    return Response.json({ id, full_name: fullName, default_branch: "main", updated_at: "2026-11-01T00:00:00Z" });
+  }
   if (method === "GET" && url.pathname === "/installation/repositories") {
     if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });
     const installation = github.installations.find((i) => bearer === `ghs_installation_${i.id}`);
@@ -101,7 +112,7 @@ export function useFakeGitHub(): void {
   beforeEach(async () => {
     await env.DB.exec("DELETE FROM github_repos");
     await env.DB.exec("DELETE FROM github_app");
-    Object.assign(github, { owner: OWNER, installations: [], listingDown: false, calls: [] });
+    Object.assign(github, { owner: OWNER, installations: [], listingDown: false, calls: [], renamed: new Map() });
     realFetch = globalThis.fetch;
     globalThis.fetch = fakeGitHubFetch as typeof fetch;
   });

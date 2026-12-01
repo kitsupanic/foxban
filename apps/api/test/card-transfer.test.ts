@@ -83,8 +83,10 @@ describe("CardTransfer.run", () => {
     { name: "moves the card", inject: {}, outcome: moved, calls: full },
 
     // Receipt lookup
-    { name: "receipt names another transfer", inject: { receipt: r(409) }, outcome: refused(409, "transfer id already used for another transfer", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },
-    { name: "receipt is an abort tombstone", inject: { receipt: r(410) }, outcome: refused(410, "transfer operation was aborted", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },
+    // Terminal, so the source lock an earlier failed release left behind goes first (the next id would wait out its TTL).
+    { name: "receipt names another transfer", inject: { receipt: r(409) }, outcome: refused(409, "transfer id already used for another transfer", TRANSFER_TERMINAL_CODE), calls: ["receipt", "release"] },
+    { name: "receipt is an abort tombstone", inject: { receipt: r(410) }, outcome: refused(410, "transfer operation was aborted", TRANSFER_TERMINAL_CODE), calls: ["receipt", "release"] },
+    { name: "abort tombstone, release fails again: retryable", inject: { receipt: r(410), release: r(500) }, outcome: compensationFailed, calls: ["receipt", "release"] },
     { name: "receipt already committed: only finishes", inject: { receipt: r(200, { receipt }) }, outcome: moved, calls: ["receipt", ...finishing] },
     { name: "committed receipt, finalize fails", inject: { receipt: r(200, { receipt }), finalize: r(500) }, outcome: refused(500, "transfer needs retry"), calls: ["receipt", ...finishing] },
     { name: "receipt of another operation", inject: { receipt: r(200, { receipt: foreignReceipt }) }, outcome: refused(409, "transfer operation identity mismatch", TRANSFER_TERMINAL_CODE), calls: ["receipt"] },

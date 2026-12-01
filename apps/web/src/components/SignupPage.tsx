@@ -9,10 +9,20 @@ import {
 import { api } from "../lib/api";
 import { meQuery } from "../lib/auth";
 import { AuthShell, Field } from "./AuthShell";
+import { GITHUB_LOGIN_MESSAGES, type GitHubLoginProblem } from "./LoginPage";
 import { buttonVariants } from "./ui/button";
 import { Input } from "./ui/input";
 
-export function SignupPage({ invite, workspaceContinuation }: { invite: string | null; workspaceContinuation?: { workspaceId: string; token: string } | null }) {
+export function SignupPage({
+  invite,
+  workspaceContinuation,
+  githubProblem,
+}: {
+  invite: string | null;
+  workspaceContinuation?: { workspaceId: string; token: string } | null;
+  /** Why "Sign up with GitHub" sent the person back here with their invite. */
+  githubProblem?: GitHubLoginProblem;
+}) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -61,7 +71,7 @@ export function SignupPage({ invite, workspaceContinuation }: { invite: string |
       title="Create a foxban account"
       submitLabel={signup.isPending ? "Creating…" : "Create account"}
       pending={signup.isPending}
-      error={localError ?? signup.error?.message ?? null}
+      error={localError ?? signup.error?.message ?? (githubProblem ? GITHUB_LOGIN_MESSAGES[githubProblem] : null)}
       onSubmit={(event) => {
         event.preventDefault();
         const problem = newPasswordProblem(password);

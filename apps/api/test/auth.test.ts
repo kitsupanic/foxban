@@ -1873,6 +1873,10 @@ async function logInWithGitHub(code: string, headers?: HeadersInit, invite?: str
   });
 }
 
+/** Where a failed GitHub sign-in lands: the signup page with its invite when it had one, so a retry keeps it. */
+const githubFailure = (reason: string, invite?: string) =>
+  invite ? `https://app.example/signup?invite=${encodeURIComponent(invite)}&github=${reason}` : `https://app.example/login?github=${reason}`;
+
 /** One of the e-mail addresses `GET /user/emails` lists. */
 const githubEmail = (email: string, flags: { primary?: boolean; verified?: boolean } = {}) => ({
   email,
@@ -2019,6 +2023,23 @@ describe("log in with GitHub", () => {
       await env.DB.exec("DELETE FROM github_app");
       const unavailable = await SELF.fetch(`${ORIGIN}/auth/github/login/start?workspaceInvite=${continuation}`, { redirect: "manual" });
       expect(unavailable.headers.get("location")).toBe(`https://app.example/login?github=unavailable#workspaceInvite=${continuation}`);
+    });
+
+    it("sends a failed GitHub sign-up back to the signup page with its invite, so a retry still has it", async () => {
+      const admin = await signup(`gh-retry-admin-${crypto.randomUUID()}@foxban.test`);
+      await createGitHubApp(admin);
+      const invite = await mintInvite(admin);
+      const start = await SELF.fetch(`${ORIGIN}/auth/github/login/start?invite=${encodeURIComponent(invite)}&workspaceInvite=${continuation}`, { redirect: "manual" });
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const cookie = start.headers.getSetCookie().map((header) => header.split(";")[0]).join("; ");
+      const cancelled = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?error=access_denied&state=${state}`, { headers: { cookie }, redirect: "manual" });
+      expect(cancelled.headers.get("location")).toBe(`https://app.example/signup?invite=${encodeURIComponent(invite)}&github=cancelled#workspaceInvite=${continuation}`);
+      expect(signedInCookie(cancelled)).toBeNull();
+
+      // The retry from that page still signs up with the unspent invite.
+      github.accounts.retrier = { id: 710091, login: "retrier" };
+      github.emails.retrier = [githubEmail("retrier@example.test")];
+      expect(signedInCookie(await logInWithGitHub("retrier", undefined, invite))).not.toBeNull();
     });
 
     it("never turns anything but a workspace id and a token into a redirect", async () => {
@@ -2222,7 +2243,7 @@ describe("sign up with GitHub", () => {
     for (const invite of [undefined, "no-such-token", spent]) {
       const refused = await logInWithGitHub("second", undefined, invite);
       expect(refused.status).toBe(302);
-      expect(refused.headers.get("location")).toBe("https://app.example/login?github=unlinked");
+      expect(refused.headers.get("location")).toBe(githubFailure("unlinked", invite));
       expect(signedInCookie(refused)).toBeNull();
     }
     expect(await inviteRow(unspent)).toMatchObject({ usedBy: null });
@@ -2298,7 +2319,7 @@ describe("sign up with GitHub", () => {
       // The address on GitHub is on the list, and so is the no-reply fallback it would be given instead.
       approves("doomed", { id: 710042, login: "doomed" }, githubEmail("doomed@foxban.test"));
       const refused = await logInWithGitHub("doomed", undefined, invite);
-      expect(refused.headers.get("location")).toBe("https://app.example/login?github=error");
+      expect(refused.headers.get("location")).toBe(githubFailure("error", invite));
       expect(signedInCookie(refused)).toBeNull();
       expect(await inviteRow(invite)).toMatchObject({ usedBy: null, usedAt: null });
       expect(await env.DB.prepare("SELECT 1 FROM users WHERE github_user_id = 710042").first()).toBeNull();
@@ -2353,12 +2374,12 @@ describe("sign up with GitHub", () => {
     // No `emails` entry: what an App without "Email addresses: read" gets.
     github.accounts.blind = { id: 710060, login: "blind" };
     const refused = await logInWithGitHub("blind", undefined, invite);
-    expect(refused.headers.get("location")).toBe("https://app.example/login?github=error");
+    expect(refused.headers.get("location")).toBe(githubFailure("error", invite));
     expect(signedInCookie(refused)).toBeNull();
     expect(await inviteRow(invite)).toMatchObject({ usedBy: null });
 
     github.emails.blind = { message: "not a list" };
-    expect((await logInWithGitHub("blind", undefined, invite)).headers.get("location")).toBe("https://app.example/login?github=error");
+    expect((await logInWithGitHub("blind", undefined, invite)).headers.get("location")).toBe(githubFailure("error", invite));
     expect(await inviteRow(invite)).toMatchObject({ usedBy: null });
   });
 
@@ -2369,7 +2390,7 @@ describe("sign up with GitHub", () => {
     approves("racer", { id: 710070, login: "racer" });
 
     const refused = await logInWithGitHub("racer", undefined, invite);
-    expect(refused.headers.get("location")).toBe("https://app.example/login?github=error");
+    expect(refused.headers.get("location")).toBe(githubFailure("error", invite));
     expect(signedInCookie(refused)).toBeNull();
     expect(await inviteRow(invite)).toMatchObject({ usedBy: null, usedAt: null });
   });

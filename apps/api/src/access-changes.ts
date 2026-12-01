@@ -5,7 +5,7 @@ import { adminEmails, boardManageSql, boardOpenSql, canManageBoard, canOpenBoard
 import { boardClient } from "./board-client";
 import { stableStringify } from "./mcp-contract";
 
-export type AccessChangeKind =
+type AccessChangeKind =
   | "workspace-member-add"
   | "workspace-member-role"
   | "workspace-member-remove"
@@ -15,7 +15,7 @@ export type AccessChangeKind =
   | "board-move"
   | "board-delete";
 
-export type AccessChangeState = "preparing" | "committed" | "aborted" | "completed";
+type AccessChangeState = "preparing" | "committed" | "aborted" | "completed";
 
 /** What every policy route returns once the journal has settled the attempt. */
 export type AccessChangeResult = {
@@ -26,13 +26,13 @@ export type AccessChangeResult = {
 };
 
 /** A still-running (or still-recovering) attempt: the caller answers 202. */
-export type AccessChangePending = {
+type AccessChangePending = {
   operationId: string;
   state: "preparing" | "committed" | "aborted";
   recoveryPending: true;
 };
 
-export type AccessChangeInput = {
+type AccessChangeInput = {
   operationId: string;
   kind: AccessChangeKind;
   /** Endpoint input plus the resolved source identity/version the recovery pass needs. */
@@ -88,15 +88,13 @@ const PARTICIPANT_CONCURRENCY = 4;
  */
 const RECIPIENT_PARAMETER_BUDGET = 80;
 
-type OperationPhase = AccessChangeState;
-
 type OperationRow = {
   id: string;
   actorId: string;
   kind: AccessChangeKind;
   payloadJson: string;
   payloadHash: string;
-  phase: OperationPhase;
+  phase: AccessChangeState;
   outcome: "committed" | "aborted" | null;
   resultJson: string | null;
   notifyUserIdsJson: string;
@@ -1308,7 +1306,7 @@ async function driveOperation(
   op: OperationRow,
   budget: Budget,
 ): Promise<AccessChangePending | AccessChangeResult> {
-  let phase: OperationPhase = op.phase;
+  let phase: AccessChangeState = op.phase;
 
   if (phase === "preparing") {
     const payload = parsePayload(op);
@@ -1357,7 +1355,7 @@ async function driveOperation(
   const settled = await readOperation(env, op.id);
   if (!settled || settled.phase !== "completed")
     return pendingOf(
-      settled ? (settled.phase as Exclude<OperationPhase, "completed">) : "preparing",
+      settled ? (settled.phase as Exclude<AccessChangeState, "completed">) : "preparing",
       op.id,
     );
   await notifyOperation(env, settled);

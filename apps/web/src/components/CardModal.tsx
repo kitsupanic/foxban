@@ -1384,8 +1384,8 @@ export function CardModal({
             {confirmingDelete ? (
               <div className="flex flex-col gap-2 text-sm">
                 <span className="text-destructive">
-                  Delete this card? It, its subtasks, and everything on them will be kept in Archived
-                  cards for 90 days, then permanently deleted.
+                  Delete this card? It and everything on it will be kept in Archived cards for 90 days,
+                  then permanently deleted. Its subtasks stay on the board.
                 </span>
                 <div className="flex flex-wrap gap-2">
                   <Button

@@ -14,12 +14,8 @@ import { MutationRefusal } from "./mutation-gate";
 
 type CardPlacement = Pick<Card, "id" | "columnId" | "position">;
 
-function placements(sql: SqlStorage, scope: "active" | "retained"): CardPlacement[] {
-  return sql
-    .exec<CardPlacement>(
-      `SELECT id, column_id AS columnId, position FROM cards${scope === "active" ? " WHERE archived_at IS NULL" : ""}`,
-    )
-    .toArray();
+function activePlacements(sql: SqlStorage): CardPlacement[] {
+  return sql.exec<CardPlacement>("SELECT id, column_id AS columnId, position FROM cards WHERE archived_at IS NULL").toArray();
 }
 
 function relations(sql: SqlStorage): CardRelation[] {
@@ -108,7 +104,7 @@ export function isCompleted(sql: SqlStorage, columnId: string): boolean {
  */
 export function checkFinish(sql: SqlStorage, message: Extract<ClientMessage, { type: "card.finish" }>): void {
   if (!isCompleted(sql, message.columnId)) throw new Error("Completed status changed. Review the move again.");
-  const cards = placements(sql, "active");
+  const cards = activePlacements(sql);
   const parent = cards.find(card => card.id === message.id);
   if (!parent || parent.columnId !== message.expectedParentColumnId || parent.position !== message.expectedParentPosition) throw new Error("Parent changed. Review the move again.");
   const family = familyCompletionRows(cards, relations(sql), message.id);

@@ -190,9 +190,14 @@ export async function run(
 
   // A retry of an operation the destination already committed only finishes the source.
   const existing = await destination.receipt();
-  if (existing.status === 409) return terminal(409, "transfer id already used for another transfer");
-  // Fenced as aborted: it can never commit, so the client must rotate the id.
-  if (existing.status === 410) return terminal(410, "transfer operation was aborted");
+  // Neither can commit, so the client must rotate the id. The source lock goes first: an earlier compensation whose
+  // release failed left it held, and the next id would be refused until the lock expired.
+  if (existing.status === 409 || existing.status === 410) {
+    if (!ok(await source.release())) return failed("transfer compensation failed; retry required");
+    return existing.status === 409
+      ? terminal(409, "transfer id already used for another transfer")
+      : terminal(410, "transfer operation was aborted");
+  }
   if (ok(existing)) {
     // No receipt in a success body is a broken answer, not a verdict: keep the id retryable.
     if (!existing.body.receipt) return failed("transfer needs retry");

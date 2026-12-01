@@ -2,7 +2,7 @@ import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { beforeEach, describe, expect, it } from "vitest";
-import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, installApp, installation, repo, request, useFakeGitHub } from "./github-test-kit";
+import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, github, installApp, installation, repo, request, useFakeGitHub } from "./github-test-kit";
 
 /**
  * Write-back (ADR 0064): a card creates its task-key branch, then a pull request,
@@ -52,7 +52,8 @@ const pullPayload = (pull: RemotePull) => ({
 
 async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  const route = url.origin === API ? url.pathname.match(/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/) : null;
+  // The repo's metadata is read by id; everything else by its current name.
+  const route = url.origin === API ? (url.pathname === `/repositories/${REPO_ID}` ? [url.pathname, REPO_NAME, ""] : url.pathname.match(/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/)) : null;
   if (!route || route[1] !== REPO_NAME) return kitFetch(input, init);
   const method = init?.method ?? "GET";
   const rest = route[2] ?? "";
@@ -69,7 +70,7 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
   }
 
   if (method === "GET" && rest === "") {
-    return json({ id: REPO_ID, name: "api", full_name: REPO_NAME, html_url: `https://github.com/${REPO_NAME}`, default_branch: remote.defaultBranch, owner: { login: OWNER } });
+    return json({ id: REPO_ID, name: "api", full_name: REPO_NAME, html_url: `https://github.com/${REPO_NAME}`, default_branch: remote.defaultBranch, owner: { login: OWNER }, updated_at: "2026-11-01T00:00:00Z" });
   }
   if (method === "POST" && rest === "/git/refs") {
     const name = String(body.ref).replace(/^refs\/heads\//, "");
@@ -251,6 +252,21 @@ describe("creating the task branch from a card", () => {
     expect(remote.branches.get(name)).toBe(TRUNK_SHA);
     // The installation token, not a person's, writes: that is what makes the author foxban[bot].
     expect(remote.writes).toEqual([{ method: "POST", path: "/git/refs", token: INSTALLATION_TOKEN, body: { ref: `refs/heads/${name}`, sha: TRUNK_SHA } }]);
+  });
+
+  it("writes to the repo by the name GitHub gives its id now, never by a stale stored name, and stores the new one", async () => {
+    // Renamed, and a public repo may hold the old name now: any installation token reads it, so the stored name must not be used.
+    await env.DB.prepare("UPDATE github_repos SET full_name = ? WHERE repo_id = ?").bind(`${OWNER}/old-api`, REPO_ID).run();
+    const board = await newBoard();
+    github.calls.length = 0;
+
+    const response = await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+    const name = `${board.key.toLowerCase()}-${board.taskNumber}`;
+    expect(response.status).toBe(200);
+    expect(remote.branches.get(name)).toBe(TRUNK_SHA);
+    expect(github.calls.filter((call) => call.includes("old-api"))).toEqual([]);
+    expect(await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(REPO_ID).first("full_name")).toBe(REPO_NAME);
   });
 
   it("shows on the card once GitHub's create event arrives, with no link written by the route", async () => {
