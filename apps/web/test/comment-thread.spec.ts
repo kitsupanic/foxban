@@ -721,6 +721,37 @@ test("an image uploaded into an editor whose comment was deleted is kept in the 
   expect(thread.getState()).toMatchObject({ editDraft: `Original\n\n${EMBED}`, editedCommentDeleted: true, uploading: false });
 });
 
+test("an image uploading into an edited comment does not hold the composer's accepted draft, nor the other way round", async () => {
+  const mine = comment("c1", "Original");
+  const { fake, env, thread, last, compose } = setup([mine]);
+  compose("X");
+  thread.submitComment();
+  const submitted = last();
+  thread.startEdit(mine);
+  const upload = thread.uploadEditedCommentImage(png());
+  expect(thread.getState().uploading).toBe(true);
+  fake.fire(submitted, "accepted");
+  expect(thread.getState()).toMatchObject({ composing: false, draft: "", uploading: true });
+  // Send has nothing left to post twice.
+  thread.submitComment();
+  expect(fake.sends).toHaveLength(1);
+  env.uploads[0].resolve(UPLOADED);
+  await upload;
+  expect(thread.getState().uploading).toBe(false);
+
+  // An edit accepted while the composer prepares an image still closes its editor.
+  fake.state.board = boardWith({ id: "c1", deleted: false });
+  thread.setEditDraft("Edited");
+  thread.saveCommentEdit();
+  const saved = last();
+  compose("Y");
+  const composerUpload = thread.uploadCommentImage(png());
+  fake.fire(saved, "accepted");
+  expect(thread.getState()).toMatchObject({ editingCommentId: null, draft: "Y", uploading: true });
+  env.uploads[1].resolve(UPLOADED);
+  await composerUpload;
+});
+
 test("hasWork guards every draft, upload, write in flight and recovery; keepsCardOpen a draft, an upload into one or a recovery", async () => {
   const root = comment("c1", "Root");
   const { fake, env, thread, last } = setup([root]);

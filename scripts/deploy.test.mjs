@@ -7,6 +7,11 @@ test("parseEnvFile: comments, blanks, quotes, = in values", () => {
   assert.deepEqual(env, { A: "1", B: "two words", C: "x", D: "a=b", E: "5" });
 });
 
+test("parseEnvFile: a trailing comment is not part of the value", () => {
+  const env = parseEnvFile('A=me@x.com # me\nB="me@x.com" # me\nC=\'q\' # c\nD=a#b\nE=https://k.example.com\nP="pa\\"ss" # p\n');
+  assert.deepEqual(env, { A: "me@x.com", B: "me@x.com", C: "q", D: "a#b", E: "https://k.example.com", P: 'pa\\"ss' });
+});
+
 test("parseEnvFile: multi-line double-quoted value and \\n escapes", () => {
   const env = parseEnvFile('K="-----BEGIN KEY-----\nab=c\n-----END KEY-----"\nN="a\\nb"\nAFTER=1\n');
   assert.deepEqual(env, { K: "-----BEGIN KEY-----\nab=c\n-----END KEY-----", N: "a\nb", AFTER: "1" });

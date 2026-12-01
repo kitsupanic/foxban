@@ -2,10 +2,10 @@ import { DEVELOPMENT_TEXT_MAX, type CardDevelopment, type DevelopmentPullRequest
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { PullRequestWrite } from "./development-info";
-import { GitHubApiError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, pullRequestState } from "./github";
+import { GitHubApiError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, getRepository, pullRequestState } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
-import { findConnectedRepo } from "./github-repos";
+import { findConnectedRepo, renameRepo } from "./github-repos";
 import { extractBoardKeys, extractTaskKeys } from "./task-keys";
 
 /**
@@ -130,17 +130,28 @@ export async function readPullRequest(
   repo: { id: number; fullName: string; installationId: number },
   number: number,
 ): Promise<{ pullRequest: DevelopmentPullRequest; baseRepositoryId: number } | null> {
-  const token = await repoReadToken(env, repo);
-  return token === null ? null : fetchPullRequest(env, repo, token, number);
+  const read = await liveRepoRead(env, repo);
+  return read === null ? null : fetchPullRequest(env, read.repo, read.token, number);
 }
 
-/** A token that reads this one connected repo, or null when the instance has no App. */
-async function repoReadToken(env: Env, repo: { id: number; installationId: number }): Promise<string | null> {
+/**
+ * A token that reads this one connected repo, and the repo under its current name, read by id (ADR 0106): the token
+ * still reads any public repo, so a stale stored name (renamed, and a public repo took the name) would read another
+ * repo's pull request. A changed name is saved. Null when the instance has no App.
+ */
+async function liveRepoRead(
+  env: Env,
+  repo: { id: number; fullName: string; installationId: number },
+): Promise<{ token: string; repo: { id: number; fullName: string } } | null> {
   const app = await loadInstanceGitHubApp(env);
-  return app && createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, repo.installationId, [repo.id]);
+  if (!app) return null;
+  const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, repo.installationId, [repo.id]);
+  const live = await getRepository(env.GITHUB_API_BASE, token, repo.id);
+  if (live.fullName !== repo.fullName) await renameRepo(env, repo.id, live.fullName, live.updatedAt);
+  return { token, repo: { id: repo.id, fullName: live.fullName } };
 }
 
-/** The pull request read with a token already minted, so a refusal here is GitHub's answer about the pull request itself. */
+/** The pull request read with a token already minted and the repo's live name, so a refusal here is GitHub's answer about the pull request itself. */
 async function fetchPullRequest(
   env: Env,
   repo: { id: number; fullName: string },
@@ -157,6 +168,7 @@ async function fetchPullRequest(
  * Pull requests an old per-board integration linked by hand (ADR 0041 section 6) are
  * read from GitHub and written back as ordinary links, once their repo is connected:
  * the write goes through the same path as a webhook, naming the card by its task number.
+ * The repo is read by id first, so a renamed repo's links are read at its new name, not dropped as missing.
  * Best effort: one that cannot be read now is tried again on the next read. One GitHub
  * says can never be adopted (no such pull request, 404 or 422, or one whose base is
  * another repo) is dropped from the board, so opening the card stops asking GitHub.
@@ -171,9 +183,10 @@ async function adoptLegacyLinks(
   const results = await Promise.all(
     legacy.map(async ({ repositoryId, number, taskNumber }) => {
       try {
-        const repo = await findConnectedRepo(env, { id: repositoryId });
-        const token = repo && (await repoReadToken(env, repo));
-        if (!repo || !token) return false;
+        const connected = await findConnectedRepo(env, { id: repositoryId });
+        const live = connected && (await liveRepoRead(env, connected));
+        if (!live) return false;
+        const { repo, token } = live;
         const read = await fetchPullRequest(env, repo, token, number).catch((error: unknown) => {
           if (error instanceof GitHubApiError && (error.status === 404 || error.status === 422)) return null;
           throw error;

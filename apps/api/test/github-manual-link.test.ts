@@ -2,7 +2,7 @@ import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { beforeEach, describe, expect, it } from "vitest";
-import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
+import { API, ORIGIN, OWNER, PASSWORD, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
 
 /**
  * Linking a pull request to a card by hand, and unlinking one (ADR 0064, #14), all
@@ -190,6 +190,21 @@ describe("linking a pull request by hand", () => {
 
     expect(await pullRequestsOn(board, 0)).toEqual([expect.objectContaining({ number: 6, title: "By URL", state: "open" })]);
     expect(await pullRequestsOn(board, 1)).toEqual([expect.objectContaining({ number: 7, state: "merged" })]);
+  });
+
+  // ADR 0107: the stored name is stale, so a URL naming it may mean another repo that took the name; never link the
+  // connected repo's pull request of that number instead.
+  it("refuses a URL that names the connected repo's old name once the repo lives at another", async () => {
+    const board = await newBoard();
+    await connect(REPO_ID, `${OWNER}/old-api`);
+    github.renamed.set(REPO_ID, REPO_NAME);
+    pulls.set(7, { title: "Not the one pasted" });
+
+    const response = await link(board, 0, { pullRequest: `https://github.com/${OWNER}/old-api/pull/7` });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "wrong_repository" });
+    expect(await pullRequestsOn(board)).toEqual([]);
   });
 
   it("is repeatable: the same link twice leaves one row", async () => {
@@ -421,6 +436,19 @@ describe("a pull request linked by hand before this model", () => {
       expect(await pullRequestsOn(board)).toEqual([]);
       expect(pullReads).toBe(1);
     }
+  });
+
+  // ADR 0106: the stored name is stale after a rename; the old name now answers 404 (or another repo), so the link
+  // must be read at the name GitHub gives the repo's id, not dropped.
+  it("is read at its repo's live name after a rename, and adopted, not dropped", async () => {
+    const board = await newBoard();
+    await connect(REPO_ID, `${OWNER}/old-api`);
+    github.renamed.set(REPO_ID, REPO_NAME);
+    pulls.set(5, { title: "Before the rename" });
+    await seedOldAssociation(board, 0, REPO_ID, 5);
+
+    expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ number: 5, repository: REPO_NAME })]);
+    expect(await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(REPO_ID).first("full_name")).toBe(REPO_NAME);
   });
 
   it("is kept while GitHub fails for a while, and adopted once it answers", async () => {

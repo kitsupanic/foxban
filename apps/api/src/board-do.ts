@@ -1373,9 +1373,8 @@ export class BoardDO extends DurableObject<Env> {
         )
         .toArray();
       let pending = locks.length > FENCE_TRANSFER_SETTLE_LIMIT;
-      const now = Date.now();
       for (const lock of locks.slice(0, FENCE_TRANSFER_SETTLE_LIMIT)) {
-        if ((await this.settleTransferLock(lock, boardId, now, false)) === "retry") pending = true;
+        if ((await this.settleTransferLock(lock, boardId, false)) === "retry") pending = true;
       }
       if (pending) return new Response("transfer settlement pending", { status: 503 });
       return Response.json({prepared:true});
@@ -2376,11 +2375,9 @@ export class BoardDO extends DurableObject<Env> {
       )
       .toArray()[0];
 
-    if (!curLock) return Response.json({ ok: true });
-
-    if (curLock.transfer_id !== transferId) {
-      return Response.json({ error: "transfer lock mismatch", code: TRANSFER_TERMINAL_CODE }, { status: 409 });
-    }
+    // A lock a newer transfer holds means this id's lock is already gone: released, like no lock at all, so a
+    // retry of the old id gets its own terminal answer rather than a retryable compensation failure.
+    if (!curLock || curLock.transfer_id !== transferId) return Response.json({ ok: true });
 
     const targetDestBoardId = destinationBoardId || curLock.destination_board_id;
     if (!targetDestBoardId) {
@@ -2600,7 +2597,7 @@ export class BoardDO extends DurableObject<Env> {
     // this board and populates meta.board_id, establishing deterministic wake-up.
     if (expiredLocks.length === 0 || !thisBoardId) return;
 
-    for (const lock of expiredLocks) await this.settleTransferLock(lock, thisBoardId, now);
+    for (const lock of expiredLocks) await this.settleTransferLock(lock, thisBoardId);
   }
 
   /**
@@ -2612,7 +2609,6 @@ export class BoardDO extends DurableObject<Env> {
   private async settleTransferLock(
     lock: TransferLock,
     thisBoardId: string,
-    now: number,
     broadcast = true,
   ): Promise<"settled" | "retry"> {
     const ids = { transferId: lock.transferId, sourceBoardId: thisBoardId, cardId: lock.cardId };
@@ -2635,7 +2631,8 @@ export class BoardDO extends DurableObject<Env> {
     // Unresolved: keep the lock and try again after a bounded delay.
     this.ctx.storage.sql.exec(
       "UPDATE card_transfer_locks SET expires_at = ? WHERE card_id = ? AND transfer_id = ?",
-      now + TRANSFER_RETRY_DELAY_MS,
+      // Read now, not at the pass's start: a pass settling many locks in turn could set an expiry already past.
+      Date.now() + TRANSFER_RETRY_DELAY_MS,
       lock.cardId,
       lock.transferId,
     );

@@ -3,6 +3,7 @@ import { zValidator } from "@hono/zod-validator";
 import { setCookie } from "hono/cookie";
 import { z } from "zod";
 import {
+  adminEmails,
   appOrigin,
   createInviteToken,
   GITHUB_LOGIN_RE,
@@ -37,9 +38,11 @@ export const adminRouter = new Hono<AppEnv>()
     const { results } = await c.env.DB.prepare(
       `SELECT token_hash AS id, created_at AS createdAt, created_at + ${INVITE_TTL_MS} AS expiresAt, used_by AS usedBy, used_at AS usedAt
          FROM invites
-        WHERE used_at IS NOT NULL OR created_at > ?
+        WHERE used_at IS NOT NULL
+           OR (created_at > ?
+               AND EXISTS (SELECT 1 FROM users creator WHERE creator.id = invites.created_by AND creator.email IN (SELECT value FROM json_each(?))))
         ORDER BY created_at DESC, rowid DESC`,
-    ).bind(Date.now() - INVITE_TTL_MS).all<{ id: string; createdAt: number; expiresAt: number; usedBy: string | null; usedAt: number | null }>();
+    ).bind(Date.now() - INVITE_TTL_MS, JSON.stringify(adminEmails(c.env))).all<{ id: string; createdAt: number; expiresAt: number; usedBy: string | null; usedAt: number | null }>();
     return c.json({ invites: results });
   })
   .post("/invites", requireAuth, requireAdmin, async (c) => {

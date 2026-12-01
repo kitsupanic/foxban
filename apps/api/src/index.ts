@@ -1399,7 +1399,10 @@ const app = new Hono<AppEnv>()
         return c.json({ code: failure.code, error: failure.message }, PULL_REQUEST_FAILURE_STATUS[failure.code]);
       }
       if (read === null) return c.json({ code: "github_unconfigured", error: "GitHub App integration is not configured" } as const, 503);
-      if (read.baseRepositoryId !== repository.id) {
+      // A pasted name matched the stored one, but the repo now lives at another: the name may belong to another repo now.
+      const namedElsewhere =
+        reference.owner !== null && read.pullRequest.repository.toLowerCase() !== `${reference.owner}/${reference.repo}`.toLowerCase();
+      if (read.baseRepositoryId !== repository.id || namedElsewhere) {
         return c.json({ code: "wrong_repository", error: `#${reference.number} targets another repository.` } as const, 409);
       }
 

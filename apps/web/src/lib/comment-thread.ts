@@ -38,7 +38,7 @@ export type CommentThreadState = {
   draft: string;
   /** Bumped by every cancel, so the editor drops its own paste and upload feedback. */
   feedbackResetToken: number;
-  /** An image is being prepared for the composer or for an edited comment. */
+  /** An image is being prepared for the composer or for an edited comment (either one). */
   uploading: boolean;
   composer: CommentLane;
   /** The comment the reply composer sits under; a reply to a reply flattens to `replyingRootId`. */
@@ -101,8 +101,10 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   let composing = false;
   let draft = "";
   let feedbackResetToken = 0;
-  // One flag for the composer and for an edited comment: both prepare their images through it.
-  let uploading = false;
+  // An image being prepared for the composer, and one for the edited comment: each lane's guards read
+  // its own flag, so one lane's upload never holds the other's acceptance.
+  let composerUploading = false;
+  let editUploading = false;
   // The composer generation the running attempt is compared against: the one the submit bumped to,
   // or the live one when a retry starts.
   let commentGeneration = 0;
@@ -163,7 +165,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   const commentOp = scope.operation<CommentSent>({
     build: createMessage,
     onAccepted: ({ rawDraft }) => {
-      if (commentGeneration === commentAcceptGeneration && draft === rawDraft && !uploading) cancelComposer(true);
+      if (commentGeneration === commentAcceptGeneration && draft === rawDraft && !composerUploading) cancelComposer(true);
     },
     copy: copy("comment"),
   });
@@ -182,7 +184,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     confirm: (board, { id }) => !!board?.comments.some((comment) => comment.id === id && !comment.deleted),
     // A late acceptance of an earlier attempt must not close an editor the user has kept typing in.
     onAccepted: ({ id, body }) => {
-      if (editingCommentId === id && editDraft.trim() === body && !uploading) {
+      if (editingCommentId === id && editDraft.trim() === body && !editUploading) {
         editingCommentId = null;
         changed();
       }
@@ -208,11 +210,12 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   const editPendingId = () => editLane().pendingId;
   const editedCommentDeleted = () => editingCommentId !== null && !env.comments().some((c) => c.id === editingCommentId && !c.deleted);
   const editHasWork = () => editingCommentId !== null && (editDraft !== editBaseline || editPendingId() !== null);
-  const composerHasText = () => composing && (draft.trim() !== "" || uploading);
+  const composerHasText = () => composing && (draft.trim() !== "" || composerUploading);
   const replyHasText = () => replyingCommentId !== null && (replyDraft.trim() !== "" || replyUploading);
   const hasWork = () =>
     editHasWork() ||
-    uploading ||
+    composerUploading ||
+    editUploading ||
     replyUploading ||
     orphanedReply !== null ||
     commentLane.pending ||
@@ -234,7 +237,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         composing,
         draft,
         feedbackResetToken,
-        uploading,
+        uploading: composerUploading || editUploading,
         composer: commentLane,
         replyingCommentId,
         replyingRootId,
@@ -266,7 +269,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   };
 
   const cancelComposer = (force = false) => {
-    if (!force && (uploading || commentLane.pending)) return;
+    if (!force && (composerUploading || commentLane.pending)) return;
     ++commentGeneration;
     ++feedbackResetToken;
     draft = "";
@@ -288,7 +291,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   };
 
   const cancelCommentEdit = () => {
-    if (editPendingId() !== null || uploading) return;
+    if (editPendingId() !== null || composerUploading || editUploading) return;
     editingCommentId = null;
     clearEditError();
     changed();
@@ -298,13 +301,29 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     (file, options) => env.upload(file, options),
     {
       begin() {
-        if (uploading) return false;
-        uploading = true;
+        if (composerUploading) return false;
+        composerUploading = true;
         changed();
         return true;
       },
       end() {
-        uploading = false;
+        composerUploading = false;
+        changed();
+      },
+    },
+    false,
+  );
+  const uploadEditImage = uploadImageFor(
+    (file, options) => env.upload(file, options),
+    {
+      begin() {
+        if (editUploading) return false;
+        editUploading = true;
+        changed();
+        return true;
+      },
+      end() {
+        editUploading = false;
         changed();
       },
     },
@@ -337,7 +356,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       const rawDraft = draft;
       const body = rawDraft.trim();
       const me = env.me();
-      if (!body || !me || uploading || commentLane.pending || commentLane.recovery !== null) return;
+      if (!body || !me || composerUploading || commentLane.pending || commentLane.recovery !== null) return;
       if (body.length > COMMENT_MAX_LENGTH) {
         if (commentInvalid !== rawDraft) {
           commentInvalid = rawDraft;
@@ -350,7 +369,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       commentOp.start({ entityId: crypto.randomUUID(), authorId: me.id, parentCommentId: null, rawDraft, body });
     },
     retryCommentRecovery() {
-      if (!commentLane.recovery || !env.me() || uploading || commentLane.pending) return;
+      if (!commentLane.recovery || !env.me() || composerUploading || commentLane.pending) return;
       commentRetried = true;
       commentAcceptGeneration = commentGeneration;
       commentOp.retry();
@@ -508,7 +527,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     },
     /** The orphaned reply becomes the composer's draft. */
     moveOrphanedReplyToComment() {
-      if (orphanedReply === null || commentLane.pending || uploading || commentLane.recovery !== null) return;
+      if (orphanedReply === null || commentLane.pending || composerUploading || commentLane.recovery !== null) return;
       const { text } = orphanedReply;
       draft = draft.trim() !== "" ? `${draft}\n\n${text}` : text;
       composing = true;
@@ -522,7 +541,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
 
     /** Opens the editor on `target`; changed text in another editor goes through the discard strip first. */
     startEdit(target: Comment) {
-      if (editPendingId() !== null || uploading) return;
+      if (editPendingId() !== null || composerUploading || editUploading) return;
       if (editingCommentId === target.id) return;
       const begin = () => {
         editingCommentId = target.id;
@@ -544,7 +563,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     },
     saveCommentEdit() {
       const body = editDraft.trim();
-      if (!body || !editingCommentId || uploading || editPendingId() !== null) return;
+      if (!body || !editingCommentId || composerUploading || editUploading || editPendingId() !== null) return;
       if (body.length > COMMENT_MAX_LENGTH) {
         if (editInvalid?.id !== editingCommentId || editInvalid.draft !== editDraft) {
           editInvalid = { id: editingCommentId, draft: editDraft };
@@ -565,7 +584,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     },
     async uploadEditedCommentImage(file: File) {
       const targetId = editingCommentId;
-      const result = await uploadCommentImage(file);
+      const result = await uploadEditImage(file);
       if (targetId && !env.comments().some((c) => c.id === targetId && !c.deleted)) {
         // The deleted row unmounted its editor, so preserve its pending image here.
         editDraft = `${editDraft}\n\n![${result.alt}](${result.url})`;
