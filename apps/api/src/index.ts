@@ -52,7 +52,7 @@ import {
 } from "./github-app";
 import { OPS_CEILING, drainBackfill } from "./github-backfill";
 import { readCardDevelopment, readPullRequest } from "./github-development";
-import { findConnectedRepo, listConnectedRepos } from "./github-repos";
+import { findConnectedRepo, listConnectedRepos, renameRepo } from "./github-repos";
 import { handleGitHubWebhook } from "./github-webhook";
 import {
   ATTACHMENT_ID,
@@ -437,6 +437,19 @@ async function prepareInstanceWrite(c: Context<AppEnv>, cardId: string, reposito
   const [owner = "", name = ""] = connected.fullName.split("/");
   const repository: ConnectedRepository = { installationId: connected.installationId, id: repositoryId, owner, name, url: `https://github.com/${connected.fullName}` };
   return { app, repository, cardContext };
+}
+
+/**
+ * The picked repo as GitHub names it now, read by id (`GET /repositories/{id}`): the stored name may be stale, and a
+ * token scoped to this repo still reads any public repo, so a public repo that took the old name would get the write.
+ * A changed name is stored. Every GitHub call after this uses the returned owner/name.
+ */
+async function liveRepository(env: Env, token: string, repository: ConnectedRepository) {
+  const live = await getRepository(env.GITHUB_API_BASE, token, repository.id);
+  const fullName = `${repository.owner}/${repository.name}`;
+  if (live.fullName !== fullName) await renameRepo(env, repository.id, live.fullName, live.updatedAt);
+  const [owner = "", name = ""] = live.fullName.split("/");
+  return { defaultBranch: live.defaultBranch, repository: { ...repository, owner, name, url: `https://github.com/${live.fullName}` } };
 }
 
 /**
@@ -1418,13 +1431,13 @@ const app = new Hono<AppEnv>()
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
-    const { app, repository, cardContext } = prepared;
+    const { app, cardContext } = prepared;
     const branchName = `${board.key.toLowerCase()}-${cardContext.taskNumber}`;
 
     try {
-      const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, repository.installationId, [repository.id]);
-      const repo = await getRepository(c.env.GITHUB_API_BASE, token, repository.owner, repository.name);
-      const defaultBranch = await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, repo.defaultBranch);
+      const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, prepared.repository.installationId, [prepared.repository.id]);
+      const { repository, defaultBranch: defaultBranchName } = await liveRepository(c.env, token, prepared.repository);
+      const defaultBranch = await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, defaultBranchName);
       if (!defaultBranch) return c.json({ error: "default branch head not found" } as const, 502);
 
       const refusal = await checkGitHubWrite(c, cardContext, repository);
@@ -1441,18 +1454,18 @@ const app = new Hono<AppEnv>()
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
-    const { app, repository, cardContext } = prepared;
+    const { app, cardContext } = prepared;
     const branchName = `${board.key.toLowerCase()}-${cardContext.taskNumber}`;
     const taskKey = `${board.key}-${cardContext.taskNumber}`;
 
     try {
-      const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, repository.installationId, [repository.id]);
+      const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, prepared.repository.installationId, [prepared.repository.id]);
+      const { repository, defaultBranch } = await liveRepository(c.env, token, prepared.repository);
       const existing = await getPullRequestForBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName);
       if (existing) return c.json({ number: existing.number, url: existing.url, state: existing.state });
       if (!(await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, branchName))) {
         return c.json({ error: `branch ${branchName} does not exist` } as const, 409);
       }
-      const repo = await getRepository(c.env.GITHUB_API_BASE, token, repository.owner, repository.name);
 
       // One line, with `@` broken, so a display name can neither add lines to the body nor mention people on GitHub.
       const opener = c.get("user").name.replace(/\s+/g, " ").trim().replaceAll("@", "@​");
@@ -1461,7 +1474,7 @@ const app = new Hono<AppEnv>()
       const refusal = await checkGitHubWrite(c, cardContext, repository);
       if (refusal) return refusal;
 
-      const opened = await openPullRequest(c.env, token, repository, { title: `${taskKey}: ${cardContext.title}`, head: branchName, base: repo.defaultBranch, body });
+      const opened = await openPullRequest(c.env, token, repository, { title: `${taskKey}: ${cardContext.title}`, head: branchName, base: defaultBranch, body });
       if ("error" in opened) return c.json({ error: opened.error } as const, opened.status);
       return c.json({ number: opened.pr.number, url: opened.pr.url, state: opened.pr.state });
     } catch (err) {

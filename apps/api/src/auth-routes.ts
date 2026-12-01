@@ -184,8 +184,12 @@ export const authRouter = new Hono<AppEnv>()
             .first<{ taken: number; released: number }>()
         : null;
       // A taken admin address answers as any address without an invite does, so the
-      // signup form does not say which listed admins already have an account.
-      if (listed?.taken || listed?.released) return c.json(INVITE_REQUIRED, 403);
+      // signup form does not say which listed admins already have an account. It hashes like that refusal does too,
+      // so the answer's timing does not say it either.
+      if (listed?.taken || listed?.released) {
+        if (invite) await hashPassword(password);
+        return c.json(INVITE_REQUIRED, 403);
+      }
       if (listed) {
         // ADMIN_EMAILS is the authorization; an invite passed anyway is ignored
         // and left unspent, so nobody has to mint one for the first account.
@@ -466,9 +470,16 @@ export const authRouter = new Hono<AppEnv>()
     const expected = takeFlowCookie(c, GITHUB_LOGIN_STATE_COOKIE);
     const invite = takeFlowCookie(c, GITHUB_LOGIN_INVITE_COOKIE);
     const joining = WORKSPACE_CONTINUATION.exec(takeFlowCookie(c, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE) ?? "");
-    // A failed round trip goes back to the login page holding the invitation again, so a retry keeps it.
-    const fail = (reason: "error" | "cancelled" | "unlinked" | "exists" | "rate-limited" = "error") =>
-      c.redirect(`${origin}/login?github=${reason}${joining ? `#workspaceInvite=${joining[0]}` : ""}`);
+    // A failed round trip goes back holding the invitation again, so a retry keeps it: to the signup page with its
+    // invite when it had one (the cookie is spent), to the login page otherwise and when the e-mail already has an account.
+    const fail = (reason: "error" | "cancelled" | "unlinked" | "exists" | "rate-limited" = "error") => {
+      const hash = joining ? `#workspaceInvite=${joining[0]}` : "";
+      return c.redirect(
+        invite && reason !== "exists"
+          ? `${origin}/signup?invite=${encodeURIComponent(invite)}&github=${reason}${hash}`
+          : `${origin}/login?github=${reason}${hash}`,
+      );
+    };
     const signedIn = () => c.redirect(joining ? `${origin}/join-workspace/${joining[1]}#invite=${joining[2]}` : `${origin}/`);
     // Its own reason, so people behind one busy office address are told to wait rather than that GitHub failed.
     if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return fail("rate-limited");

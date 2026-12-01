@@ -3534,9 +3534,7 @@ export class BoardDO extends DurableObject<Env> {
             id: string; cardId: string; authorId: string; parentCommentId: null;
             deleted: number; body: string; createdAt: number; updatedAt: number;
           }>(
-            `SELECT id, card_id AS cardId, author_id AS authorId, parent_comment_id AS parentCommentId,
-                    deleted, body, created_at AS createdAt, updated_at AS updatedAt
-               FROM comments WHERE id = ?`,
+            `SELECT ${COMMENT_COLUMNS} FROM comments WHERE id = ?`,
             message.id,
           ).toArray().map((row) => ({ ...row, deleted: row.deleted === 1 }))[0];
           if (!comment) throw new MutationRefusal("internal_error", "Committed result is unavailable.");

@@ -10,7 +10,7 @@ import { Input } from "./ui/input";
 /** Why the GitHub round trip sent the person back here (`?github=`, set by the API's login callback). */
 export type GitHubLoginProblem = "error" | "cancelled" | "unlinked" | "exists" | "unavailable" | "rate-limited";
 
-const GITHUB_LOGIN_MESSAGES: Record<GitHubLoginProblem, string> = {
+export const GITHUB_LOGIN_MESSAGES: Record<GitHubLoginProblem, string> = {
   error: "GitHub sign-in failed. Try again, or sign in with your email and password.",
   cancelled: "GitHub sign-in was cancelled.",
   // Also what signing up with a missing, unknown or used invite comes to: the reason is not given.

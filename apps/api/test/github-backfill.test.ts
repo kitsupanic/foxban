@@ -251,6 +251,32 @@ describe("backfill after the App is installed", () => {
     expect(await branchNames(board)).toEqual([`${board.key}-1-late-alphabet`]);
   });
 
+  it("reads the repo by the name GitHub gives its id now, never by a stale stored name, and stores the new one", async () => {
+    // Renamed since it was connected, and a public repo took the old name: any installation token can list that one.
+    const RENAMED = `${OWNER}/api-renamed`;
+    github.renamed.set(REPO_ID, RENAMED);
+    const board = await newBoard(1);
+    fake.pulls = [
+      { number: 1, title: `${board.key}-1 ours`, state: "open", updated: daysAgo(1), repo: RENAMED },
+      { number: 2, title: `${board.key}-1 the other repo's`, state: "open", updated: daysAgo(1), repo: REPO_NAME },
+    ];
+    const inner = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin === API && url.pathname.startsWith("/repos/")) asked.push(url.pathname);
+      return inner(input, init);
+    }) as typeof fetch;
+
+    await install();
+    await backfillDone();
+
+    expect(await prNumbers(board)).toEqual([1]);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((path) => path.startsWith(`/repos/${RENAMED}/`))).toBe(true);
+    expect(await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(REPO_ID).first("full_name")).toBe(RENAMED);
+  });
+
   it("uses the installation's token, not the App's, for every list call", async () => {
     await newBoard(1);
     fake.pulls = [{ number: 1, title: "x", state: "open", updated: daysAgo(1) }];

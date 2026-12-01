@@ -7,6 +7,10 @@ import { base64Url, fromBase64 } from "./base64url";
 
 interface GitHubRepositoryRef {
   defaultBranch: string;
+  /** The repo's current `owner/name`: a stored name can be stale (renamed), and another repo may hold it now. */
+  fullName: string;
+  /** `updated_at`, for `renameRepo`'s ordering (ADR 0104). */
+  updatedAt: string;
 }
 
 interface GitHubBranchRef {
@@ -373,18 +377,13 @@ export async function createInstallationToken(
 }
 
 /**
- * Fetches repository metadata given an installation token.
+ * Fetches repository metadata by id (`GET /repositories/{id}`), given an installation token. Read by id, not by a
+ * stored name: a token scoped to one repo still reads any public repo, so a stale name may answer for another repo.
  */
-export async function getRepository(
-  apiBase: string,
-  token: string,
-  owner: string,
-  repo: string,
-): Promise<GitHubRepositoryRef> {
-  const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const data = await githubFetch<{ default_branch: string }>(url, { token });
+export async function getRepository(apiBase: string, token: string, id: number): Promise<GitHubRepositoryRef> {
+  const data = await githubFetch<{ default_branch: string; full_name: string; updated_at: string }>(`${apiBase}/repositories/${id}`, { token });
 
-  return { defaultBranch: data.default_branch };
+  return { defaultBranch: data.default_branch, fullName: data.full_name, updatedAt: data.updated_at };
 }
 
 /** A branch's tip as GitHub answers it. */
