@@ -1,13 +1,15 @@
 import {
   CONTROL_CHARACTER_MESSAGE,
+  CommentBody,
   CommentSchema,
+  Description,
   Identifier,
+  InboundDescription,
   InboundIdentifier,
   LabelColorSchema,
   PrioritySchema,
   TaskTypeSchema,
   Title,
-  descriptionByteLength,
   withoutControlCharacters,
 } from "@foxban/shared";
 import { z } from "zod";
@@ -27,15 +29,15 @@ const TaskKeySchema = z
   .toUpperCase()
   .regex(/^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/)
   .refine((value) => Number.isSafeInteger(Number(value.slice(value.lastIndexOf("-") + 1))));
-export const BoardRefSchema = z.union([
+const BoardRefSchema = z.union([
   z.strictObject({ id: Identifier }),
   z.strictObject({ key: BoardKeySchema }),
 ]);
-export const TaskRefSchema = z.union([
+const TaskRefSchema = z.union([
   z.strictObject({ id: Identifier }),
   z.strictObject({ key: TaskKeySchema }),
 ]);
-export const PageInputSchema = z.strictObject({
+const PageInputSchema = z.strictObject({
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).max(2048).optional(),
 });
@@ -45,18 +47,12 @@ const CommentPageInputSchema = PageInputSchema.extend({
 const SubtaskPageInputSchema = PageInputSchema.extend({
   limit: z.number().int().min(1).max(50).optional(),
 });
-export const PlacementSchema = z.union([
+const PlacementSchema = z.union([
   z.strictObject({ before: TaskRefSchema }),
   z.strictObject({ after: TaskRefSchema }),
 ]);
 const OperationKeySchema = z.uuid().transform((value) => value.toLowerCase());
 const McpTitleSchema = z.string().trim().min(1).max(200).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
-const DescriptionSchema = z
-  .string()
-  .refine((value) => descriptionByteLength(value) <= 100_000, "Description must be 100,000 bytes or fewer.");
-/** What a caller may write: the board refuses control characters in sent text, so the tool input does too. */
-const DescriptionInputSchema = DescriptionSchema.refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
-const CommentBodyInputSchema = z.string().min(1).max(10_000).refine(withoutControlCharacters, CONTROL_CHARACTER_MESSAGE);
 
 export const ListBoardsInputSchema = z.strictObject({
   limit: z.number().int().min(1).max(50).default(20),
@@ -100,7 +96,7 @@ export const UpdateTaskInputSchema = z
     operationKey: OperationKeySchema,
     task: TaskRefSchema,
     title: McpTitleSchema.optional(),
-    description: DescriptionInputSchema.optional(),
+    description: InboundDescription.optional(),
   })
   .refine((value) => value.title !== undefined || value.description !== undefined, {
     message: "at least one update field is required",
@@ -116,7 +112,7 @@ export const AddCommentInputSchema = z.strictObject({
   board: BoardRefSchema,
   operationKey: OperationKeySchema,
   task: TaskRefSchema,
-  body: CommentBodyInputSchema,
+  body: CommentBody,
 });
 export const CompleteSubtaskInputSchema = z.strictObject({
   board: BoardRefSchema,
@@ -154,7 +150,7 @@ export const UnassignLabelInputSchema = z.strictObject({
   cardLabelId: InboundIdentifier,
 });
 
-export const McpBoardIdentitySchema = z.strictObject({
+const McpBoardIdentitySchema = z.strictObject({
   id: Identifier,
   key: BoardKeySchema,
   name: z.string().min(1).max(200),
@@ -171,7 +167,7 @@ export const McpCommandSchema = z.discriminatedUnion("operation", [
   }),
   z.strictObject({
     operation: z.literal("update_task"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, title: McpTitleSchema.optional(), description: DescriptionInputSchema.optional(),
+    task: TaskRefSchema, title: McpTitleSchema.optional(), description: InboundDescription.optional(),
   }).refine((value) => value.title !== undefined || value.description !== undefined),
   z.strictObject({
     operation: z.literal("move_task"), operationKey: OperationKeySchema,
@@ -179,7 +175,7 @@ export const McpCommandSchema = z.discriminatedUnion("operation", [
   }),
   z.strictObject({
     operation: z.literal("add_comment"), operationKey: OperationKeySchema,
-    task: TaskRefSchema, body: CommentBodyInputSchema,
+    task: TaskRefSchema, body: CommentBody,
   }),
   z.strictObject({
     operation: z.literal("complete_subtask"), operationKey: OperationKeySchema,
@@ -246,7 +242,7 @@ export const TaskSummarySchema = TaskIdentitySchema.extend({
   archivedAt: z.number().nullable(), archivedColumnTitle: z.string().max(200).nullable(),
 });
 export const TaskRecordSchema = TaskSummarySchema.extend({
-  description: DescriptionSchema,
+  description: Description,
   column: z.strictObject({ id: Identifier, title: z.string().max(200) }).nullable(),
 });
 export type TaskRecord = z.infer<typeof TaskRecordSchema>;
@@ -353,7 +349,7 @@ const CursorPayloadSchema = z.strictObject({
   after: z.unknown(),
 });
 
-export type CursorPayload = {
+type CursorPayload = {
   v: 1;
   kind: string;
   boardId?: string;

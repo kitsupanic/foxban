@@ -116,7 +116,7 @@ function storePullRequest(sql: SqlStorage, cardId: string, pullRequest: Developm
  */
 type UnlinkKind = "pull_request" | "branch";
 
-export function unlinkedCardIds(sql: SqlStorage, kind: UnlinkKind, repositoryId: number, ref: string): Set<string> {
+function unlinkedCardIds(sql: SqlStorage, kind: UnlinkKind, repositoryId: number, ref: string): Set<string> {
   return new Set(
     sql
       .exec<{ cardId: string }>(
@@ -131,7 +131,7 @@ export function unlinkedCardIds(sql: SqlStorage, kind: UnlinkKind, repositoryId:
 }
 
 /** Records the tombstone that makes an unlink hold. */
-export function recordUnlink(sql: SqlStorage, cardId: string, kind: UnlinkKind, repositoryId: number, ref: string): void {
+function recordUnlink(sql: SqlStorage, cardId: string, kind: UnlinkKind, repositoryId: number, ref: string): void {
   sql.exec("INSERT OR IGNORE INTO card_development_unlinks(card_id, kind, repository_id, ref) VALUES (?, ?, ?, ?)", cardId, kind, repositoryId, ref);
 }
 

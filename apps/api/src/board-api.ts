@@ -53,26 +53,26 @@ import { REVOKE_SESSIONS_PATH, SessionRevocationSchema } from "./session-revocat
  */
 
 // Paths that name no card or attachment.
-export const ACCESS_PREPARE_PATH = "/internal/access/prepare";
-export const ACCESS_RELEASE_PATH = "/internal/access/release";
+const ACCESS_PREPARE_PATH = "/internal/access/prepare";
+const ACCESS_RELEASE_PATH = "/internal/access/release";
 export const DELETE_BOARD_PATH = "/internal/board/delete";
 export const MCP_BOARD_READ_PATH = "/internal/mcp/board";
-export const MCP_TASK_LIST_PATH = "/internal/mcp/tasks";
-export const MCP_TASK_READ_PATH = "/internal/mcp/task";
+const MCP_TASK_LIST_PATH = "/internal/mcp/tasks";
+const MCP_TASK_READ_PATH = "/internal/mcp/task";
 export const MCP_COMMAND_PATH = "/internal/mcp/command";
 /** The Worker's webhook handler writes a pull request to a board here. */
 export const PULL_REQUEST_WRITE_PATH = "/internal/github/pull-request";
 /** The Worker's webhook handler writes a branch's re-read state to a board here. */
-export const BRANCH_WRITE_PATH = "/internal/github/branch";
+const BRANCH_WRITE_PATH = "/internal/github/branch";
 /** The board's pull requests for all its cards, for the card fronts. */
 export const BOARD_DEVELOPMENT_PATH = "/internal/development";
 export const STAGE_ATTACHMENT_PATH = "/internal/attachments/stage";
 export const RECONCILE_ATTACHMENTS_PATH = "/internal/attachments/reconcile";
-export const CARD_TRANSFER_OPTIONS_PATH = "/internal/card-transfer/options";
+const CARD_TRANSFER_OPTIONS_PATH = "/internal/card-transfer/options";
 export const CARD_TRANSFER_PREPARE_PATH = "/internal/card-transfer/prepare";
 export const CARD_TRANSFER_IMPORT_PATH = "/internal/card-transfer/import";
 export const CARD_TRANSFER_FINALIZE_PATH = "/internal/card-transfer/finalize";
-export const CARD_TRANSFER_RELEASE_PATH = "/internal/card-transfer/release";
+const CARD_TRANSFER_RELEASE_PATH = "/internal/card-transfer/release";
 export const CARD_TRANSFER_RECEIPT_PATH = "/internal/card-transfer/receipt";
 export const CARD_TRANSFER_ABORT_PATH = "/internal/card-transfer/abort";
 // Patterns: `:cardId` is a URL-encoded segment, `:attachmentId` is taken as written.
@@ -153,7 +153,7 @@ export const PreparedCardTransferBundleSchema = z.strictObject({
 
 export type PreparedCardTransferBundle = z.infer<typeof PreparedCardTransferBundleSchema>;
 
-export const CardTransferImportPayloadSchema = z.strictObject({
+const CardTransferImportPayloadSchema = z.strictObject({
   transferId: Identifier,
   sourceBoardId: Identifier,
   destinationColumnId: Identifier,
@@ -161,29 +161,29 @@ export const CardTransferImportPayloadSchema = z.strictObject({
   bundle: PreparedCardTransferBundleSchema,
 });
 
-export const CardTransferPreparePayloadSchema = z.strictObject({
+const CardTransferPreparePayloadSchema = z.strictObject({
   transferId: Identifier,
   cardId: Identifier,
   destinationBoardId: Identifier,
 });
 
-export const CardTransferFinalizePayloadSchema = z.strictObject({
+const CardTransferFinalizePayloadSchema = z.strictObject({
   transferId: Identifier,
   cardId: Identifier,
   destinationBoardId: Identifier.optional(),
 });
 
-export const CardTransferReleasePayloadSchema = z.strictObject({
+const CardTransferReleasePayloadSchema = z.strictObject({
   transferId: Identifier,
   cardId: Identifier,
   destinationBoardId: Identifier.optional(),
 });
-export const CardTransferAbortPayloadSchema = z.strictObject({
+const CardTransferAbortPayloadSchema = z.strictObject({
   transferId: Identifier,
   sourceBoardId: Identifier,
   cardId: Identifier,
 });
-export const CardTransferReceiptQuerySchema = z.strictObject({
+const CardTransferReceiptQuerySchema = z.strictObject({
   transferId: Identifier,
   sourceBoardId: Identifier,
   cardId: Identifier,
@@ -197,12 +197,12 @@ export type CardTransferReceipt = {
 };
 
 const AccessOperationSchema = z.looseObject({ operationId: z.string(), generation: z.number() });
-/** Any JSON object: the reconcile body is read leniently, entry by entry. */
-const ReconcileBodySchema = z.custom<Record<string, unknown>>((value) => typeof value === "object" && value !== null);
+/** The cron's R2 listing: each object key with the attachment id it names. */
+const ReconcileBodySchema = z.object({ objects: z.array(z.object({ key: z.string(), attachmentId: z.string() })) });
 /** `contentType` and `size` are what the upload route measured; a lease without them (older callers) records neither. */
 const StageAttachmentSchema = z.looseObject({
   id: z.string().regex(ATTACHMENT_ID),
-  objectKey: z.unknown().optional(),
+  objectKey: z.string().optional(),
   contentType: z.string().optional(),
   size: z.number().int().nonnegative().optional(),
 });
@@ -341,14 +341,14 @@ export const boardRoutes = {
   }),
 };
 
-export type BoardRoutes = typeof boardRoutes;
+type BoardRoutes = typeof boardRoutes;
 export type RouteName = keyof BoardRoutes;
 export type RouteGate<K extends RouteName> = BoardRoutes[K]["gate"];
 /** What a route's handler receives as its parsed body; `undefined` for a route with none. */
 export type RouteInput<K extends RouteName> = BoardRoutes[K] extends { input: infer S extends z.ZodType } ? z.output<S> : undefined;
 
 /** A route as the dispatcher reads it, without the per-route body types. */
-export type RouteSpec = Base<Gate> & {
+type RouteSpec = Base<Gate> & {
   input?: z.ZodType;
   invalid?: () => Response;
   // `any`: the dispatcher only ever passes a body its own schema parsed.

@@ -6,7 +6,7 @@ import {
   type TaskType,
 } from "@foxban/shared";
 
-export type ActivityDraft = { cardId: string; detail: ActivityDetail };
+type ActivityDraft = { cardId: string; detail: ActivityDetail };
 
 const DELETED_CARD_TITLE = "(deleted card)";
 const DELETED_COLUMN_TITLE = "(deleted column)";

@@ -661,9 +661,13 @@ export function BoardView({
   };
   // The image viewer is history too: opening and closing it both push, so Back
   // peels it off the card rather than closing both.
-  const openAttachment = (id: string, _trigger?: HTMLElement | null) => {
-    void navigate({ search: (prev) => ({ ...prev, attachment: id }), resetScroll: false });
-  };
+  // Stable, so the open card's memoized Markdown is not re-parsed on every board frame.
+  const openAttachment = useCallback(
+    (id: string, _trigger?: HTMLElement | null) => {
+      void navigate({ search: (prev) => ({ ...prev, attachment: id }), resetScroll: false });
+    },
+    [navigate],
+  );
   const closeAttachment = () => {
     void navigate({ search: (prev) => ({ ...prev, attachment: undefined }), resetScroll: false });
   };

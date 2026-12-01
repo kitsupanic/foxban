@@ -67,6 +67,9 @@ export {
   type RelationKind,
   type ServerMessage,
   type TaskType,
+  CommentBody,
+  Description,
+  InboundDescription,
 } from "./protocol";
 
 export {

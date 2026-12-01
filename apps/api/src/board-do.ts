@@ -1563,7 +1563,7 @@ export class BoardDO extends DurableObject<Env> {
   private async stageAttachment(boardId: string, input: RouteInput<"attachmentStage">): Promise<Response> {
     const attachmentId = input.id;
     let objectKey = attachmentObjectKey(boardId, attachmentId);
-    if (typeof input.objectKey === "string" && input.objectKey.startsWith(`${boardId}/`)) {
+    if (input.objectKey?.startsWith(`${boardId}/`)) {
       objectKey = input.objectKey;
     }
 
@@ -1618,25 +1618,11 @@ export class BoardDO extends DurableObject<Env> {
     const items: { objectKey: string; attachmentId: string }[] = [];
     const seenKeys = new Set<string>();
 
-    const rawObj = input;
-    if ("objects" in rawObj && Array.isArray(rawObj.objects)) {
-      for (const obj of rawObj.objects) {
-        if (
-          typeof obj === "object" &&
-          obj !== null &&
-          "key" in obj &&
-          "attachmentId" in obj &&
-          typeof obj.key === "string" &&
-          typeof obj.attachmentId === "string"
-        ) {
-          const parsed = parseAttachmentObjectKey(obj.key);
-          if (parsed && parsed.boardId === boardId && parsed.attachmentId === obj.attachmentId) {
-            if (!seenKeys.has(obj.key)) {
-              seenKeys.add(obj.key);
-              items.push({ objectKey: obj.key, attachmentId: obj.attachmentId });
-            }
-          }
-        }
+    for (const obj of input.objects) {
+      const parsed = parseAttachmentObjectKey(obj.key);
+      if (parsed && parsed.boardId === boardId && parsed.attachmentId === obj.attachmentId && !seenKeys.has(obj.key)) {
+        seenKeys.add(obj.key);
+        items.push({ objectKey: obj.key, attachmentId: obj.attachmentId });
       }
     }
 
@@ -1874,8 +1860,8 @@ export class BoardDO extends DurableObject<Env> {
         }
 
         const existingOpInTx = sql
-          .exec<{ card_id: string; destination_board_id: string; state: string; generation: number }>(
-            "SELECT card_id, destination_board_id, state, generation FROM card_transfer_operations WHERE transfer_id = ?",
+          .exec<{ card_id: string; destination_board_id: string; state: string }>(
+            "SELECT card_id, destination_board_id, state FROM card_transfer_operations WHERE transfer_id = ?",
             transferId,
           )
           .toArray()[0];
@@ -1888,43 +1874,33 @@ export class BoardDO extends DurableObject<Env> {
           }
         }
 
-        const maxGenRow = sql
-          .exec<{ maxGen: number | null }>(
-            "SELECT MAX(generation) AS maxGen FROM card_transfer_operations WHERE card_id = ?",
-            cardId,
-          )
-          .toArray()[0];
-        const generation = existingOpInTx ? existingOpInTx.generation : ((maxGenRow?.maxGen ?? 0) + 1);
-
+        // `generation` columns are legacy: a lock is only ever rewritten by its own transfer, so the value was always 1.
         sql.exec(
           `INSERT INTO card_transfer_operations(transfer_id, card_id, destination_board_id, generation, state, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'prepared', ?, ?)
+           VALUES (?, ?, ?, 1, 'prepared', ?, ?)
            ON CONFLICT(transfer_id) DO UPDATE SET
              updated_at = excluded.updated_at`,
           transferId,
           cardId,
           destinationBoardId,
-          generation,
           now,
           now,
         );
 
         sql.exec(
-          `INSERT INTO card_transfer_locks(card_id, transfer_id, destination_board_id, phase, expires_at, generation)
-           VALUES (?, ?, ?, 'prepared', ?, ?)
+          `INSERT INTO card_transfer_locks(card_id, transfer_id, destination_board_id, phase, expires_at)
+           VALUES (?, ?, ?, 'prepared', ?)
            ON CONFLICT(card_id) DO UPDATE SET
              destination_board_id = CASE
                WHEN card_transfer_locks.destination_board_id = '' THEN excluded.destination_board_id
                ELSE card_transfer_locks.destination_board_id
              END,
              phase = excluded.phase,
-             expires_at = excluded.expires_at,
-             generation = excluded.generation`,
+             expires_at = excluded.expires_at`,
           cardId,
           transferId,
           destinationBoardId,
           expiresAt,
-          generation,
         );
 
         const checklistItems = sql
@@ -2302,11 +2278,10 @@ export class BoardDO extends DurableObject<Env> {
           .exec<{
             cardId: string;
             destinationBoardId: string;
-            generation: number;
             state: string;
           }>(
             `SELECT card_id AS cardId, destination_board_id AS destinationBoardId,
-                    generation, state
+                    state
                FROM card_transfer_operations
               WHERE transfer_id = ?`,
             transferId,
@@ -2340,8 +2315,8 @@ export class BoardDO extends DurableObject<Env> {
         }
 
         const lock = sql
-          .exec<{ transfer_id: string; destination_board_id: string; generation: number }>(
-            "SELECT transfer_id, destination_board_id, generation FROM card_transfer_locks WHERE card_id = ?",
+          .exec<{ transfer_id: string; destination_board_id: string }>(
+            "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
             cardId,
           )
           .toArray()[0];
@@ -2350,9 +2325,6 @@ export class BoardDO extends DurableObject<Env> {
         }
         if (destinationBoardId && lock.destination_board_id && lock.destination_board_id !== destinationBoardId) {
           return { status: 409, error: "transfer destination board mismatch", code: TRANSFER_TERMINAL_CODE } as const;
-        }
-        if (op && lock.generation !== op.generation) {
-          return { status: 409, error: "transfer generation mismatch", code: TRANSFER_TERMINAL_CODE } as const;
         }
 
         this.deleteCardAggregate([cardId]);
@@ -2388,8 +2360,8 @@ export class BoardDO extends DurableObject<Env> {
     const { transferId, cardId, destinationBoardId } = input;
 
     const curLock = this.ctx.storage.sql
-      .exec<{ transfer_id: string; destination_board_id: string; generation: number }>(
-        "SELECT transfer_id, destination_board_id, generation FROM card_transfer_locks WHERE card_id = ?",
+      .exec<{ transfer_id: string; destination_board_id: string }>(
+        "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
         cardId,
       )
       .toArray()[0];
