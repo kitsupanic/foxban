@@ -65,10 +65,16 @@ export async function keyedBoards(env: Env): Promise<Array<{ id: string; boardKe
  * cannot crowd a real key out.
  */
 export async function boardsNamedIn(env: Env, texts: ReadonlyArray<string | null | undefined>): Promise<Map<string, number[]>> {
-  const boards = await boardsByKey(env, extractBoardKeys(texts));
-  const keys = extractTaskKeys(texts, new Set(boards.map((board) => board.boardKey)));
+  return boardsNamedAmong(await boardsByKey(env, extractBoardKeys(texts)), texts);
+}
+
+/** `boardsNamedIn` over boards already read (any superset of the ones the texts name, such as `keyedBoards`), with no D1 read. */
+function boardsNamedAmong(boards: Array<{ id: string; boardKey: string }>, texts: ReadonlyArray<string | null | undefined>): Map<string, number[]> {
+  const inTexts = new Set(extractBoardKeys(texts));
+  const known = boards.filter((board) => inTexts.has(board.boardKey));
+  const keys = extractTaskKeys(texts, new Set(known.map((board) => board.boardKey)));
   // Only the boards the capped keys name: a board past the cap gets no write.
-  return namedBoards(boards.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
+  return namedBoards(known.filter((board) => keys.some((key) => key.boardKey === board.boardKey)), keys);
 }
 
 /**
@@ -80,16 +86,28 @@ export async function boardsNamedIn(env: Env, texts: ReadonlyArray<string | null
  * already links the PR through the routing table. Each board links and updates only
  * its own cards. Returns whether any card changed. A caller that budgets subrequests
  * passes `budget`, which gets what this cost: two D1 reads and one call per board.
+ * A caller that already read the keyed boards and the repo's routes (the backfill)
+ * passes them as `preloaded`, and the two reads are skipped (and not counted).
  */
-export async function handlePullRequestEvent(env: Env, payload: unknown, budget?: { ops: number }): Promise<boolean> {
+export async function handlePullRequestEvent(
+  env: Env,
+  payload: unknown,
+  budget?: { ops: number },
+  preloaded?: { boards: Array<{ id: string; boardKey: string }>; routes: ReadonlyMap<number, readonly string[]> },
+): Promise<boolean> {
   const { repository, pull_request: pr } = PullRequestEventSchema.parse(payload);
   const pullRequest = toDevelopmentPullRequest({ id: repository.id, fullName: repository.full_name }, pr);
 
-  const boards = pr.head.repo?.id === repository.id ? await boardsNamedIn(env, [pr.head.ref, pr.title, pr.body]) : new Map<string, number[]>();
-  for (const boardId of await routedBoardIds(env, repository.id, pr.number)) {
+  const texts = [pr.head.ref, pr.title, pr.body];
+  const boards =
+    pr.head.repo?.id !== repository.id ? new Map<string, number[]>()
+    : preloaded ? boardsNamedAmong(preloaded.boards, texts)
+    : await boardsNamedIn(env, texts);
+  const routed = preloaded ? (preloaded.routes.get(pr.number) ?? []) : await routedBoardIds(env, repository.id, pr.number);
+  for (const boardId of routed) {
     if (!boards.has(boardId)) boards.set(boardId, []);
   }
-  if (budget) budget.ops += 2 + boards.size;
+  if (budget) budget.ops += (preloaded ? 0 : 2) + boards.size;
 
   const results = await Promise.all(
     [...boards].map(([boardId, taskNumbers]) => boardClient(env, boardId).writePullRequest({ pullRequest, taskNumbers } satisfies PullRequestWrite)),

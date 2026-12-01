@@ -876,6 +876,28 @@ describe("the caps of 100 key-naming pull requests and branches", () => {
     expect(await states(board)).toEqual(["7 merged"]);
   });
 
+  it("reads the boards and the routes once per run, not again for each pull request", async () => {
+    const board = await newBoard(1);
+    await connect();
+    fake.pulls = [{ number: 8, title: `${board.key}-1 first`, state: "open", updated: daysAgo(4), repo: REPO_NAME }];
+    await runBackfill();
+    // #8 lost its key since: only the run's one routes read can find it now.
+    fake.pulls = [
+      { number: 7, title: `${board.key}-1 work`, state: "open", updated: daysAgo(1), repo: REPO_NAME },
+      { number: 8, title: "no key", state: "closed", updated: daysAgo(2), closed: daysAgo(2), merged: true, repo: REPO_NAME },
+      { number: 9, title: `${board.key}-1 more`, state: "open", updated: daysAgo(3), repo: REPO_NAME },
+    ];
+    const prepare = vi.spyOn(env.DB, "prepare");
+    try {
+      await runBackfill();
+      const sql = prepare.mock.calls.map(([query]) => query);
+      expect(sql.filter((query) => query.includes("board_key IN") || query.includes("r.pr_number = ?"))).toEqual([]);
+    } finally {
+      prepare.mockRestore();
+    }
+    expect(await states(board)).toEqual(["7 open", "8 merged", "9 open"]);
+  });
+
   it("read a routed branch whose delete webhook was lost ahead of 100 key-named ones", async () => {
     const board = await newBoard(1);
     await connect();

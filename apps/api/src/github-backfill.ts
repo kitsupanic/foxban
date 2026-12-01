@@ -39,8 +39,8 @@ const OPS_BUDGET = 300;
  * same growing delay as any failure, so the rest of the queue gets its turns; the claim counted an attempt, so one that never fits is dropped after MAX_ATTEMPTS.
  */
 export const OPS_CEILING = 900;
-/** Worst case for one PR: two D1 reads and a board call for each of the up to 20 boards its keys name. */
-const MAX_PR_COST = 2 + 20;
+/** Worst case for one PR: a board call for each of the up to 20 boards its keys name (the run reads the boards and routes once, up front). */
+const MAX_PR_COST = 20;
 /** Hard caps per repo run (pages per list, and keyed PRs loaded), so one repo's worst case stays inside the budget's headroom. shortcut: past these the oldest items are skipped, upgrade to a resumable cursor if real repos hit them. */
 const MAX_PAGES = 10;
 /** The same 1000 PRs per list as before, at 30 per page. */
@@ -165,12 +165,14 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   // PRs linked by hand have no key in their text: the routing table is how the webhook finds them, so it is how the repair does (one read for the repo).
   reserve(budget, 1);
   const { results: routes } = await env.DB.prepare(
-    "SELECT DISTINCT r.pr_number AS number FROM github_pr_routes r JOIN boards b ON b.id = r.board_id WHERE r.repo_id = ?",
+    "SELECT r.pr_number AS number, r.board_id AS boardId FROM github_pr_routes r JOIN boards b ON b.id = r.board_id WHERE r.repo_id = ?",
   )
     .bind(repo.id)
-    .all<{ number: number }>();
+    .all<{ number: number; boardId: string }>();
   budget.ops += 1;
-  const routed = new Set(routes.map((route) => route.number));
+  // PR number to the boards that link it, handed to the event matcher with `boards` so it reads neither again.
+  const routed = new Map<number, string[]>();
+  for (const { number, boardId } of routes) routed.set(number, [...(routed.get(number) ?? []), boardId]);
   // A resumed run skips the lists and pages an earlier run finished (MAX_KEYED then counts from this run).
   const states = from?.list === "closed" ? (["closed"] as const) : (["open", "closed"] as const);
   // Routed PRs (repair targets) and key-named ones share MAX_KEYED half and half across both lists: key-named ones
@@ -206,7 +208,7 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
         if (routed.has(pr.number) ? ++routedRead > MAX_KEYED / 2 : !namesKey || ++keyed > MAX_KEYED / 2) continue;
         reserve(budget, MAX_PR_COST);
         try {
-          await handlePullRequestEvent(env, { repository: { id: repo.id, full_name: repo.fullName }, pull_request: item }, budget);
+          await handlePullRequestEvent(env, { repository: { id: repo.id, full_name: repo.fullName }, pull_request: item }, budget, { boards, routes: routed });
         } catch (error) {
           // A list item the matcher cannot read is skipped, not fatal.
           if (!(error instanceof z.ZodError)) throw error;

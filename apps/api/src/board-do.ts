@@ -851,6 +851,20 @@ type Handlers = {
   ) => Response | Promise<Response>;
 };
 
+/** The first rows, at most `limit`, whose JSON array (rows comma-separated, brackets counted) fits in `maxBytes`. */
+function takeWithinBytes<T>(rows: T[], limit: number, maxBytes: number): T[] {
+  const taken: T[] = [];
+  let total = 2;
+  for (const row of rows) {
+    if (taken.length >= limit) break;
+    const bytes = new TextEncoder().encode(JSON.stringify(row)).byteLength + (taken.length ? 1 : 0);
+    if (total + bytes > maxBytes) break;
+    taken.push(row);
+    total += bytes;
+  }
+  return taken;
+}
+
 export class BoardDO extends DurableObject<Env> {
   private readonly attachmentBucket: R2Bucket;
   private deleting = false;
@@ -2080,16 +2094,10 @@ export class BoardDO extends DurableObject<Env> {
         const resolvedDestKeys = new Map<string, string>();
         for (const att of bundle.attachments) {
           const transferKey = attachmentTransferObjectKey(boardId, transferId, att.id);
-          if (isStagedLease(sql, transferKey, nowMs)) {
-            resolvedDestKeys.set(att.id, transferKey);
-          } else {
-            const legacyKey = attachmentObjectKey(boardId, att.id);
-            if (isStagedLease(sql, legacyKey, nowMs)) {
-              resolvedDestKeys.set(att.id, legacyKey);
-            } else {
-              throw new ImportConflictError(409, "attachment staging lease expired before import");
-            }
+          if (!isStagedLease(sql, transferKey, nowMs)) {
+            throw new ImportConflictError(409, "attachment staging lease expired before import");
           }
+          resolvedDestKeys.set(att.id, transferKey);
         }
         const lastPosition =
           sql
@@ -3174,15 +3182,7 @@ export class BoardDO extends DurableObject<Env> {
       cardId, commentsAfter?.first ?? null, commentsAfter?.first ?? 0,
       commentsAfter?.first ?? 0, commentsAfter?.id ?? "", commentsLimit + 1,
     ).toArray().map((row) => ({ ...row, deleted: row.deleted === 1 }));
-    const comments: typeof commentsRows = [];
-    let commentBytes = 2;
-    for (const row of commentsRows) {
-      if (comments.length >= commentsLimit) break;
-      const bytes = new TextEncoder().encode(JSON.stringify(row)).byteLength + (comments.length ? 1 : 0);
-      if (commentBytes + bytes > 131_072) break;
-      comments.push(row);
-      commentBytes += bytes;
-    }
+    const comments = takeWithinBytes(commentsRows, commentsLimit, 131_072);
     const checklistRows = sql.exec<Omit<ChecklistItem, "done"> & { done: number }>(
       `SELECT id, card_id AS cardId, text, done, position FROM checklist_items
         WHERE card_id = ? AND (? IS NULL OR position > ? OR (position = ? AND id > ?))
@@ -3190,15 +3190,7 @@ export class BoardDO extends DurableObject<Env> {
       cardId, checklistAfter?.first ?? null, checklistAfter?.first ?? "",
       checklistAfter?.first ?? "", checklistAfter?.id ?? "", checklistLimit + 1,
     ).toArray().map((row) => ({ ...row, done: row.done === 1 }));
-    const checklist: Array<Omit<ChecklistItem, "done"> & { done: boolean }> = [];
-    let checklistBytes = 2;
-    for (const row of checklistRows) {
-      if (checklist.length >= checklistLimit) break;
-      const bytes = new TextEncoder().encode(JSON.stringify(row)).byteLength + (checklist.length ? 1 : 0);
-      if (checklistBytes + bytes > 65_536) break;
-      checklist.push(row);
-      checklistBytes += bytes;
-    }
+    const checklist = takeWithinBytes(checklistRows, checklistLimit, 65_536);
     const childRecords = family.childIds
       .map((id) => this.taskSummary(id, input.board))
       .filter((record): record is z.infer<typeof TaskSummarySchema> => record !== null)
@@ -3208,15 +3200,7 @@ export class BoardDO extends DurableObject<Env> {
         record.position > subtasksAfter.first ||
         (record.position === subtasksAfter.first && record.id > subtasksAfter.id)
       );
-    const summaries: Array<z.infer<typeof TaskSummarySchema>> = [];
-    let subtaskBytes = 2;
-    for (const summary of childRecords) {
-      if (summaries.length >= subtasksLimit) break;
-      const bytes = new TextEncoder().encode(JSON.stringify(summary)).byteLength + (summaries.length ? 1 : 0);
-      if (subtaskBytes + bytes > 65_536) break;
-      summaries.push(summary);
-      subtaskBytes += bytes;
-    }
+    const summaries = takeWithinBytes(childRecords, subtasksLimit, 65_536);
     const lastComment = comments.at(-1);
     const lastChecklist = checklist.at(-1);
     const lastSubtask = summaries.at(-1);
@@ -3396,7 +3380,7 @@ export class BoardDO extends DurableObject<Env> {
       let targetId: string | null = null;
       if ("task" in request.command) {
         targetId = this.resolveMcpTaskId(request.command.task, request.board);
-        if (targetId === null || this.taskRecord(targetId, request.board) === null) {
+        if (targetId === null || this.readTaskRow(targetId, request.board, false) === null) {
           throw new MutationRefusal("task_not_found", "Task not found.");
         }
       }
