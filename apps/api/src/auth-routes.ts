@@ -270,17 +270,22 @@ export const authRouter = new Hono<AppEnv>()
 
       try {
         const now = Date.now();
-        const [, updated] = await c.env.DB.batch([
-          // The address moved off is remembered, read from the row inside the same batch so it is the one this change
-          // replaces: a listed admin address left behind must not admit a stranger's no-invite signup (see /auth/signup).
-          c.env.DB.prepare(
-            "INSERT OR REPLACE INTO released_emails (email, released_at) SELECT email, ? FROM users WHERE id = ? AND password_hash = ? AND email <> ?",
-          ).bind(now, user.id, verifiedHash, nextEmail),
-          // `email_changed_at` is what the add-member pickers show ("email since"), so a no-op change leaves it.
-          c.env.DB.prepare(
-            "UPDATE users SET email_changed_at = CASE WHEN email = ?1 THEN email_changed_at ELSE ?2 END, email = ?1 WHERE id = ?3 AND password_hash = ?4",
-          ).bind(nextEmail, now, user.id, verifiedHash),
-        ]);
+        // `email_changed_at` is what the add-member pickers show ("email since"), so a no-op change leaves it.
+        const update = c.env.DB.prepare(
+          "UPDATE users SET email_changed_at = CASE WHEN email = ?1 THEN email_changed_at ELSE ?2 END, email = ?1 WHERE id = ?3 AND password_hash = ?4",
+        ).bind(nextEmail, now, user.id, verifiedHash);
+        // The address moved off is remembered, read from the row inside the same batch so it is the one this change
+        // replaces: a listed admin address left behind must not admit a stranger's no-invite signup (see /auth/signup).
+        // Only an admin's matters (admin status cannot change here, checked above), so nobody else's adds a row.
+        const statements = isAdminEmail(c.env, user.email)
+          ? [
+              c.env.DB.prepare(
+                "INSERT OR REPLACE INTO released_emails (email, released_at) SELECT email, ? FROM users WHERE id = ? AND password_hash = ? AND email <> ?",
+              ).bind(now, user.id, verifiedHash, nextEmail),
+              update,
+            ]
+          : [update];
+        const updated = (await c.env.DB.batch(statements)).at(-1);
         if (updated?.meta.changes !== 1) {
           return c.json({ error: "invalid credentials" }, 401);
         }
@@ -391,23 +396,33 @@ export const authRouter = new Hono<AppEnv>()
     const fail = (reason: "error" | "taken" | "reauth-error" = "error", page = "/profile") => c.redirect(`${appOrigin(c.env, c.req.url)}${page}?github=${reason}`);
     const state = c.req.query("state");
     const code = c.req.query("code");
-    const expected = takeFlowCookie(c, GITHUB_STATE_COOKIE);
+    // Read, not taken: a callback with a state that spends nothing (a cross-site navigation with a made-up one) must
+    // leave this session's flow in progress, its cookie included.
+    const expected = getCookie(c, hostCookie(c, GITHUB_STATE_COOKIE).name);
     const sessionHash = await requestSessionHash(c);
     const user = await readSessionUser(c);
-    if (!user) return fail();
-    // The stored state is single use: the first callback spends it, whatever comes of the rest. The first statement
-    // answers the purpose it was stored with only when it was this one that spent it (RETURNING shows the row after
-    // the update, so it leaves the purpose for the second statement to clear).
+    if (!user) {
+      takeFlowCookie(c, GITHUB_STATE_COOKIE);
+      return fail();
+    }
+    // The stored state is single use: the first callback that brings it spends it, whatever comes of the rest, and an
+    // expired one is spent too. The first statement answers the purpose it was stored with only when it was this one
+    // that spent it live (RETURNING shows the row after the update, so it leaves the purpose for the last statement to
+    // clear, which it does only once the state is gone). A state that matches nothing clears nothing: a cross-site
+    // navigation with a made-up one must not end this session's flow in progress.
+    const stateHash = await sha256Hex(state ?? "");
     const [spent] = await c.env.DB.batch<{ purpose: string }>([
       c.env.DB.prepare(
         `UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL
           WHERE id = ? AND github_link_state_hash = ? AND github_link_expires_at > ?
           RETURNING github_link_purpose AS purpose`,
-      ).bind(sessionHash, await sha256Hex(state ?? ""), Date.now()),
-      c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL, github_link_purpose = NULL WHERE id = ?").bind(sessionHash),
+      ).bind(sessionHash, stateHash, Date.now()),
+      c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL WHERE id = ? AND github_link_state_hash = ?").bind(sessionHash, stateHash),
+      c.env.DB.prepare("UPDATE sessions SET github_link_purpose = NULL WHERE id = ? AND github_link_state_hash IS NULL").bind(sessionHash),
     ]);
     const purpose = spent?.results[0]?.purpose;
     if (purpose !== "link" && purpose !== "reauth" && purpose !== "reauth-mcp-server") return fail();
+    takeFlowCookie(c, GITHUB_STATE_COOKIE);
     const reauth = purpose !== "link";
     const failure = reauth ? "reauth-error" : "error";
     const page = purpose === "reauth-mcp-server" ? "/mcp-server" : "/profile";

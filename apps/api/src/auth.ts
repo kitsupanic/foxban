@@ -566,26 +566,42 @@ export async function startSession(
   const now = Date.now();
   const id = randomHex(32);
   const rowId = await sha256Hex(id);
-  const inserted = guard === undefined
-    ? await c.env.DB.prepare("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)")
-        .bind(rowId, userId, now + SESSION_TTL_MS)
-        .run()
-    : await c.env.DB.prepare(
-        // The column is one of two literals, never input.
-        `INSERT INTO sessions (id, user_id, expires_at)
-         SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND ${"passwordHash" in guard ? "password_hash" : "github_user_id"} = ?)`,
-      )
-        .bind(rowId, userId, now + SESSION_TTL_MS, userId, "passwordHash" in guard ? guard.passwordHash : guard.githubUserId)
-        .run();
-  if (inserted.meta.changes !== 1) return false;
+  const [inserted, trimmed] = await c.env.DB.batch<{ id: string }>([
+    guard === undefined
+      ? c.env.DB.prepare("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").bind(rowId, userId, now + SESSION_TTL_MS)
+      : c.env.DB.prepare(
+          // The column is one of two literals, never input.
+          `INSERT INTO sessions (id, user_id, expires_at)
+           SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND ${"passwordHash" in guard ? "password_hash" : "github_user_id"} = ?)`,
+        ).bind(rowId, userId, now + SESSION_TTL_MS, userId, "passwordHash" in guard ? guard.passwordHash : guard.githubUserId),
+    // Every row gets the same TTL, so the latest expiry is the newest sign-in: a user keeps their newest
+    // `SESSIONS_PER_USER`, and a loop of sign-ins cannot grow the table.
+    c.env.DB.prepare(
+      // At most `REVOKE_HASH_CAP` per sign-in, the most one revocation names; later sign-ins trim the rest.
+      `DELETE FROM sessions WHERE id IN
+         (SELECT id FROM sessions WHERE user_id = ?1 ORDER BY expires_at DESC, id DESC LIMIT ?3 OFFSET ?2)
+       RETURNING id`,
+    ).bind(userId, SESSIONS_PER_USER, REVOKE_HASH_CAP),
+  ]);
+  const ended = trimmed?.results.map((row) => row.id) ?? [];
+  // A trimmed row may still hold sockets (ADR 0082). Its fan-out takes the place of the sweep's below: one user's
+  // fan-out per invocation (see `SWEEP_BATCH`), and a trim already removes at least the row this sign-in adds.
+  if (ended.length > 0) revokeRealtimeSessions(c.env, c.executionCtx, userId, { sessionHashes: ended });
+  if (inserted?.meta.changes !== 1) return false;
   // Expired rows are already rejected on read; sweeping them here keeps the table from growing forever, and closes
   // the sockets they still hold. Each sign-in sweeps as many rows as it adds and the cron sweeps more (see
   // `SWEEP_BATCH`). Lazy: only a sweep that ends a row touches the context.
-  await sweepExpiredSessions(c.env, { waitUntil: (work) => c.executionCtx.waitUntil(work) }, now, SWEEP_BATCH.signIn);
+  if (ended.length === 0) await sweepExpiredSessions(c.env, { waitUntil: (work) => c.executionCtx.waitUntil(work) }, now, SWEEP_BATCH.signIn);
   const cookie = hostCookie(c, SESSION_COOKIE);
   setCookie(c, cookie.name, id, { ...cookie.attributes, maxAge: SESSION_TTL_MS / 1000 });
   return true;
 }
+
+/** The most live sessions one user keeps; a sign-in past it ends their oldest. */
+const SESSIONS_PER_USER = 50;
+
+/** The most session hashes one revocation names (`SessionRevocationSchema`). */
+const REVOKE_HASH_CAP = 100;
 
 /**
  * The most expired rows one sweep ends. Each user among them costs a revocation fan-out of up to `REVOKE_CALL_CAP`

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BoardAccessModeSchema, type BoardAccessMode, type WorkspaceRole } from "@foxban/shared";
 
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, AccessChangeConflict, INVITER_IS_ADMIN, OperationIdSchema, type AccessChangeResult, resolveAccessChangeAttempt, runAccessChange, sendPresenceInvalidate } from "./access-changes";
-import { DAY_MS, boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
+import { DAY_MS, boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, underAuthLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
 
 const WorkspaceNameSchema = z.string().trim().min(1).max(40);
 const CreateSchema = z.strictObject({ name: WorkspaceNameSchema });
@@ -98,6 +98,8 @@ export const workspacesRouter = new Hono<AppEnv>()
   .post("/",async(c)=>{
     const parsed=CreateSchema.safeParse(await c.req.json().catch(()=>null)); if(!parsed.success)return c.json({error:"invalid request"} as const,400);
     const user=c.get("user"),now=Date.now(),id=crypto.randomUUID();
+    // The per-user creation limit POST /boards shares, so a script cannot fill D1 with rows.
+    if(!(await underAuthLimit(c,`create:${user.id}`)))return c.json({error:"too many requests"} as const,429);
     await c.env.DB.batch([
       c.env.DB.prepare(`INSERT INTO workspaces(id,name,owner_id,default_board_access,created_at,updated_at) VALUES(?,?,?,'workspace',?,?)`).bind(id,parsed.data.name,user.id,now,now),
       c.env.DB.prepare(`INSERT INTO workspace_members(workspace_id,user_id,role,created_at,updated_at) VALUES(?,?,'admin',?,?)`).bind(id,user.id,now,now),
