@@ -7948,12 +7948,13 @@ describe("BoardDO internal card transfer endpoints", () => {
         },
         body: JSON.stringify({
           id: att.id,
+          objectKey: attachmentTransferObjectKey(destBoard, transferId, att.id),
           contentType: att.contentType,
           size: att.size,
         }),
       });
       expect(stageRes.status).toBe(204);
-      await env.ATTACHMENTS.put(attachmentObjectKey(destBoard, att.id), Uint8Array.of(1, 2, 3));
+      await env.ATTACHMENTS.put(attachmentTransferObjectKey(destBoard, transferId, att.id), Uint8Array.of(1, 2, 3));
     }
 
     const importRes = await destStub.fetch("https://board.internal/internal/card-transfer/import", {
@@ -9168,7 +9169,7 @@ describe("F4/F6: explicit imported object keys and deletion queueing", () => {
     await awaitBroadcast(client, "f6-c");
 
     const attachmentId = "00000000-0000-4000-8000-0000000000f6";
-    const explicitObjectKey = attachmentObjectKey(board, attachmentId);
+    const explicitObjectKey = attachmentTransferObjectKey(board, "xfer-f6-import", attachmentId);
     const bundle = {
       card: {
         id: "card-f6-att",
@@ -9215,6 +9216,7 @@ describe("F4/F6: explicit imported object keys and deletion queueing", () => {
         },
         body: JSON.stringify({
           id: att.id,
+          objectKey: att.objectKey,
           contentType: att.contentType,
           size: att.size,
         }),

@@ -224,6 +224,10 @@ describe("signup and login", () => {
 
     const ok = await post("/auth/login", { email: "login@foxban.test", password: PASSWORD });
     expect(ok.status).toBe(200);
+    // The row carries the hash; the answer must not (toAuthUser spreads what it is given).
+    const body = await ok.clone().json<Record<string, unknown>>();
+    expect(body).not.toHaveProperty("passwordHash");
+    expect(body).toMatchObject({ email: "login@foxban.test", hasPassword: true });
     const me = await get("/me", sessionCookie(ok));
     expect(await me.json()).toMatchObject({ email: "login@foxban.test" });
 

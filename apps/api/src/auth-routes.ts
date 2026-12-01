@@ -27,8 +27,11 @@ import {
   verifyUserPassword,
   revokeRealtimeSessions,
   readSessionUser,
+  SESSION_USER_COLS,
+  toSessionUser,
   type AppEnv,
   type SessionUser,
+  type SessionUserRow,
 } from "./auth";
 import { getInstanceGitHubAppSummary, loadInstanceGitHubApp } from "./github-app";
 
@@ -135,7 +138,7 @@ function carryInFlowCookie(c: Context<AppEnv>, name: string, value: string | und
 }
 
 /** Reads a flow cookie and clears it, so it is good for one callback. */
-function takeFlowCookie(c: Context<AppEnv>, name: string): string | undefined {
+export function takeFlowCookie(c: Context<AppEnv>, name: string): string | undefined {
   const cookie = hostCookie(c, name);
   const value = getCookie(c, cookie.name);
   if (value !== undefined) deleteCookie(c, cookie.name, cookie.attributes);
@@ -216,20 +219,9 @@ export const authRouter = new Hono<AppEnv>()
     const { email, password } = c.req.valid("json");
     // The per-IP limit alone lets many addresses guess one account's password together.
     if (!(await underAccountLimit(c, email))) return c.json({ error: "too many requests" } as const, 429);
-    const row = await c.env.DB.prepare(
-      `SELECT id, email, name, github_login AS githubLogin, avatar_version AS avatarVersion, timezone, password_hash AS passwordHash
-         FROM users WHERE email = ?`,
-    )
+    const row = await c.env.DB.prepare(`SELECT ${SESSION_USER_COLS}, password_hash AS passwordHash FROM users WHERE email = ?`)
       .bind(email)
-      .first<{
-        id: string;
-        email: string;
-        name: string;
-        githubLogin: string | null;
-        avatarVersion: string | null;
-        timezone: string | null;
-        passwordHash: string;
-      }>();
+      .first<SessionUserRow & { passwordHash: string }>();
     // An unknown email still pays for one PBKDF2 derivation, so the response time
     // does not reveal which accounts exist. Both failures answer the same 401.
     // A GitHub-only account has the marker, which verifies instantly; it pays for a derivation too.
@@ -241,18 +233,8 @@ export const authRouter = new Hono<AppEnv>()
     if (!(await startSession(c, row.id, { passwordHash: stored }))) {
       return c.json({ error: "invalid credentials" }, 401);
     }
-    return c.json(
-      toAuthUser(c.env, {
-        id: row.id,
-        email: row.email,
-        name: row.name,
-        githubLogin: row.githubLogin,
-        avatarVersion: row.avatarVersion,
-        timezone: row.timezone,
-        // Only a stored password verifies, so this account has one.
-        hasPassword: true,
-      }),
-    );
+    const { passwordHash: _passwordHash, ...user } = row;
+    return c.json(toAuthUser(c.env, toSessionUser(user)));
   })
   .post("/auth/logout", async (c) => {
     await endSession(c);
@@ -449,9 +431,11 @@ export const authRouter = new Hono<AppEnv>()
       // Fills an empty slot or follows a rename of the same account. It never replaces another GitHub id: that
       // needs an explicit disconnect first, which needs a password to exist (ADR 0081).
       const { meta } = await c.env.DB.prepare(
-        "UPDATE users SET github_login = ?, github_user_id = ? WHERE id = ? AND (github_user_id IS NULL OR github_user_id = ?)",
+        `UPDATE users SET github_login = ?, github_user_id = ?
+          WHERE id = ? AND (github_user_id IS NULL OR github_user_id = ?)
+            AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`,
       )
-        .bind(account.login, account.id, user.id, account.id)
+        .bind(account.login, account.id, user.id, account.id, sessionHash)
         .run();
       if (meta.changes === 0) return fail();
     } catch (error) {

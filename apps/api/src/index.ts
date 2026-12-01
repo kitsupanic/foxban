@@ -81,7 +81,7 @@ import {
 import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
 import { agentCredentialsRouter, pruneAgentCredentials, readBoundedBody } from "./agent-credentials";
-import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict } from "./access-changes";
+import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
 import { workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
 import { authRouter, NameSchema, passwordRequired } from "./auth-routes";
@@ -103,9 +103,9 @@ const BoardMoveSchema = z.strictObject({
   destinationWorkspaceId: z.string().min(1).max(64),
   expectedWorkspaceId: z.string().min(1).max(64),
   expectedAccessVersion: z.number().int().nonnegative(),
-  operationId: z.string().uuid(),
+  operationId: OperationIdSchema,
 });
-const MemberSchema = z.object({ userId: z.string().trim().min(1).max(128), operationId: z.string().uuid().optional() });
+const MemberSchema = z.object({ userId: z.string().trim().min(1).max(128), operationId: OperationIdSchema.optional() });
 const TransferCardSchema = z.strictObject({
   transferId: z.string().trim().regex(ATTACHMENT_TRANSFER_ID),
   destinationBoardId: z.string().trim().min(1).max(64),
@@ -931,7 +931,7 @@ const app = new Hono<AppEnv>()
     // New clients send an attempt id; a legacy request without one still gets a
     // journaled, recoverable deletion rather than the old unguarded path.
     const requested = c.req.query("operationId");
-    const operationId = requested && z.string().uuid().safeParse(requested).success
+    const operationId = requested && OperationIdSchema.safeParse(requested).success
       ? requested
       : crypto.randomUUID();
     try {
@@ -1044,7 +1044,7 @@ const app = new Hono<AppEnv>()
     const body = await c.req
       .json<{ operationId?: unknown }>()
       .catch((): { operationId?: unknown } => ({}));
-    const operationId=typeof body.operationId==="string"&&z.string().uuid().safeParse(body.operationId).success?body.operationId:crypto.randomUUID();
+    const operationId=typeof body.operationId==="string"&&OperationIdSchema.safeParse(body.operationId).success?body.operationId:crypto.randomUUID();
     try{
       const resumed=await resolveAccessChangeAttempt(c.env,actor,operationId,"board-member-remove",{boardId:board.id,userId:targetUserId});
       if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?boardChangeRefused(c,resumed.result):c.json({ok:true} as const);}

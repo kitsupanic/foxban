@@ -302,8 +302,16 @@ const isCompleted = (state: Pick<BoardState, "columns">, columnId: string): bool
 function withRoles(state: BoardState, startingId?: string, completedId?: string): BoardState {
   return {
     ...state,
-    columns: state.columns.map((c) => ({ ...c, starting: c.id === startingId, completed: c.id === completedId })),
-    cards: state.cards.map((card) => ({ ...card, subtaskDone: card.columnId === completedId })),
+    // Unchanged rows keep their identity so memoized card views skip re-rendering.
+    columns: state.columns.map((c) => {
+      const starting = c.id === startingId;
+      const completed = c.id === completedId;
+      return c.starting === starting && c.completed === completed ? c : { ...c, starting, completed };
+    }),
+    cards: state.cards.map((card) => {
+      const subtaskDone = card.columnId === completedId;
+      return card.subtaskDone === subtaskDone ? card : { ...card, subtaskDone };
+    }),
   };
 }
 
