@@ -230,6 +230,32 @@ describe("mutation pipeline", () => {
       expect(() => run({ type: "card.update", mutationId: "m3", id: "p", title: "Edit" })).toThrow("archived cards are read-only");
     }));
 
+  it("fences a column delete on a locked card with one lock read, not one per card", () =>
+    onBoard((sql, run) => {
+      for (let i = 1; i <= 200; i++) seedCard(sql, `c${i}`, i);
+      seedCard(sql, "elsewhere", 201);
+      sql.exec("UPDATE cards SET column_id = 'done' WHERE id = 'elsewhere'");
+      const lock = (cardId: string) =>
+        sql.exec("INSERT INTO card_transfer_locks(card_id, transfer_id, destination_board_id, phase, expires_at) VALUES (?, 't', 'dest', 'prepared', 9999999999999)", cardId);
+      const exec = sql.exec.bind(sql);
+      let lockReads = 0;
+      sql.exec = ((query: string, ...bindings: unknown[]) => {
+        if (query.includes("card_transfer_locks")) lockReads++;
+        return exec(query, ...bindings);
+      }) as typeof sql.exec;
+      const remove = { type: "column.delete", mutationId: "m", id: "todo" };
+
+      lock("c200");
+      lockReads = 0;
+      expect(() => run(remove)).toThrow("card transfer in progress");
+      expect(lockReads).toBeLessThanOrEqual(2);
+      // A lock on a card of another column does not hold this one.
+      sql.exec("DELETE FROM card_transfer_locks");
+      lock("elsewhere");
+      run(remove);
+      expect(count(sql, "columns")).toBe(1);
+    }));
+
   it("returns the numbered card with the next task number", () =>
     onBoard((sql, run) => {
       seedCard(sql, "old", 4);

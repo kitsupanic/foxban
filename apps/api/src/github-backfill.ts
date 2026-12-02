@@ -54,7 +54,8 @@ const GITHUB_CALLS = 40;
 
 /**
  * A drain stops before its next list page once it has parsed this much GitHub JSON: on the free plan's 10 ms CPU limit
- * a repo with ~150 PRs (~3.5 MB) killed every run. The page is the unit, so a run always reads at least one, however big.
+ * a repo with ~150 PRs (~3.5 MB) killed every run. The page is the unit, so a run always reads at least one, however big,
+ * and a resumed one no more than one before it checks again (see backfillPullRequests).
  */
 const BYTE_BUDGET = 1024 * 1024;
 
@@ -67,12 +68,15 @@ type Budget = { ops: number; ceiling: number; bytes: number; byteCap: number; gi
 class BudgetSpent extends Error {}
 /**
  * Where a repo's run resumes: the list and the page to read next (stored in `github_backfill_queue.cursor` as `open:3`),
- * and in the branch phase the last branch read (`branches:1:FOX-1-login`; branches are read in name order).
+ * and in the branch phase the last branch read (`branches:1:FOX-1-login`; branches are read in name order). On a PR list,
+ * `after` is OVERLAP_READ (`open:3:overlap-read`) when the page before it was already re-read (see backfillPullRequests).
  */
 type Cursor = { list: "open" | "closed" | "branches"; page: number; after?: string };
+const OVERLAP_READ = "overlap-read";
 /**
  * Thrown before a list page or branch read once the drain's parsed bytes or GitHub calls reached their cap or its time is up: the run saves `cursor`
- * and the next drain resumes there. A run's resume page, and its first branch read, are never checked, so every drain moves on.
+ * and the next drain resumes there. A run's first new page (its resume page, unless it re-read the page before it first)
+ * and its first branch read are never checked, so every drain moves on.
  */
 class DrainSpent extends Error {
   constructor(readonly cursor: Cursor) {
@@ -182,11 +186,18 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   for (const state of states) {
     let pastWindow = false;
     // A resumed list starts one page early: PRs that closed (or, on the closed list, were updated) since shift the
-    // rest up a place, and writes are idempotent. A drain on that early page saves the resume page, so a run claimed
-    // late keeps its place rather than moving back one; the resume page itself is read whatever the bytes.
-    const resumeAt = from?.list === state ? from.page : 0;
-    for (let page = Math.max(1, resumeAt - 1); page <= MAX_PR_PAGES && !pastWindow; page++) {
-      if (page !== resumeAt) checkDrain(budget, { list: state, page: page === resumeAt - 1 ? resumeAt : page });
+    // rest up a place, and writes are idempotent. A drain spent before that early page saves the resume page, so a run
+    // claimed late keeps its place rather than moving back one. A drain spent by the early page itself (one near the byte
+    // cap, or a slow GitHub) saves the resume page marked OVERLAP_READ, and the next drain starts there, unchecked:
+    // otherwise every drain would parse two big pages (past the CPU limit), or re-read the same page forever.
+    // Trade-off: the overlap then covers shifts up to its re-read, not between the re-read and the next drain.
+    const resumed = from?.list === state ? from : null;
+    const resumeAt = resumed?.page ?? 0;
+    const first = Math.max(1, resumed?.after === OVERLAP_READ ? resumeAt : resumeAt - 1);
+    for (let page = first; page <= MAX_PR_PAGES && !pastWindow; page++) {
+      if (page < resumeAt) checkDrain(budget, { list: state, page: resumeAt });
+      else if (page > resumeAt) checkDrain(budget, { list: state, page });
+      else if (page > first) checkDrain(budget, { list: state, page, after: OVERLAP_READ });
       reserve(budget, 1);
       const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE, budget);
       budget.ops += 1;
@@ -341,7 +352,8 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = B
         const boards = await keyedBoards(env);
         budget.ops += 1;
         if (claimed.cursor?.list !== "branches") await backfillPullRequests(env, token, repo, boards, Date.now() - WINDOW_MS, budget, claimed.cursor);
-        await backfillBranches(env, token, repo, boards, budget, claimed.cursor);
+        // Only a branches cursor resumes the branch phase: a PR cursor's `after` (`overlap-read`) is no branch name.
+        await backfillBranches(env, token, repo, boards, budget, claimed.cursor?.list === "branches" ? claimed.cursor : null);
         await finish(env, claimed.repoId, claimed.requestedAt);
       } catch (error) {
         if ((await afterFailure(env, claimed, opsAtClaim, error)) === "stop") return;

@@ -35,8 +35,13 @@ function fakeTransport() {
   };
 }
 
+// The board cache the save's confirm reads: only the card's id matters.
+const boardWith = (cards: { id: string }[], archivedCards: { id: string }[] = []) =>
+  ({ cards, archivedCards }) as unknown as BoardState;
+
 function setup(seedDescription?: string) {
   const fake = fakeTransport();
+  fake.state.board = boardWith([{ id: "card-1" }]);
   const scope = createAuthoredScope(fake.transport);
   const env = {
     card: { id: "card-1", title: "Ship it", description: "Notes" },
@@ -426,6 +431,27 @@ test("an accepted first attempt closes the card only when nothing keeps it open 
   retried.fake.fire(retried.last(), "accepted");
   expect(retried.env.closed).toBe(0);
   expect(retried.draft.getState().hasWork).toBe(false);
+});
+
+test("a save accepted after the card left the board keeps the draft and says it did not apply", () => {
+  const gone = setup();
+  gone.draft.setDescription("Unsaved notes");
+  gone.draft.save();
+  // Moved to another board or purged: the server's UPDATE matched nothing but still acked.
+  gone.fake.state.board = boardWith([]);
+  gone.fake.fire(gone.last(), "accepted");
+  expect(gone.env.closed).toBe(0);
+  expect(gone.draft.getState()).toMatchObject({ description: "Unsaved notes", descriptionHasChanges: true, hasWork: true });
+  expect(gone.draft.getState().saveLane.recovery?.error).toBe("This card is no longer on this board — the save did not apply.");
+
+  // Archived is still on this board, so that save applied.
+  const archived = setup();
+  archived.draft.setDescription("Saved notes");
+  archived.draft.save();
+  archived.fake.state.board = boardWith([], [{ id: "card-1" }]);
+  archived.fake.fire(archived.last(), "accepted");
+  expect(archived.env.closed).toBe(1);
+  expect(archived.draft.getState().hasWork).toBe(false);
 });
 
 test("a save seen uncertain or unverified never closes the card", () => {

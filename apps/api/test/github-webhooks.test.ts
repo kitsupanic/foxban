@@ -1,6 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectRepos, enqueueBackfill } from "../src/github-repos";
+import { handleGitHubWebhook } from "../src/github-webhook";
+import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, OWNER, adminSession, deliver, github, installApp, installation, repo, request, signature, useFakeGitHub } from "./github-test-kit";
 
 /**
@@ -190,6 +192,33 @@ describe("repository events", () => {
     const response = await deliver("star", { action: "created", repository: repo(101, `${OWNER}/api`) });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ result: "ignored" });
+  });
+
+  // GitHub hangs up after 10 s, and the runtime may then cancel what the handler has not finished: the repair of a
+  // failed event must be part of the work held open, not run after it settled (ADR 0113).
+  it("queues a failed event's repo for repair within the work it holds open", async () => {
+    const admin = await adminSession();
+    const key = `W${crypto.randomUUID().replaceAll("-", "").slice(0, 5).toUpperCase()}`;
+    const created = await SELF.fetch(`${ORIGIN}/boards`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: admin },
+      body: JSON.stringify({ name: `Board ${key}`, key, workspaceId: await firstWorkspaceId(admin) }),
+    });
+    expect(created.status).toBe(200);
+    await connectRepos(env, installation().id, [{ id: 101, fullName: `${OWNER}/api`, private: false }]);
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    // The branch names the board, so the event mints a token; GitHub refuses it (the installation is suspended) and the event fails.
+    github.installations = [{ id: installation().id, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }], suspended: true }];
+    const body = JSON.stringify({ ref: `refs/heads/${key}-1-work`, repository: repo(101, `${OWNER}/api`), installation: { id: installation().id } });
+    const headers = { "content-type": "application/json", "x-github-event": "push", "x-hub-signature-256": await signature(body) };
+
+    let holdOpen!: (work: Promise<unknown>) => void;
+    const heldOpen = new Promise<unknown>((resolve) => (holdOpen = resolve));
+    const answer = handleGitHubWebhook(env, new Request(`${ORIGIN}/webhooks/github`, { method: "POST", body, headers }), { waitUntil: holdOpen });
+    // Wait only for what the handler held open, as the runtime does once GitHub has hung up.
+    await heldOpen;
+    expect((await env.DB.prepare("SELECT repo_id AS repoId FROM github_backfill_queue").all()).results).toEqual([{ repoId: 101 }]);
+    expect((await answer).status).toBe(502);
   });
 });
 

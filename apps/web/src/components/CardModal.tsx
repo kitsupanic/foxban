@@ -226,9 +226,14 @@ export function CardModal({
     attachmentView,
     keepsOpen: () => workKeepsCardOpen(),
     close: onClose,
+    follows: !archived,
   });
   const { title, editingTitle, description, uploading: descriptionUploading, titleHasChanges, descriptionHasChanges, unsavedTextMessage } = cardDraft;
   const { pending: savePending, uncertain: saveUncertain, error: saveError, recovery: saveRecovery } = cardDraft.saveLane;
+  // A card that left the active list takes no text saves: the banner says changes will not save.
+  const saveText = () => {
+    if (!archived) cardDraft.save();
+  };
   const subtasks = useSubtaskComposer(authoredScope, {
     cardId: card.id,
     isSubtask: card.taskType === "subtask",
@@ -878,7 +883,7 @@ export function CardModal({
                 variant="outline"
                 size="xs"
                 onClick={cardDraft.retry}
-                disabled={descriptionUploading || savePending || saveUncertain}
+                disabled={archived || descriptionUploading || savePending || saveUncertain}
                 className="h-6 px-2 text-xs font-semibold text-destructive hover:bg-destructive/10 pointer-coarse:min-h-11 pointer-coarse:px-3"
               >
                 {savePending ? "Retrying…" : "Retry unsent save"}
@@ -915,7 +920,7 @@ export function CardModal({
           cardDraft.clearError();
           cancelPendingClose();
         }}
-        onSave={cardDraft.save}
+        onSave={saveText}
         onUploadImage={uploadDescriptionImage}
         previewImages={previewImages}
         onOpenImage={handleOpenAttachmentFromMarkdown}
@@ -1135,7 +1140,7 @@ export function CardModal({
               onKeyDown={(event) => {
                 if (isComposing(event)) return;
                 if (event.key === "Enter") {
-                  cardDraft.save();
+                  saveText();
                 } else if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1331,8 +1336,8 @@ export function CardModal({
                 variant="default"
                 size="sm"
                 aria-describedby={textSaveStatusId}
-                onClick={cardDraft.save}
-                disabled={!hasTextChanges || attachmentDeletePending || descriptionUploading || savePending || saveUncertain || saveRecovery !== null}
+                onClick={saveText}
+                disabled={archived || !hasTextChanges || attachmentDeletePending || descriptionUploading || savePending || saveUncertain || saveRecovery !== null}
                 className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
               >
                 {savePending ? "Saving…" : "Save title & description"}

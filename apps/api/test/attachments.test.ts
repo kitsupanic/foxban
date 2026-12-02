@@ -1191,7 +1191,10 @@ describe("card transfer route and R2 lifecycle", () => {
     }));
     await awaitBroadcast(sockSrc, "att-create");
 
-    // Transfer T: target nonexistent column to trigger abort
+    // Transfer T: aborted at import, after its copy, by a card of the same id already on the destination
+    // (a missing column is refused before anything is copied).
+    sockDst.send(JSON.stringify({ type: "card.create", mutationId: "clash-create", id: "card-iso-1", columnId: "col-dst-valid", title: "Clash", position: "a0" }));
+    await awaitBroadcast(sockDst, "clash-create");
     const transferIdT = "00000000-0000-4000-8000-000000000001";
     const keyT = attachmentTransferObjectKey(destBoard, transferIdT, uploadData.id);
     const resT = await post(
@@ -1199,14 +1202,19 @@ describe("card transfer route and R2 lifecycle", () => {
       {
         transferId: transferIdT,
         destinationBoardId: destBoard,
-        destinationColumnId: "col-nonexistent",
+        destinationColumnId: "col-dst-valid",
       },
       ownerCookie,
     );
-    expect(resT.status).toBe(400);
+    expect(resT.status).toBe(409);
 
     // Compensation fences T at the destination, whose own collector then deletes T's copy
     await expect.poll(async () => (await env.ATTACHMENTS.head(keyT)) === null).toBe(true);
+
+    sockDst.send(JSON.stringify({ type: "card.delete", mutationId: "clash-delete", id: "card-iso-1" }));
+    await awaitBroadcast(sockDst, "clash-delete");
+    sockDst.send(JSON.stringify({ type: "card.purge", mutationId: "clash-purge", id: "card-iso-1" }));
+    await awaitBroadcast(sockDst, "clash-purge");
 
     // Transfer U: with fresh transfer ID to valid column
     const transferIdU = "00000000-0000-4000-8000-000000000002";
@@ -1285,7 +1293,10 @@ describe("card transfer route and R2 lifecycle", () => {
     }));
     await awaitBroadcast(sockSrc, "att-create");
 
-    // Transfer T: aborted by targeting nonexistent column
+    // Transfer T: aborted at import, after its copy, by a card of the same id already on the destination
+    // (a missing column is refused before anything is copied).
+    sockDst.send(JSON.stringify({ type: "card.create", mutationId: "clash-create", id: "card-swp-1", columnId: "col-dst-valid", title: "Clash", position: "a0" }));
+    await awaitBroadcast(sockDst, "clash-create");
     const transferIdT = "00000000-0000-4000-8000-000000000001";
     const keyT = attachmentTransferObjectKey(destBoard, transferIdT, uploadData.id);
     const resT = await post(
@@ -1293,11 +1304,16 @@ describe("card transfer route and R2 lifecycle", () => {
       {
         transferId: transferIdT,
         destinationBoardId: destBoard,
-        destinationColumnId: "col-nonexistent",
+        destinationColumnId: "col-dst-valid",
       },
       ownerCookie,
     );
-    expect(resT.status).toBe(400);
+    expect(resT.status).toBe(409);
+
+    sockDst.send(JSON.stringify({ type: "card.delete", mutationId: "clash-delete", id: "card-swp-1" }));
+    await awaitBroadcast(sockDst, "clash-delete");
+    sockDst.send(JSON.stringify({ type: "card.purge", mutationId: "clash-purge", id: "card-swp-1" }));
+    await awaitBroadcast(sockDst, "clash-purge");
 
     // Transfer U: fresh transfer ID to valid column
     const transferIdU = "00000000-0000-4000-8000-000000000002";
