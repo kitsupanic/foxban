@@ -256,12 +256,32 @@ test("a server refusal clears the attempt while a transport failure keeps it rec
   expect(readAccessAttempt(unreachableScope)?.state).toBe("pending");
 });
 
+/** A random source that makes the jitter factor exactly 1. */
+const noJitter = () => 0.5;
+
+test("reconnect delays are jittered between half and one and a half times the base delay", () => {
+  const cases = [
+    { input: { code: 1006, attempt: 2, failures: 0, inTransition: false, probe: "ready" as const }, base: 2000 },
+    { input: { code: 4010, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const }, base: ACCESS_ATTEMPT_POLL_MS },
+    { input: { code: BOARD_AUTHORED_RESYNC_CLOSE, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const }, base: 500 },
+  ];
+  for (const { input, base } of cases) {
+    expect(planBoardReconnect(input, () => 0).delayMs).toBe(base * 0.5);
+    expect(planBoardReconnect(input, () => 0.999999).delayMs).toBe(Math.round(base * 1.499999));
+    for (let draw = 0; draw < 20; draw += 1) {
+      const delay = planBoardReconnect(input).delayMs!;
+      expect(delay).toBeGreaterThanOrEqual(base * 0.5);
+      expect(delay).toBeLessThanOrEqual(base * 1.5);
+    }
+  }
+});
+
 test("a pending access change never consumes the transport failure budget", () => {
   let attempt = 0;
   let failures = 0;
   let inTransition = false;
   for (let close = 0; close < 8; close += 1) {
-    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe: "pending" });
+    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe: "pending" }, noJitter);
     expect(plan.mode).toBe("transition");
     expect(plan.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
     expect(plan.failures).toBe(0);
@@ -270,13 +290,13 @@ test("a pending access change never consumes the transport failure budget", () =
 });
 
 test("4010 enters transition and a later successful read restores the ordinary budget", () => {
-  const closed = planBoardReconnect({ code: 4010, attempt: 0, failures: 2, inTransition: false, probe: "ready" });
+  const closed = planBoardReconnect({ code: 4010, attempt: 0, failures: 2, inTransition: false, probe: "ready" }, noJitter);
   expect(closed).toMatchObject({ mode: "transition", inTransition: true, failures: 0 });
   expect(closed.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
 
   // The metadata read succeeded after the transition began: this is a real
   // transport failure again, so the unsynchronized-failure budget applies.
-  const first = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "ready" });
+  const first = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "ready" }, noJitter);
   expect(first).toMatchObject({ mode: "transport", inTransition: false, failures: 1 });
   expect(first.delayMs).toBe(500);
 
@@ -290,7 +310,7 @@ test("4010 enters transition and a later successful read restores the ordinary b
 test("a stale metadata read cannot claim the board is ready during a transition", () => {
   // "unknown" means no read has landed since the transition began, so the close
   // is still a transition close rather than a transport one.
-  const plan = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "unknown" });
+  const plan = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "unknown" }, noJitter);
   expect(plan).toMatchObject({ mode: "transition", inTransition: true });
   expect(plan.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
 });

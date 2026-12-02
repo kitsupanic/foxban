@@ -185,10 +185,11 @@ export const authRouter = new Hono<AppEnv>()
         .first<{ taken: number; released: number }>();
       const listed = user.isAdmin ? taken : null;
       // A taken admin address answers as any address without an invite does, so the
-      // signup form does not say which listed admins already have an account. It hashes like that refusal does too,
-      // so the answer's timing does not say it either.
+      // signup form does not say which listed admins already have an account. With an invite it hashes and runs the
+      // invite batch like a bad invite's refusal does, so the answer's timing does not say it either. The empty
+      // token's hash is no invite's, so that batch claims nothing and inserts nothing.
       if (listed?.taken || listed?.released) {
-        if (invite) await hashPassword(password);
+        if (invite) await createUserWithInvite(c.env, "", { id: user.id, email, name, passwordHash: await hashPassword(password) }, now);
         return c.json(INVITE_REQUIRED, 403);
       }
       if (listed) {

@@ -48,7 +48,10 @@ const server = { comments: [] as Comment[], reads: [] as string[], failures: 0, 
 
 const g = globalThis as Record<string, unknown>;
 const realFetch = globalThis.fetch;
+// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these real-timer waits hold.
+const random = Math.random;
 test.beforeAll(() => {
+  Math.random = () => 0.5;
   g.window = globalThis;
   g.location = { protocol: "http:", host: "localhost" };
   g.WebSocket = FakeSocket;
@@ -75,6 +78,7 @@ test.beforeAll(() => {
   };
 });
 test.afterAll(() => {
+  Math.random = random;
   for (const key of ["window", "location", "WebSocket", "IS_REACT_ACT_ENVIRONMENT", "addEventListener", "removeEventListener", "dispatchEvent", "document"]) delete g[key];
   g.fetch = realFetch;
 });

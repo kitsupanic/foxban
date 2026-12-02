@@ -457,27 +457,34 @@ export type BoardReconnectPlan = {
  * or the metadata read failed some other way) is still polled, but charged to the
  * budget, so a lost network stops the loop instead of polling every 2s forever;
  * a confirmed one (4010, probe `pending`) resets it.
+ *
+ * Every delay is jittered by a factor of 0.5–1.5: after a deploy or Durable Object restart all of a board's
+ * clients close at once, and without it they would reconnect (and ask for a snapshot) in lockstep.
  */
-export function planBoardReconnect(input: {
-  code: number;
-  attempt: number;
-  failures: number;
-  inTransition: boolean;
-  probe: AccessProbe;
-}): BoardReconnectPlan {
+export function planBoardReconnect(
+  input: {
+    code: number;
+    attempt: number;
+    failures: number;
+    inTransition: boolean;
+    probe: AccessProbe;
+  },
+  random: () => number = Math.random,
+): BoardReconnectPlan {
+  const jitter = (ms: number) => Math.round(ms * (0.5 + random()));
   if (input.code === BOARD_ACCESS_TRANSITION_CLOSE || input.probe === "pending")
-    return { mode: "transition", delayMs: ACCESS_ATTEMPT_POLL_MS, attempt: input.attempt, failures: 0, inTransition: true };
+    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt: input.attempt, failures: 0, inTransition: true };
   if (input.inTransition && input.probe === "unknown" && input.failures + 1 < FAILED_SYNCHRONIZATION_LIMIT)
-    return { mode: "transition", delayMs: ACCESS_ATTEMPT_POLL_MS, attempt: input.attempt, failures: input.failures + 1, inTransition: true };
+    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt: input.attempt, failures: input.failures + 1, inTransition: true };
   // A deliberate resync is not a transport failure: reconnect promptly and keep the budget as it was.
   if (input.code === BOARD_AUTHORED_RESYNC_CLOSE)
-    return { mode: "transport", delayMs: RECONNECT_MIN_MS, attempt: input.attempt, failures: input.failures, inTransition: false };
+    return { mode: "transport", delayMs: jitter(RECONNECT_MIN_MS), attempt: input.attempt, failures: input.failures, inTransition: false };
   const failures = input.failures + 1;
   if (failures >= FAILED_SYNCHRONIZATION_LIMIT)
     return { mode: "stopped", delayMs: null, attempt: input.attempt, failures, inTransition: false };
   return {
     mode: "transport",
-    delayMs: Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** input.attempt),
+    delayMs: jitter(Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** input.attempt)),
     attempt: input.attempt + 1,
     failures,
     inTransition: false,

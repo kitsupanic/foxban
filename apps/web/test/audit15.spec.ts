@@ -171,3 +171,15 @@ test("outgoing text loses control characters but keeps tab, newline and carriage
   const clean = { type: "label.create", mutationId: "m", id: "l", name: "Bug\tfix", color: "red" } as const;
   expect(withoutControlText(clean)).toBe(clean);
 });
+
+test("outgoing text made only of control characters is sent as it is, not emptied", () => {
+  // The UI's emptiness check ran on the raw text; emptying it here would save a blank name the server then refuses
+  // with a clear message instead.
+  const rename = { type: "column.rename", mutationId: "m", id: "col-1", title: " \u0007 " } as const;
+  expect(withoutControlText(rename)).toBe(rename);
+  const mixed = { type: "card.update", mutationId: "m", id: "card-1", title: "\u0001", description: "ok\u0001" } as const;
+  expect(withoutControlText(mixed)).toEqual({ ...mixed, title: "\u0001", description: "ok" });
+  // A description may be empty, so one made only of control characters is still stripped.
+  const description = { type: "card.update", mutationId: "m", id: "card-1", description: "\u0007" } as const;
+  expect(withoutControlText(description)).toEqual({ ...description, description: "" });
+});

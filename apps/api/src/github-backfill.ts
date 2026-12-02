@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { GitHubApiError, createInstallationToken, getBranchHead, getRepository, listBranchNamesPage, listPullRequestsPage } from "./github";
+import { GitHubApiError, createInstallationToken, getBranchHead, listBranchNamesPage, listPullRequestsPage } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { branchNameFits, writeBranch } from "./github-branches";
 import { handlePullRequestEvent, keyedBoards, namedBoards } from "./github-development";
-import { findConnectedRepo, renameRepo } from "./github-repos";
+import { findConnectedRepo, readLiveRepo } from "./github-repos";
 import { extractTaskKeys } from "./task-keys";
 
 /**
@@ -330,14 +330,11 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = B
         budget.github += 1;
         // The repo's current name, read by id: the token is scoped to this repo, but it still reads any public repo, so a
         // stale stored name (renamed, and a public repo took the name) would list another repo's PRs under this repo's id.
-        const live = await getRepository(env.GITHUB_API_BASE, token, claimed.repoId);
-        budget.ops += 1;
+        // Worst case a read and a rename write.
+        reserve(budget, 2);
+        const live = await readLiveRepo(env, token, claimed.repoId, claimed.fullName);
+        budget.ops += live.fullName === claimed.fullName ? 1 : 2;
         budget.github += 1;
-        if (live.fullName !== claimed.fullName) {
-          reserve(budget, 1);
-          await renameRepo(env, claimed.repoId, live.fullName, live.updatedAt);
-          budget.ops += 1;
-        }
         const repo = { id: claimed.repoId, fullName: live.fullName };
         // One read of every board key for the run: a PR counts toward MAX_KEYED, and a PR's or branch's keys toward MAX_TASK_KEYS, only for keys of real boards.
         reserve(budget, 1);

@@ -80,7 +80,8 @@ import {
 } from "./github";
 import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
-import { agentCredentialsRouter, pruneAgentCredentials, readBoundedBody } from "./agent-credentials";
+import { agentCredentialsRouter, pruneAgentCredentials } from "./agent-credentials";
+import { readBoundedBody } from "./bounded-body";
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
 import { workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";

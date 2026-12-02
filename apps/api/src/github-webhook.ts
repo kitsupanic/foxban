@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readBoundedBody } from "./agent-credentials";
+import { readBoundedBody } from "./bounded-body";
 import { loadInstanceGitHubApp, type InstanceApp } from "./github-app";
 import { GitHubApiError, createInstallationToken, getAppOwner } from "./github";
 import { drainBackfill } from "./github-backfill";

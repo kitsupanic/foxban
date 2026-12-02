@@ -5,9 +5,9 @@ import { appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, board
 import {
   authenticateAgentCredential,
   listAuthorizedBoards,
-  readBoundedBody,
   type AgentPrincipal,
 } from "./agent-credentials";
+import { readBoundedBody } from "./bounded-body";
 import {
   AddCommentInputSchema,
   AddCommentOutputSchema,
