@@ -133,6 +133,7 @@ export function CardModal({
   retireTrackedMutation,
   connected,
   handshakeFailed,
+  archived = false,
   onRetryConnection,
   onClose,
   onDirtyChange,
@@ -186,6 +187,8 @@ export function CardModal({
   retireTrackedMutation: (mutationId: string) => void;
   connected: boolean;
   handshakeFailed?: boolean;
+  /** Gone from the board's active cards while this dialog held unsaved text: kept open so the text can be copied; writes are refused. */
+  archived?: boolean;
   onRetryConnection?: () => void;
   onClose: () => void;
   onDirtyChange?: (isDirty: boolean) => void;
@@ -1217,6 +1220,11 @@ export function CardModal({
   );
   const footer = (
     <div className="shrink-0 border-t border-border bg-card p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:pb-3">
+      {archived && (
+        <p role="alert" className={cn(rowClass, "mb-2 text-sm font-medium text-destructive")}>
+          This card was archived or moved off this board. Copy any text you want to keep; changes here will not save.
+        </p>
+      )}
       <div className={cn(rowClass, "flex-col md:flex-row gap-2")}>
         {pendingClose !== null ? (
           <div className="flex w-full flex-col md:flex-row md:items-center gap-2">

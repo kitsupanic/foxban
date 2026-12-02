@@ -367,13 +367,28 @@ export function BoardView({
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, []);
+  // Which card holds unsaved edits in the open dialog; the discard guard and the fallback below key off it.
+  const [dirtyCardId, setDirtyCardId] = useState<string | null>(null);
   // The URL holds the human task key: the card it names is derived from the
   // board cache and metadata key, so a broadcast that deletes it closes the
-  // dialog instead of leaving one over a card that no longer exists.
-  const openCard =
+  // dialog instead of leaving one over a card that no longer exists. One that
+  // leaves the active list elsewhere (archived, its column deleted, transferred)
+  // while the dialog holds unsaved edits stays open as last seen, so the text
+  // can be copied; closing or discarding drops it and the dialog closes as usual.
+  const activeOpenCard =
     cardParam !== undefined && state
       ? cardForTaskKey(state.cards, meta.key, cardParam)
       : undefined;
+  const lastOpenCardRef = useRef<Card | undefined>(undefined);
+  useEffect(() => {
+    if (activeOpenCard) lastOpenCardRef.current = activeOpenCard;
+  }, [activeOpenCard]);
+  const keptOpenCard = lastOpenCardRef.current;
+  const openCard: Card | undefined =
+    activeOpenCard ??
+    (state && keptOpenCard && dirtyCardId === keptOpenCard.id && cardParam === taskKey(meta.key, keptOpenCard.taskNumber)
+      ? (state.archivedCards.find((card) => card.id === keptOpenCard.id) ?? keptOpenCard)
+      : undefined);
   // The open card's comments are read on open (ADR 0078); a reconnect snapshot invalidates and rereads them.
   const commentsQuery = useQuery({ ...cardCommentsQuery(openCard?.id ?? ""), enabled: openCard !== undefined });
   // The thread is paged newest first; older pages load on demand.
@@ -503,7 +518,6 @@ export function BoardView({
         ? "column"
         : null
     : null;
-  const [dirtyCardId, setDirtyCardId] = useState<string | null>(null);
   const activeDirtyCardId = dirtyCardId === openCard?.id ? dirtyCardId : null;
   const isDiscardingRef = useRef(false);
   const cardModalDiscardRef = useRef<(() => void) | null>(null);
@@ -570,7 +584,8 @@ export function BoardView({
     if (state === undefined || !synced || cardParam === undefined) {
       return;
     }
-    const matchedCard = cardForTaskKey(state.cards, meta.key, cardParam);
+    // The open card, so one kept for its unsaved edits keeps its `?card=` too.
+    const matchedCard = openCard;
     if (!matchedCard) {
       void navigate({
         search: (prev) => ({
@@ -597,7 +612,7 @@ export function BoardView({
         resetScroll: false,
       });
     }
-  }, [cardParam, attachmentParam, state, synced, meta.key, navigate]);
+  }, [cardParam, attachmentParam, state, synced, openCard, navigate]);
   useEffect(() => {
     if (!canManageColumns && columnDeleteId !== null) {
       setColumnDeleteId(null);
@@ -2065,6 +2080,7 @@ export function BoardView({
           retireTrackedMutation={retireTrackedMutation}
           connected={connected}
           handshakeFailed={handshakeFailed}
+          archived={activeOpenCard === undefined}
           onRetryConnection={retry}
           onClose={closeCard}
           onDirtyChange={(isDirty: boolean) => {

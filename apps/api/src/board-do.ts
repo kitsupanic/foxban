@@ -3495,6 +3495,15 @@ export class BoardDO extends DurableObject<Env> {
           break;
         case "move_task":
           if (targetId === null) throw new MutationRefusal("task_not_found", "Task not found.");
+          // Already last in that column: a tail move changes no order, so it logs and announces nothing (as `complete_subtask`).
+          if (request.command.placement === undefined) {
+            checkCardWritable(sql, targetId);
+            const tail = sql.exec<{ id: string }>(
+              "SELECT id FROM cards WHERE archived_at IS NULL AND column_id = ? ORDER BY position DESC, id DESC LIMIT 1",
+              request.command.columnId,
+            ).toArray()[0];
+            if (tail?.id === targetId) return taskResult(targetId);
+          }
           message = ClientMessageSchema.parse({
             type: "card.move", mutationId, id: targetId, columnId: request.command.columnId,
             position: this.positionForMcpMove(targetId, request.command.columnId, request.command.placement, request.board),

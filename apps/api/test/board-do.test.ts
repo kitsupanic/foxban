@@ -2802,7 +2802,7 @@ describe("BoardDO activity", () => {
       ).map(({ detail }) => detail),
     ).toEqual([
       { type: "checklist.renamed", before: "Draft", after: "Final" },
-      { type: "checklist.completed", item: "Draft" },
+      { type: "checklist.completed", item: "Final" },
     ]);
     expect(
       (
@@ -10397,6 +10397,28 @@ describe("BoardDO fractional ordering", () => {
     const { table, positions } = await awaitMatching(a, rebalancedFrame);
     expect(table).toBe("cards");
     expect(positions).toEqual([{ id: "card-a", position: "a0" }, { id: "card-m", position: "a1" }, { id: "card-b", position: "a2" }]);
+  });
+
+  it("leaves a card the MCP moves to its own column's tail where it is, when it is already last", async () => {
+    const board = "board-mcp-move-in-place";
+    const a = await connect(board);
+    await snapshotOf(a);
+    a.send({ type: "column.create", mutationId: "mi-col", id: "col-1", title: "Todo", position: "a0" });
+    // A drag drop's key, which a fresh tail key would not reproduce.
+    for (const [id, position] of [["card-a", "a0"], ["card-z", "a0V"]] as const) {
+      a.send({ type: "card.create", mutationId: `mi-${id}`, id, columnId: "col-1", title: id, position });
+    }
+    await awaitBroadcast(a, "mi-card-z");
+    const activities = () =>
+      runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) =>
+        state.storage.sql.exec("SELECT COUNT(*) AS n FROM activities").one().n,
+      );
+    const before = await activities();
+
+    expect((await mcpCommand(board, { operation: "move_task", task: { id: "card-z" }, columnId: "col-1" })).ok).toBe(true);
+
+    expect((await rootPositions(board)).map((row) => row.position)).toEqual(["a0", "a0V"]);
+    expect(await activities()).toBe(before);
   });
 
   it("rewrites the columns' own keys when a column lands on a long one", async () => {

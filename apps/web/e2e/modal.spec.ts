@@ -410,6 +410,44 @@ test("deleting a card archives it for live restoration with its saved content", 
   await bob.page.context().close();
 });
 
+test("a card archived by another member keeps the open dialog and its unsaved text until it is closed", async ({
+  browser,
+}) => {
+  const alice = await newUser(browser, "modal-kept-a");
+  const bob = await newUser(browser, "modal-kept-b");
+
+  const boardName = `Kept ${Date.now()}`;
+  const boardId = await createBoard(alice.page, boardName);
+  await inviteMember(alice.page, boardName, bob.email);
+  await alice.page.getByRole("link", { name: boardName }).click();
+  await addColumn(alice.page, "Todo");
+  await addCard(alice.page, "Todo", "kept card");
+
+  const todo = columnByTitle(alice.page, "Todo");
+  const dialog = alice.page.getByRole("dialog", { name: "kept card", exact: true });
+  await cardIn(todo, "kept card").click();
+  await dialog.getByRole("button", { name: "Add a description…" }).click();
+  await dialog.getByLabel("Card description").fill("unsaved words");
+
+  await bob.page.goto(`/board/${boardId}`);
+  const bobDialog = bob.page.getByRole("dialog", { name: "kept card", exact: true });
+  await cardIn(columnByTitle(bob.page, "Todo"), "kept card").click();
+  await bobDialog.getByRole("button", { name: "Delete card" }).click();
+  await bobDialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(bobDialog).toHaveCount(0);
+
+  await expect(cardIn(todo, "kept card")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/^This card was archived or moved off this board\./)).toBeVisible();
+  await expect(dialog.getByLabel("Card description")).toHaveValue("unsaved words");
+  await expect(alice.page).toHaveURL(/card=/);
+
+  await dialog.getByRole("button", { name: "Close card" }).click();
+  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(alice.page).not.toHaveURL(/card=/);
+});
+
 test("task title requires explicit editing", async ({ browser }) => {
   const user = await newUser(browser, "modal-title-view");
 

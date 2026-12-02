@@ -189,7 +189,8 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
           cardId: item.cardId,
           detail: {
             type: message.done ? "checklist.completed" : "checklist.reopened",
-            item: item.text,
+            // The item as this message leaves it: a rename and a tick in one message name the item by its new text.
+            item: message.text ?? item.text,
           },
         });
       }
