@@ -7,6 +7,7 @@ import {
   boardAncestors,
   columnCards,
   columnRootCards,
+  purgeArchivedCards,
   reconcileArchivedCards,
 } from "../src/lib/apply-mutation";
 import type { BoardState } from "../src/lib/apply-mutation";
@@ -185,6 +186,29 @@ test.describe("subtask placement in the board reducers", () => {
     const unlinked = applyMutation(board, { type: "relation.delete", mutationId: "m3", id: "rel-1" }, "board-1");
     expect(unlinked.archivedCards.find((c) => c.id === "child")?.taskType).toBe("task");
     expect(unlinked.relations).toEqual([]);
+  });
+
+  test("unlinking one of two identical subtask links keeps the child a subtask until the last goes, as the server does", () => {
+    const board = state([card("parent"), card("child", { taskType: "subtask" })], [
+      subtask("rel-1", "parent", "child"),
+      subtask("rel-2", "parent", "child"),
+    ]);
+    const once = applyMutation(board, { type: "relation.delete", mutationId: "m3", id: "rel-1" }, "board-1");
+    expect(once.cards.find((c) => c.id === "child")?.taskType).toBe("subtask");
+    const twice = applyMutation(once, { type: "relation.delete", mutationId: "m4", id: "rel-2" }, "board-1");
+    expect(twice.cards.find((c) => c.id === "child")?.taskType).toBe("task");
+  });
+
+  test("purging one parent of a child another parent still links keeps it a subtask", () => {
+    const archived = (id: string, overrides: Partial<Card> = {}) => ({ ...card(id, overrides), archivedAt: 3000, archivedColumnTitle: "A" });
+    const board = {
+      ...state([], [subtask("rel-1", "p1", "child"), subtask("rel-2", "p2", "child")]),
+      archivedCards: [archived("p1"), archived("p2"), archived("child", { taskType: "subtask" })],
+    };
+    const once = purgeArchivedCards(board, ["p1"]);
+    expect(once.archivedCards.find((c) => c.id === "child")?.taskType).toBe("subtask");
+    const twice = purgeArchivedCards(once, ["p2"]);
+    expect(twice.archivedCards.find((c) => c.id === "child")?.taskType).toBe("task");
   });
 
   test("archiving a parent removes only that card; its child stays active", () => {

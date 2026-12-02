@@ -483,11 +483,14 @@ export const authRouter = new Hono<AppEnv>()
   .get("/auth/github/login/callback", async (c) => {
     const origin = appOrigin(c.env, c.req.url);
     const { state, code, error } = c.req.query();
-    const expected = takeFlowCookie(c, GITHUB_LOGIN_STATE_COOKIE);
-    const invite = takeFlowCookie(c, GITHUB_LOGIN_INVITE_COOKIE);
-    const joining = WORKSPACE_CONTINUATION.exec(takeFlowCookie(c, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE) ?? "");
+    // Read, not taken, until the state matches: a made-up one (a cross-site navigation) or a rate-limited callback
+    // must leave the sign-in in progress, its cookies included, as the link callback does.
+    const readFlowCookie = (name: string) => getCookie(c, hostCookie(c, name).name);
+    const expected = readFlowCookie(GITHUB_LOGIN_STATE_COOKIE);
+    const invite = readFlowCookie(GITHUB_LOGIN_INVITE_COOKIE);
+    const joining = WORKSPACE_CONTINUATION.exec(readFlowCookie(GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE) ?? "");
     // A failed round trip goes back holding the invitation again, so a retry keeps it: to the signup page with its
-    // invite when it had one (the cookie is spent), to the login page otherwise and when the e-mail already has an account.
+    // invite when it had one (spent once the state matched), to the login page otherwise and when the e-mail already has an account.
     const fail = (reason: "error" | "cancelled" | "unlinked" | "exists" | "rate-limited" = "error") => {
       const hash = joining ? `#workspaceInvite=${joining[0]}` : "";
       return c.redirect(
@@ -500,6 +503,8 @@ export const authRouter = new Hono<AppEnv>()
     // Its own reason, so people behind one busy office address are told to wait rather than that GitHub failed.
     if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return fail("rate-limited");
     if (!state || !expected || state !== expected) return fail();
+    // The state matched: this callback spends the flow, whatever comes of the rest.
+    for (const name of [GITHUB_LOGIN_STATE_COOKIE, GITHUB_LOGIN_INVITE_COOKIE, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE]) takeFlowCookie(c, name);
     // GitHub sends `error=access_denied` when the person presses Cancel on its approval page.
     if (error) return fail(error === "access_denied" ? "cancelled" : "error");
     if (!code) return fail();

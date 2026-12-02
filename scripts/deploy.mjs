@@ -85,6 +85,16 @@ export function stripJsonc(text) {
   return out;
 }
 
+/** The origin of an `*_ORIGIN` setting; anything that is not an http(s) URL stops the deploy. */
+function originOf(name, value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {}
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") throw new Error(`${name} must be a full URL like https://kb.example.com, not "${value}"`);
+  return url.origin;
+}
+
 /** The committed config with this instance's values filled in. */
 export function buildConfig(base, env, d1Id) {
   const name = env.WORKER_NAME || "foxban";
@@ -103,8 +113,8 @@ export function buildConfig(base, env, d1Id) {
   }
   cfg.ratelimits = base.ratelimits.map((r, i) => ({ ...r, namespace_id: firstNamespace ? String(firstNamespace + i) : r.namespace_id }));
   cfg.vars = { ...base.vars };
-  if (env.APP_ORIGIN) cfg.vars.APP_ORIGIN = env.APP_ORIGIN;
-  if (env.MCP_API_ORIGIN) cfg.vars.MCP_API_ORIGIN = env.MCP_API_ORIGIN;
+  // Only the origin is kept: the API appends paths to it, so a trailing slash would make `//webhooks/github`.
+  for (const key of ["APP_ORIGIN", "MCP_API_ORIGIN"]) if (env[key]) cfg.vars[key] = originOf(key, env[key]);
   const domain = env.CUSTOM_DOMAIN?.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   if (domain) {
     cfg.workers_dev = false;

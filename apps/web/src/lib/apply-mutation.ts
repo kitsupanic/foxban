@@ -683,14 +683,18 @@ export function applyMutation(
     }
     case "relation.delete": {
       const relation = state.relations.find((candidate) => candidate.id === msg.id);
-      const unlinked = relation?.kind === "subtask" ? relation.targetCardId : undefined;
+      const relations = state.relations.filter((relation) => relation.id !== msg.id);
+      // A child another (legacy duplicate) subtask link still targets stays a subtask, as on the server.
+      const unlinked = relation?.kind === "subtask" && !relations.some((r) => r.kind === "subtask" && r.targetCardId === relation.targetCardId)
+        ? relation.targetCardId
+        : undefined;
       return {
         ...state,
         cards: unlinked ? state.cards.map((card) => card.id === unlinked ? { ...card, taskType: "task" as const } : card) : state.cards,
         archivedCards: unlinked
           ? state.archivedCards.map((card) => card.id === unlinked ? { ...card, taskType: "task" as const } : card)
           : state.archivedCards,
-        relations: state.relations.filter((relation) => relation.id !== msg.id),
+        relations,
       };
     }
     case "label.create": {
@@ -854,7 +858,13 @@ export function purgeArchivedCards(
 ): BoardState {
   if (cardIds.length === 0) return state;
   const purged = new Set(cardIds);
-  const promoted = new Set(state.relations.filter(r => r.kind === "subtask" && purged.has(r.sourceCardId)).map(r => r.targetCardId));
+  const relations = state.relations.filter(
+    (relation) => !purged.has(relation.sourceCardId) && !purged.has(relation.targetCardId),
+  );
+  const linked = new Set(relations.filter(r => r.kind === "subtask").map(r => r.targetCardId));
+  const promoted = new Set(
+    state.relations.filter(r => r.kind === "subtask" && purged.has(r.sourceCardId) && !linked.has(r.targetCardId)).map(r => r.targetCardId),
+  );
   return {
     workflowRolesExplicit: state.workflowRolesExplicit,
     columns: state.columns,
@@ -864,9 +874,7 @@ export function purgeArchivedCards(
     attachments: state.attachments.filter((attachment) => !purged.has(attachment.cardId)),
     comments: state.comments.filter((comment) => !purged.has(comment.cardId)),
     commentCounts: Object.fromEntries(Object.entries(state.commentCounts).filter(([cardId]) => !purged.has(cardId))),
-    relations: state.relations.filter(
-      (relation) => !purged.has(relation.sourceCardId) && !purged.has(relation.targetCardId),
-    ),
+    relations,
     labels: state.labels,
     cardLabels: state.cardLabels.filter((join) => !purged.has(join.cardId)),
   };

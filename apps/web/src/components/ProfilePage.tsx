@@ -105,7 +105,7 @@ function AvatarSection({ user }: { user: User }) {
       });
       if (!response.ok) {
         if (response.status === 413) {
-          throw new Error("File exceeds maximum size of 10 MB.");
+          throw new Error("File exceeds maximum size of 1 MB.");
         }
         if (response.status === 415) {
           throw new Error("Unsupported image format. Use PNG, JPEG, GIF, or WebP.");

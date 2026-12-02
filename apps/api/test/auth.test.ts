@@ -3494,8 +3494,8 @@ describe("user avatar endpoints and lifecycle", () => {
     const emptyRes = await uploadAvatar(cookie, new Uint8Array(0), "image/png");
     expect(emptyRes.status).toBe(400);
 
-    // Oversized body (>10 MiB)
-    const bigBody = new Uint8Array(10 * 1024 * 1024 + 1);
+    // Oversized body (>1 MiB)
+    const bigBody = new Uint8Array(1024 * 1024 + 1);
     const bigRes = await uploadAvatar(cookie, bigBody, "image/png");
     expect(bigRes.status).toBe(413);
   });
@@ -3505,7 +3505,7 @@ describe("user avatar endpoints and lifecycle", () => {
     // A one-byte body: only the declared length can trigger the 413.
     const res = await SELF.fetch(`${ORIGIN}/me/avatar`, {
       method: "POST",
-      headers: { "content-type": "image/png", "content-length": String(10 * 1024 * 1024 + 1), cookie },
+      headers: { "content-type": "image/png", "content-length": String(1024 * 1024 + 1), cookie },
       body: new Uint8Array(1),
     });
     expect(res.status).toBe(413);

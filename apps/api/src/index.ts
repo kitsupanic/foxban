@@ -625,9 +625,9 @@ const app = new Hono<AppEnv>()
     if (!isPreviewableImageContentType(contentType)) {
       return c.json({ error: "unsupported image type" } as const, 415);
     }
-    const body = await readBoundedBody(c.req.raw, 10 * 1024 * 1024);
+    const body = await readBoundedBody(c.req.raw, 1024 * 1024);
     if (body === null) {
-      return c.json({ error: "file exceeds maximum size of 10 MB" } as const, 413);
+      return c.json({ error: "file exceeds maximum size of 1 MB" } as const, 413);
     }
     if (body.byteLength === 0) {
       return c.json({ error: "file cannot be empty" } as const, 400);
@@ -999,6 +999,7 @@ const app = new Hono<AppEnv>()
       const destination=await c.env.DB.prepare(`SELECT w.id,w.name FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=? WHERE w.id=?`).bind(actor.id,input.destinationWorkspaceId).first<{id:string;name:string}>();
       if(!destination)return c.json({error:"forbidden"} as const,403);
       const explicit=await c.env.DB.prepare(`SELECT role FROM board_members WHERE board_id=? AND user_id=?`).bind(board.id,actor.id).first<{role:"member"|"manager"}>();
+      if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:input.operationId,kind:"board-move",payload:{boardId:board.id,destinationWorkspaceId:input.destinationWorkspaceId,expectedWorkspaceId:input.expectedWorkspaceId,expectedAccessVersion:input.expectedAccessVersion,ownerId:board.ownerId,grantManager:!isAdminEmail(c.env,actor.email)&&board.ownerId!==actor.id&&explicit?.role!=="manager"},workspaceIds:[board.workspaceId,input.destinationWorkspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
       if(result.state!=="completed")return c.json(result,202);
       if(result.outcome==="aborted")return refused(result.result);
@@ -1380,11 +1381,16 @@ const app = new Hono<AppEnv>()
       if (reference.owner === null && repositoryId === undefined) {
         return c.json({ code: "repository_required", error: "Pick the repository this pull request is in." } as const, 400);
       }
-      const repository = await findConnectedRepo(
-        c.env,
-        reference.owner !== null ? { fullName: `${reference.owner}/${reference.repo}` } : { id: repositoryId! },
-      );
+      // A connected repo renamed on GitHub keeps its old stored name until its next event, so a URL with the new name
+      // misses by name: fall back to the picked repo by id. The live-name check below refuses a URL of another repo.
+      const repository =
+        (reference.owner !== null ? await findConnectedRepo(c.env, { fullName: `${reference.owner}/${reference.repo}` }) : null) ??
+        (repositoryId !== undefined ? await findConnectedRepo(c.env, { id: repositoryId }) : null);
       if (!repository) {
+        // No repo picked: while any is connected, ask for it rather than call the URL's repo not connected.
+        if (reference.owner !== null && repositoryId === undefined && (await listConnectedRepos(c.env)).length > 0) {
+          return c.json({ code: "repository_required", error: "Pick the repository this pull request is in." } as const, 400);
+        }
         return c.json({ code: "repo_not_connected", error: "That repository is not connected to foxban." } as const, 409);
       }
       if (repositoryId !== undefined && repositoryId !== repository.id) {
@@ -1393,17 +1399,14 @@ const app = new Hono<AppEnv>()
 
       let read: Awaited<ReturnType<typeof readPullRequest>>;
       try {
-        read = await readPullRequest(c.env, repository, reference.number);
+        read = await readPullRequest(c.env, repository, reference.number, reference.owner !== null ? `${reference.owner}/${reference.repo}` : null);
       } catch (err) {
         const failure = classifyPullRequestFailure(err);
         if (failure.retryAfterMs !== null) c.header("Retry-After", String(Math.ceil(failure.retryAfterMs / 1000)));
         return c.json({ code: failure.code, error: failure.message }, PULL_REQUEST_FAILURE_STATUS[failure.code]);
       }
       if (read === null) return c.json({ code: "github_unconfigured", error: "GitHub App integration is not configured" } as const, 503);
-      // A pasted name matched the stored one, but the repo now lives at another: the name may belong to another repo now.
-      const namedElsewhere =
-        reference.owner !== null && read.pullRequest.repository.toLowerCase() !== `${reference.owner}/${reference.repo}`.toLowerCase();
-      if (read.baseRepositoryId !== repository.id || namedElsewhere) {
+      if (read === "wrong_repository" || read.baseRepositoryId !== repository.id) {
         return c.json({ code: "wrong_repository", error: `#${reference.number} targets another repository.` } as const, 409);
       }
 
