@@ -699,6 +699,26 @@ describe("the drain's time budget (waitUntil is cut off around 30 s)", () => {
     expect(await branchNames(board)).toEqual([`${board.key}-1-work`]);
     expect(await queue()).toEqual([]);
   });
+
+  it("keeps a resumed run's place when its time is up before the overlap page, rather than moving it back one", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await env.DB.exec(`INSERT INTO github_backfill_queue(repo_id, queued_at, run_after, attempts, cursor) VALUES (${REPO_ID}, 1, 0, 0, 'open:2')`);
+    // A claim made late in the drain: the time is up by the first list page, the overlap page before the resume point.
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    const fakeFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fakeFetch(input, init);
+      if (String(input instanceof Request ? input.url : input).includes(`/repositories/${REPO_ID}`)) skew += 25_000;
+      return response;
+    }) as typeof fetch;
+
+    await drainBackfill(env);
+    expect(fake.pullRequests).toEqual([]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "open:2" }]);
+  });
 });
 
 describe("the free plan's subrequest cap", () => {

@@ -129,9 +129,14 @@ export async function readPullRequest(
   env: Env,
   repo: { id: number; fullName: string; installationId: number },
   number: number,
-): Promise<{ pullRequest: DevelopmentPullRequest; baseRepositoryId: number } | null> {
+  pastedName: string | null,
+): Promise<{ pullRequest: DevelopmentPullRequest; baseRepositoryId: number } | "wrong_repository" | null> {
   const read = await liveRepoRead(env, repo);
-  return read === null ? null : fetchPullRequest(env, read.repo, read.token, number);
+  if (read === null) return null;
+  // A pasted URL must name the repo where it lives now, checked before the pull request is read: a stale stored name may
+  // belong to another repo, and a URL of an unconnected repo that fell back to the picked one names that repo's other number.
+  if (pastedName !== null && read.repo.fullName.toLowerCase() !== pastedName.toLowerCase()) return "wrong_repository";
+  return fetchPullRequest(env, read.repo, read.token, number);
 }
 
 /**

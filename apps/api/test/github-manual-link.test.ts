@@ -207,6 +207,25 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board)).toEqual([]);
   });
 
+  // ADR 0110: the stored name is stale after a quiet rename, so a URL with the new name falls back to the picked repo,
+  // whose live name must match the URL.
+  it("links a URL with a renamed repo's new name through the picked repo, and refuses another repo's URL", async () => {
+    const board = await newBoard(2);
+    await connect(REPO_ID, `${OWNER}/old-api`);
+    github.renamed.set(REPO_ID, REPO_NAME);
+    pulls.set(7, { title: "Pasted by its new name" });
+
+    // First, while the stored name is still the old one, so this goes through the fallback.
+    expect((await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/7`, repositoryId: REPO_ID })).status).toBe(200);
+    expect(await pullRequestsOn(board, 0)).toEqual([expect.objectContaining({ number: 7, title: "Pasted by its new name" })]);
+
+    // Refused from the repo's live name alone, before any pull request read (#404 does not exist).
+    const stranger = await link(board, 1, { pullRequest: "https://github.com/Stranger/elsewhere/pull/404", repositoryId: REPO_ID });
+    expect(stranger.status).toBe(409);
+    expect(await stranger.json()).toMatchObject({ code: "wrong_repository" });
+    expect(await pullRequestsOn(board, 1)).toEqual([]);
+  });
+
   it("is repeatable: the same link twice leaves one row", async () => {
     const board = await newBoard();
     await connect();
@@ -242,8 +261,9 @@ describe("linking a pull request by hand", () => {
     expect([noRepo.status, await code(noRepo)]).toEqual([400, "repository_required"]);
     const unconnected = await link(board, 0, { pullRequest: "5", repositoryId: 777 });
     expect([unconnected.status, await code(unconnected)]).toEqual([409, "repo_not_connected"]);
+    // A URL naming no connected repo by its stored name may be a connected one renamed since: ask for the repository.
     const otherUrl = await link(board, 0, { pullRequest: "https://github.com/Stranger/elsewhere/pull/5" });
-    expect([otherUrl.status, await code(otherUrl)]).toEqual([409, "repo_not_connected"]);
+    expect([otherUrl.status, await code(otherUrl)]).toEqual([400, "repository_required"]);
     const mismatch = await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/5`, repositoryId: 777 });
     expect(mismatch.status).toBe(409);
     const missing = await link(board, 0, { pullRequest: "404", repositoryId: REPO_ID });

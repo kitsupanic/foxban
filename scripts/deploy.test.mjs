@@ -55,6 +55,13 @@ test("buildConfig: defaults, custom domain, app origin", () => {
   assert.equal(custom.vars.GITHUB_APP_ID, undefined);
   assert.equal(plain.vars.APP_ORIGIN, undefined);
   assert.equal(plain.vars.MCP_API_ORIGIN, undefined);
+  // Only the origin is kept, so a trailing slash or path never doubles up a route's slash.
+  const slashed = buildConfig(base, { APP_ORIGIN: "https://kb.example.com/", MCP_API_ORIGIN: "https://kb.acct.workers.dev/mcp" }, "id4");
+  assert.equal(slashed.vars.APP_ORIGIN, "https://kb.example.com");
+  assert.equal(slashed.vars.MCP_API_ORIGIN, "https://kb.acct.workers.dev");
+  // A value with no scheme stops the deploy rather than shipping a broken origin.
+  assert.throws(() => buildConfig(base, { APP_ORIGIN: "kb.example.com" }, "id5"), /APP_ORIGIN must be a full URL like https:\/\/kb\.example\.com/);
+  assert.throws(() => buildConfig(base, { MCP_API_ORIGIN: "kb.example.com:443" }, "id5"), /MCP_API_ORIGIN must be a full URL/);
 });
 
 test("parseSecretNames reads `wrangler secret list` output, ignoring log noise before the JSON", () => {

@@ -5,5 +5,7 @@
 # is an iframe, not an image, so it is unaffected. MarkdownEditor is stricter
 # still: it loads only the card's own image attachments as images
 # (isCardImageSrc in src/lib/markdown-image.ts); keep the two in step.
+# frame-ancestors 'none' stops other sites framing the app (clickjacking); it
+# governs who may embed this page, not the YouTube iframe this page embeds.
 /*
-  Content-Security-Policy: img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com
+  Content-Security-Policy: img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com; frame-ancestors 'none'

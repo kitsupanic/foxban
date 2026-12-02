@@ -182,10 +182,11 @@ async function backfillPullRequests(env: Env, token: string, repo: { id: number;
   for (const state of states) {
     let pastWindow = false;
     // A resumed list starts one page early: PRs that closed (or, on the closed list, were updated) since shift the
-    // rest up a place, and writes are idempotent. The resume page itself is read whatever the bytes, so every run moves on.
+    // rest up a place, and writes are idempotent. A drain on that early page saves the resume page, so a run claimed
+    // late keeps its place rather than moving back one; the resume page itself is read whatever the bytes.
     const resumeAt = from?.list === state ? from.page : 0;
     for (let page = Math.max(1, resumeAt - 1); page <= MAX_PR_PAGES && !pastWindow; page++) {
-      if (page !== resumeAt) checkDrain(budget, { list: state, page });
+      if (page !== resumeAt) checkDrain(budget, { list: state, page: page === resumeAt - 1 ? resumeAt : page });
       reserve(budget, 1);
       const items = await listPullRequestsPage(env.GITHUB_API_BASE, token, repo.fullName, state, page, PR_PER_PAGE, budget);
       budget.ops += 1;

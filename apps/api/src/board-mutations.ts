@@ -251,7 +251,15 @@ export function deleteCards(sql: SqlStorage, cardIds: readonly string[]): HeldRo
 
   for (const chunk of chunks) {
     const placeholders = chunk.map(() => "?").join(", ");
-    sql.exec(`UPDATE cards SET task_type = 'task' WHERE id IN (SELECT target_card_id FROM card_relations WHERE kind = 'subtask' AND source_card_id IN (${placeholders}))`, ...chunk);
+    // A child another (legacy duplicate) parent outside this chunk still links stays a subtask. Two chunk binds, so
+    // the statement stays within the 100 bound parameters the delete below is sized for.
+    sql.exec(
+      `UPDATE cards SET task_type = 'task'
+        WHERE id IN (SELECT target_card_id FROM card_relations WHERE kind = 'subtask' AND source_card_id IN (${placeholders}))
+          AND NOT EXISTS (SELECT 1 FROM card_relations WHERE kind = 'subtask' AND target_card_id = cards.id AND source_card_id NOT IN (${placeholders}))`,
+      ...chunk,
+      ...chunk,
+    );
     sql.exec(
       `DELETE FROM card_relations
         WHERE source_card_id IN (${placeholders})
@@ -976,7 +984,12 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
         .toArray()[0];
       sql.exec("DELETE FROM card_relations WHERE id = ?", message.id);
       if (relation?.kind === "subtask") {
-        sql.exec("UPDATE cards SET task_type = 'task' WHERE id = ?", relation.targetCardId);
+        // Promote only when no other (legacy duplicate) subtask link still targets the child.
+        sql.exec(
+          "UPDATE cards SET task_type = 'task' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM card_relations WHERE kind = 'subtask' AND target_card_id = ?)",
+          relation.targetCardId,
+          relation.targetCardId,
+        );
       }
       return NO_LIFECYCLE_CHANGES;
     }
