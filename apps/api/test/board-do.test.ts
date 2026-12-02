@@ -247,6 +247,11 @@ async function releaseSimulatedFence(board: string): Promise<void> {
   });
 }
 
+/** A column the v34 description-total triggers read cannot be dropped while they stand; replaying v34 puts them back. */
+function dropDescriptionTotalTriggers(sql: SqlStorage): void {
+  for (const trigger of ["insert", "delete", "update"]) sql.exec(`DROP TRIGGER IF EXISTS cards_description_total_${trigger}`);
+}
+
 /** Rows a board object's own storage holds, for asserting a refused write left nothing. */
 function countDurableRows(
   board: string,
@@ -3354,6 +3359,7 @@ describe("BoardDO activity edge cases", () => {
       const sql = state.storage.sql;
       sql.exec("DROP TABLE activities");
       sql.exec("DROP INDEX IF EXISTS cards_archived_at");
+      dropDescriptionTotalTriggers(sql);
       sql.exec("ALTER TABLE cards DROP COLUMN archived_at");
       sql.exec("ALTER TABLE cards DROP COLUMN archived_column_title");
       sql.exec("UPDATE meta SET value = 9 WHERE key = 'schema_version'");
@@ -3381,7 +3387,7 @@ describe("BoardDO activity edge cases", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
           .toArray()[0]?.value,
     );
-    expect(version).toBe(33);
+    expect(version).toBe(34);
   });
 });
 
@@ -6978,7 +6984,7 @@ describe("BoardDO card details", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
         .toArray()[0]?.value,
     );
-    expect(version).toBe(33);
+    expect(version).toBe(34);
 
     // The restarted instance still writes: the tables survived intact.
     b.send({
@@ -7029,6 +7035,7 @@ describe("BoardDO card details", () => {
       await runInDurableObject(stub, (_instance, state) => {
         const sql = state.storage.sql;
         sql.exec("DROP INDEX IF EXISTS cards_archived_at");
+        dropDescriptionTotalTriggers(sql);
         sql.exec(`ALTER TABLE cards DROP COLUMN ${dropColumn}`);
         sql.exec("UPDATE meta SET value = 10 WHERE key = 'schema_version'");
         sql.exec("INSERT INTO columns(id, title, position) VALUES ('col-legacy', 'Legacy', 'a0')");
@@ -7072,7 +7079,7 @@ describe("BoardDO card details", () => {
         },
       );
 
-      expect(version).toBe(33);
+      expect(version).toBe(34);
       expect(columnNames).toContain("archived_at");
       expect(columnNames).toContain("archived_column_title");
       expect(columnNames).toContain("subtask_done");
@@ -11318,11 +11325,11 @@ describe("comment time migration (ADR 0098)", () => {
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
     await runInDurableObject(stub, (_instance, state) => {
       const sql = state.storage.sql;
-      const version = sql.exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'").one().value;
       sql.exec(
         "INSERT INTO comments(id, card_id, author_id, body, created_at, updated_at) VALUES ('frac', 'card', 'user', 'hi', 1700000000000.75, 1700000000123.5)",
       );
-      sql.exec("UPDATE meta SET value = ? WHERE key = 'schema_version'", version - 1);
+      // Back to before v33, the step that floors them.
+      sql.exec("UPDATE meta SET value = 32 WHERE key = 'schema_version'");
     });
     await expect(runInDurableObject(stub, (_instance, state) => state.abort("restart"))).rejects.toThrow();
     await snapshotOf(await connect(board));

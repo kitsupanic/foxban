@@ -2,10 +2,10 @@ import { DEVELOPMENT_TEXT_MAX, type CardDevelopment, type DevelopmentPullRequest
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { PullRequestWrite } from "./development-info";
-import { GitHubApiError, InstallationTokenError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, getRepository, pullRequestState } from "./github";
+import { GitHubApiError, InstallationTokenError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, pullRequestState } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
-import { findConnectedRepo, renameRepo } from "./github-repos";
+import { findConnectedRepo, readLiveRepo } from "./github-repos";
 import { extractBoardKeys, extractTaskKeys } from "./task-keys";
 
 /**
@@ -146,8 +146,7 @@ async function liveRepoRead(
   const app = await loadInstanceGitHubApp(env);
   if (!app) return null;
   const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, repo.installationId, [repo.id]);
-  const live = await getRepository(env.GITHUB_API_BASE, token, repo.id);
-  if (live.fullName !== repo.fullName) await renameRepo(env, repo.id, live.fullName, live.updatedAt);
+  const live = await readLiveRepo(env, token, repo.id, repo.fullName);
   return { token, repo: { id: repo.id, fullName: live.fullName } };
 }
 

@@ -53,7 +53,7 @@ import {
 } from "./github-app";
 import { OPS_CEILING, drainBackfill } from "./github-backfill";
 import { readCardDevelopment, readPullRequest } from "./github-development";
-import { findConnectedRepo, listConnectedRepos, renameRepo } from "./github-repos";
+import { findConnectedRepo, listConnectedRepos, readLiveRepo } from "./github-repos";
 import { handleGitHubWebhook } from "./github-webhook";
 import {
   ATTACHMENT_ID,
@@ -73,7 +73,6 @@ import {
   createPullRequest,
   getBranchHead,
   getPullRequestForBranch,
-  getRepository,
   parsePullRequestReference,
   GitHubApiError,
   InstallationTokenError,
@@ -446,9 +445,7 @@ async function prepareInstanceWrite(c: Context<AppEnv>, cardId: string, reposito
  * A changed name is stored. Every GitHub call after this uses the returned owner/name.
  */
 async function liveRepository(env: Env, token: string, repository: ConnectedRepository) {
-  const live = await getRepository(env.GITHUB_API_BASE, token, repository.id);
-  const fullName = `${repository.owner}/${repository.name}`;
-  if (live.fullName !== fullName) await renameRepo(env, repository.id, live.fullName, live.updatedAt);
+  const live = await readLiveRepo(env, token, repository.id, `${repository.owner}/${repository.name}`);
   const [owner = "", name = ""] = live.fullName.split("/");
   return { defaultBranch: live.defaultBranch, repository: { ...repository, owner, name, url: `https://github.com/${live.fullName}` } };
 }
@@ -1134,6 +1131,7 @@ const app = new Hono<AppEnv>()
   // Raw attachment bytes, not JSON: no zValidator here. The file name travels in
   // the `attachment.create` WS message instead, so R2 never stores or needs it.
   .post("/boards/:id/attachments", requireAuth, requireMember, async (c) => {
+    if (!(await underAuthLimit(c, `upload:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const contentType = normalizeAttachmentContentType(c.req.header("content-type"));
     const maxBytes = attachmentMaxBytes(contentType);
     // The body streams straight into R2, so a large file is never held in memory:

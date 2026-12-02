@@ -142,6 +142,21 @@ function upload(
 }
 
 describe("attachment uploads", () => {
+  it("answers 429 once the user's upload limit is spent", async () => {
+    const cookie = await signup(`att-upload-limit@foxban.test`);
+    const boardId = await createBoard(cookie, "Upload limit");
+    const { id } = await (await get("/me", cookie)).json<{ id: string }>();
+    // Spend the limit right before the upload, so a minute window cannot roll over in between.
+    for (let i = 0; i < 100 && (await env.AUTH_RATE_LIMITER.limit({ key: `upload:${id}` })).success; i++);
+    const response = await SELF.fetch(`${ORIGIN}/boards/${boardId}/attachments`, {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie, "CF-Connecting-IP": "198.51.100.240" },
+      body: PNG_1X1,
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: "too many requests" });
+  });
+
   it("rejects an upload without a session", async () => {
     const owner = await signup("att-owner@foxban.test");
     const boardId = await createBoard(owner, "Uploads");
@@ -902,10 +917,9 @@ describe("card transfer route and R2 lifecycle", () => {
     );
     expect(badColRes.status).toBe(400);
 
-    // Aborted transfer performs no foreground R2 deletion; destination key was transfer-scoped
+    // The aborted transfer's copy was transfer-scoped, and the destination's collector deletes it once the abort lands
     const badColDestKey = attachmentTransferObjectKey(destBoard, badColTransferId, uploadData.id);
-    const abortedObj = await env.ATTACHMENTS.get(badColDestKey);
-    expect(abortedObj).not.toBeNull();
+    await expect.poll(async () => (await env.ATTACHMENTS.head(badColDestKey)) === null).toBe(true);
     expect(await env.ATTACHMENTS.get(`${destBoard}/${uploadData.id}`)).toBeNull();
 
     // 4. Successful transfer copies byte-identical object and assigns destination task number
@@ -950,8 +964,6 @@ describe("card transfer route and R2 lifecycle", () => {
     expect(getAttRes.status).toBe(200);
     expect(new Uint8Array(await getAttRes.arrayBuffer())).toEqual(fileBytes);
 
-    // Aborted transfer object was not deleted by subsequent transfer
-    expect(await env.ATTACHMENTS.get(badColDestKey)).not.toBeNull();
     // Idempotent retry with the same transferId succeeds
     const retryRes = await post(
       `/boards/${sourceBoard}/cards/card-xfer-1/transfer`,
@@ -1131,7 +1143,7 @@ describe("card transfer route and R2 lifecycle", () => {
     sockSrc.close(1000);
     sockDst.close(1000);
   });
-  it("aborted transfer T performs no foreground R2 deletion and fresh transfer U uses distinct transfer-scoped key that survives", async () => {
+  it("aborted transfer T is collected by the destination and fresh transfer U uses a distinct transfer-scoped key that survives", async () => {
     const ownerCookie = await signup("xfer-isolated-keys@foxban.test");
     const sourceBoard = await createBoard(ownerCookie, "Iso Src", "ISOSRC");
     const destBoard = await createBoard(ownerCookie, "Iso Dst", "ISODST");
@@ -1193,10 +1205,8 @@ describe("card transfer route and R2 lifecycle", () => {
     );
     expect(resT.status).toBe(400);
 
-    // Foreground compensation NEVER deletes R2 bytes for aborted transfer T
-    const tObj = await env.ATTACHMENTS.get(keyT);
-    expect(tObj).not.toBeNull();
-    expect(new Uint8Array(await tObj!.arrayBuffer())).toEqual(fileBytes);
+    // Compensation fences T at the destination, whose own collector then deletes T's copy
+    await expect.poll(async () => (await env.ATTACHMENTS.head(keyT)) === null).toBe(true);
 
     // Transfer U: with fresh transfer ID to valid column
     const transferIdU = "00000000-0000-4000-8000-000000000002";
@@ -1219,11 +1229,6 @@ describe("card transfer route and R2 lifecycle", () => {
     expect(uObj).not.toBeNull();
     expect(new Uint8Array(await uObj!.arrayBuffer())).toEqual(fileBytes);
 
-    // T's bytes in R2 were completely unaffected and remain distinct
-    const tObjAfter = await env.ATTACHMENTS.get(keyT);
-    expect(tObjAfter).not.toBeNull();
-    expect(new Uint8Array(await tObjAfter!.arrayBuffer())).toEqual(fileBytes);
-
     // Serving via GET resolves to U's key
     const serveRes = await get(`/boards/${destBoard}/attachments/${uploadData.id}`, ownerCookie);
     expect(serveRes.status).toBe(200);
@@ -1232,7 +1237,7 @@ describe("card transfer route and R2 lifecycle", () => {
     sockSrc.close(1000);
     sockDst.close(1000);
   });
-  it("aborted transfer T cleanup survives fresh transfer U import and eventual orphan sweep deletes T's exact key", async () => {
+  it("aborted transfer T is collected at the abort, and fresh transfer U survives import and a sweep", async () => {
     const ownerCookie = await signup("xfer-t-cleanup-sweep@foxban.test");
     const sourceBoard = await createBoard(ownerCookie, "Sweep Src", "SWPSRC");
     const destBoard = await createBoard(ownerCookie, "Sweep Dst", "SWPDST");
@@ -1311,7 +1316,7 @@ describe("card transfer route and R2 lifecycle", () => {
 
     // Destination Board DO storage check:
     // U was imported and its staging lease consumed.
-    // T's staging lease survived untouched in attachment_cleanup!
+    // T's row stays in attachment_cleanup: queued at the abort, then the key's tombstone.
     const destStub = env.BOARD_DO.get(env.BOARD_DO.idFromName(destBoard));
     const cleanupState = await runInDurableObject(destStub, (_instance, state) => ({
       attObjectKey: state.storage.sql
@@ -1326,26 +1331,9 @@ describe("card transfer route and R2 lifecycle", () => {
     expect(cleanupState.attObjectKey).toBe(keyU);
     expect(cleanupState.cleanupKeys).toEqual([keyT]);
 
-    // Both keys exist in R2
-    expect(await env.ATTACHMENTS.head(keyT)).not.toBeNull();
-    expect(await env.ATTACHMENTS.head(keyU)).not.toBeNull();
-
-    // Simulate T's staging lease expiration in destination BoardDO
-    await runInDurableObject(destStub, (_instance, state) => {
-      state.storage.sql.exec(
-        "UPDATE attachment_cleanup SET delete_after = ? WHERE object_key = ?",
-        Date.now() - 1,
-        keyT,
-      );
-    });
-
-    // Run reconciliation sweep
+    // T's copy was collected once the abort landed, and a sweep keeps U's
+    await expect.poll(async () => (await env.ATTACHMENTS.head(keyT)) === null).toBe(true);
     await reconcileAttachmentObjects(env);
-
-    // T is eventually collected and deleted from R2, while U is preserved
-    await expect
-      .poll(async () => (await env.ATTACHMENTS.head(keyT)) === null)
-      .toBe(true);
     expect(await env.ATTACHMENTS.head(keyU)).not.toBeNull();
 
     // Serving via GET returns U's content

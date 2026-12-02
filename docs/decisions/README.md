@@ -116,3 +116,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0106 — A repo is read by id before its name is used; a failed GitHub sign-up keeps its invite](0106-repo-read-by-id-signup-invite-kept.md) (amends 0064, 0065, 0071, 0099)
 - [0107 — Every GitHub read resolves the repo by id; every no-invite signup costs the same](0107-every-github-read-by-id-signup-timing-equal.md) (amends 0041, 0085, 0106)
 - [0108 — A transfer release settles only the lock's destination; sessions and creations are capped](0108-transfer-release-holds-lock-destination-session-cap.md) (amends 0081, 0082)
+- [0109 — Version numbers are not task keys; an aborted transfer's copies are collected at once](0109-version-numbers-not-task-keys-aborted-copies-collected.md) (amends 0048, 0104)

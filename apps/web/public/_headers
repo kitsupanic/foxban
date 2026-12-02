@@ -3,7 +3,7 @@
 # (Avatar.tsx: github.com/<login>.png redirects to avatars.githubusercontent.com),
 # so Markdown cannot pull in tracking pixels from other hosts. The YouTube embed
 # is an iframe, not an image, so it is unaffected. MarkdownEditor is stricter
-# still: it loads only this origin's card attachments as images
-# (isAttachmentImageSrc in src/lib/markdown-image.ts); keep the two in step.
+# still: it loads only the card's own image attachments as images
+# (isCardImageSrc in src/lib/markdown-image.ts); keep the two in step.
 /*
   Content-Security-Policy: img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com
