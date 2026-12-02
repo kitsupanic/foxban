@@ -51,6 +51,7 @@ export {
   type Card,
   type PositionsRebalanced,
   type CardRestored,
+  type CardImported,
   type CardLabel,
   type BoardDevelopment,
   type CardDevelopment,

@@ -25,6 +25,7 @@ export function DescriptionEditor({
   onChange,
   onSave,
   onUploadImage,
+  onUploadedAfterUnmount,
   previewImages,
   onOpenImage,
   readOnly,
@@ -45,6 +46,8 @@ export function DescriptionEditor({
    * board-agnostic: the modal owns the request and the attachment metadata.
    */
   onUploadImage: (file: File) => Promise<{ url: string; alt: string }>;
+  /** An upload that finishes after the editor unmounted (Preview, full screen) hands its embed back here. */
+  onUploadedAfterUnmount?: (image: { url: string; alt: string }) => void;
   /**
    * Previewable images currently attached to the card, keyed by canonical URL.
    */
@@ -310,6 +313,7 @@ export function DescriptionEditor({
               : () => setEditing(false)
           }
           onUploadImage={onUploadImage}
+          onUploadedAfterUnmount={onUploadedAfterUnmount}
           ariaLabel="Card description"
           rows={8}
           imageInputTestId="image-input"

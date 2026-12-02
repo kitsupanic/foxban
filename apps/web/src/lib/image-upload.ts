@@ -27,3 +27,9 @@ export const uploadImageFor = (upload: UploadImage, uploading: ImageUploadFlag, 
     uploading.end();
   }
 };
+
+/** `text` with an image embed appended on its own paragraph: where an upload lands when its editor is gone. */
+export const appendImageEmbed = (text: string, image: { url: string; alt: string }): string => {
+  const markup = `![${image.alt}](${image.url})`;
+  return text === "" ? markup : `${text}\n\n${markup}`;
+};

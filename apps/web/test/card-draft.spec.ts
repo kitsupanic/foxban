@@ -507,3 +507,15 @@ test("the title editor and the upload flag are state, and getState keeps its ide
   expect(heard).toBe(4);
   expect(draft.getState().editingTitle).toBe(false);
 });
+
+test("an image whose description editor unmounted mid-upload is appended to the shown text as an edit", () => {
+  const { fake, draft, last } = setup();
+  draft.appendImage({ url: "/boards/b/attachments/a1", alt: "pic.png" });
+  expect(draft.getState()).toMatchObject({ description: "Notes\n\n![pic.png](/boards/b/attachments/a1)", descriptionHasChanges: true });
+  draft.save();
+  expect(fake.sends).toEqual([update(last(), { description: "Notes\n\n![pic.png](/boards/b/attachments/a1)" })]);
+
+  const empty = setup("").draft;
+  empty.appendImage({ url: "/u", alt: "a" });
+  expect(empty.getState().description).toBe("![a](/u)");
+});

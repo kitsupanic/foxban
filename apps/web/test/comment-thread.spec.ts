@@ -880,3 +880,62 @@ test("an edit over 10,000 characters is refused before sending, until the draft 
   thread.saveCommentEdit();
   expect(fake.sends).toHaveLength(1);
 });
+
+test("an image whose composer unmounted mid-upload lands in the draft, on its own paragraph", async () => {
+  const { env, thread, compose } = setup();
+  compose("Look");
+  const upload = thread.uploadCommentImage(png());
+  env.uploads[0].resolve(UPLOADED);
+  // The editor was gone (History tab), so it hands the image back instead of inserting it.
+  thread.appendImage(await upload);
+  expect(thread.getState()).toMatchObject({ composing: true, draft: `Look\n\n${EMBED}`, uploading: false });
+
+  const fresh = setup().thread;
+  fresh.appendImage(UPLOADED);
+  expect(fresh.getState()).toMatchObject({ composing: true, draft: EMBED });
+});
+
+test("an image whose reply editor unmounted mid-upload lands in the open reply draft, not a closed or orphaned one", async () => {
+  const root = comment("c1", "Root");
+  const { env, thread } = setup([root]);
+  thread.startReply(root);
+  thread.setReplyDraft("Look");
+  const upload = thread.uploadReplyImage(png());
+  env.uploads[0].resolve(UPLOADED);
+  // The editor was gone (History tab), so it hands the image back instead of inserting it.
+  thread.appendReplyImage(await upload);
+  expect(thread.getState()).toMatchObject({ replyingCommentId: "c1", replyDraft: `Look\n\n${EMBED}`, replyUploading: false });
+
+  // A target that vanished already moved the image to the orphan; the hand-back adds nothing.
+  env.comments = [];
+  const orphaning = thread.uploadReplyImage(png());
+  env.uploads[1].resolve(UPLOADED);
+  thread.appendReplyImage(await orphaning);
+  expect(thread.getState()).toMatchObject({ replyingCommentId: null, replyDraft: "", orphanedReply: { text: `Look\n\n${EMBED}\n\n${EMBED}` } });
+
+  // A closed lane is not reopened.
+  const closed = setup([root]).thread;
+  closed.appendReplyImage(UPLOADED);
+  expect(closed.getState()).toMatchObject({ replyingCommentId: null, replyDraft: "" });
+});
+
+test("an image whose edit editor unmounted mid-upload lands in the edit draft once, and never in a closed editor", async () => {
+  const mine = comment("c1", "Original");
+  const { env, thread } = setup([mine]);
+  thread.startEdit(mine);
+  const upload = thread.uploadEditedCommentImage(png());
+  env.uploads[0].resolve(UPLOADED);
+  thread.appendEditImage(await upload);
+  expect(thread.getState()).toMatchObject({ editingCommentId: "c1", editDraft: `Original\n\n${EMBED}`, uploading: false });
+
+  // A deleted comment's row unmounts too, but its image was already kept: not appended twice.
+  const deleting = thread.uploadEditedCommentImage(png());
+  env.comments = [tombstone("c1")];
+  env.uploads[1].resolve(UPLOADED);
+  thread.appendEditImage(await deleting);
+  expect(thread.getState().editDraft).toBe(`Original\n\n${EMBED}\n\n${EMBED}`);
+
+  const closed = setup([mine]).thread;
+  closed.appendEditImage(UPLOADED);
+  expect(closed.getState().editingCommentId).toBeNull();
+});

@@ -276,10 +276,11 @@ export const workspacesRouter = new Hono<AppEnv>()
     if(meta.changes===1)return c.json({ok:true} as const);
     if(!await requireWorkspaceAdmin(c.env,user.id,id))return c.json({error:"forbidden"} as const,403);
     if(await c.env.DB.prepare(`SELECT 1 AS present FROM access_change_scopes WHERE workspace_id=?`).bind(id).first())return c.json(ACCESS_CONFLICT,409);
-    if(!await c.env.DB.prepare(`SELECT 1 AS present FROM workspace_invites WHERE id=? AND workspace_id=?`).bind(inviteId,id).first())return c.json({error:"invite not found"} as const,404);
-    // The row exists but was already revoked or expired: there is nothing left to
-    // revoke, which is the outcome the caller asked for.
-    return c.json({ok:true} as const);})
+    const row=await c.env.DB.prepare(`SELECT revoked_at AS revokedAt FROM workspace_invites WHERE id=? AND workspace_id=?`).bind(inviteId,id).first<{revokedAt:number|null}>();if(!row)return c.json({error:"invite not found"} as const,404);
+    // Only a row that is already revoked is the outcome the caller asked for (an
+    // expired one is revoked by the update itself). A live one means a scope was
+    // held for the update and released since: the link still works, so retry.
+    return row.revokedAt===null?c.json(ACCESS_CONFLICT,409):c.json({ok:true} as const);})
   .post("/:workspaceId/invites/inspect",async(c)=>{const parsed=InviteTokenSchema.omit({operationId:true}).safeParse(await c.req.json().catch(()=>null));if(!parsed.success)return c.json(INVITE_UNAVAILABLE,400);const id=c.req.param("workspaceId"),invite=await c.env.DB.prepare(`SELECT wi.id,wi.workspace_id AS workspaceId,wi.role,wi.invited_by AS invitedBy,wi.created_at AS createdAt,wi.expires_at AS expiresAt,wi.revoked_at AS revokedAt,w.name AS workspaceName FROM workspace_invites wi JOIN workspaces w ON w.id=wi.workspace_id WHERE wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`).bind(id,await sha256Hex(parsed.data.token),Date.now()).first<InviteRecord&{workspaceName:string}>();if(!invite)return c.json(INVITE_UNAVAILABLE,400);return c.json({workspaceName:invite.workspaceName,role:invite.role,expiresAt:invite.expiresAt},{headers:{"Cache-Control":"no-store"}});})
   .post("/:workspaceId/invites/accept",async(c)=>{const parsed=InviteTokenSchema.required({operationId:true}).safeParse(await c.req.json().catch(()=>null));if(!parsed.success)return c.json(INVITE_UNAVAILABLE,400);const id=c.req.param("workspaceId"),actor=c.get("user"),hash=await sha256Hex(parsed.data.token);
    try{

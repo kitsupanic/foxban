@@ -922,6 +922,7 @@ export function CardModal({
         }}
         onSave={saveText}
         onUploadImage={uploadDescriptionImage}
+        onUploadedAfterUnmount={cardDraft.appendImage}
         previewImages={previewImages}
         onOpenImage={handleOpenAttachmentFromMarkdown}
         onPendingClose={pendingClose ? executePendingClose : undefined}

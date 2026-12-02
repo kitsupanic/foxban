@@ -55,8 +55,9 @@ export const DESCRIPTION_MAX_BYTES = 100_000;
  * makes `comment.update` / `comment.delete` name their card (ADR 0078).
  * Version 14 sends the snapshot's archived cards without their descriptions and
  * adds the `card.restored` frame that brings a restored card's back (ADR 0089).
+ * Version 15 adds the `card.imported` frame, sent in place of a snapshot after a transfer import.
  */
-export const REALTIME_PROTOCOL_VERSION = "14";
+export const REALTIME_PROTOCOL_VERSION = "15";
 /**
  * Close code of a realtime socket (board or presence) whose session was revoked, by sign-out or by a
  * password change from another session (ADR 0082). A close code, not a frame, so it needs no version bump.
@@ -698,6 +699,20 @@ export const CardRestoredSchema = z.strictObject({
   description: Description,
 });
 
+/**
+ * Server -> client, to every socket after a card transfer brings a card onto this board: the card, the rows of it
+ * the board state holds and the labels its joins name (the import may have created them). In place of a snapshot,
+ * which carries the whole board and which a live socket reads as a reconnect. It has no `mutationId`, so it settles nothing.
+ */
+export const CardImportedSchema = z.strictObject({
+  type: z.literal("card.imported"),
+  card: CardSchema,
+  checklistItems: z.array(ChecklistItemSchema),
+  attachments: z.array(AttachmentSchema),
+  commentCount: z.number().int().nonnegative(),
+  labels: z.array(LabelSchema),
+  cardLabels: z.array(CardLabelSchema),
+});
 
 const PositiveSafeInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
@@ -783,6 +798,7 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
   ArchivePurgedSchema,
   CardNumberedSchema,
   CardRestoredSchema,
+  CardImportedSchema,
   PositionsRebalancedSchema,
   GithubInvalidatedSchema,
   ...clientMessages,
@@ -807,6 +823,7 @@ export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export type PositionsRebalanced = z.infer<typeof PositionsRebalancedSchema>;
 export type CardRestored = z.infer<typeof CardRestoredSchema>;
+export type CardImported = z.infer<typeof CardImportedSchema>;
 export type BoardDevelopment = z.infer<typeof BoardDevelopmentSchema>;
 export type DevelopmentBranch = z.infer<typeof DevelopmentBranchSchema>;
 export type DevelopmentPullRequest = z.infer<typeof DevelopmentPullRequestSchema>;

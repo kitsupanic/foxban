@@ -388,14 +388,20 @@ export function useBoardSocket(
         invalidateDevelopmentQueries(queryClient, boardId);
       }
       if (msg.type === "activity.recorded") recordActivities(queryClient, boardId, msg.activities);
+      // A card moved here from another board may bring pull requests the card fronts show, and history from
+      // its time there: a cached read of it (it was here before) is stale.
+      if (msg.type === "card.imported") {
+        invalidateDevelopmentQueries(queryClient, boardId);
+        void queryClient.invalidateQueries({ queryKey: ["card-activity", boardId, msg.card.id] });
+      }
       if (isCommentMessage(msg)) {
         const { byCard } = commentReadsRef.current;
         byCard.set(msg.cardId, (byCard.get(msg.cardId) ?? 0) + 1);
       }
       if (msg.type === "snapshot") {
         // Only the first snapshot after connect() settles: the close before it discarded what was in
-        // flight. A later one on the same socket (sent after a card is imported from another board)
-        // just replaces the base; frames sent before it are late, so they stay pending with their timers.
+        // flight. A later one on the same socket (the board no longer sends one: an import sends
+        // `card.imported`) just replaces the base; frames sent before it are late, so they stay pending.
         const firstOnSocket = !snapshotSeenRef.current;
         snapshotSeenRef.current = true;
         setSynced(true);

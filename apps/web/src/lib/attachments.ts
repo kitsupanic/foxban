@@ -6,6 +6,7 @@ import {
 } from "@foxban/shared";
 import type { BoardState } from "./apply-mutation";
 import type { AuthoredScope } from "./authored-operation";
+import { refusalMessage } from "./card-development";
 import { compressImage } from "./compress-image";
 import type { BoardEventObserver } from "./socket";
 
@@ -44,6 +45,16 @@ type UnresolvedDelete = {
   descriptionBefore: string | undefined;
   descriptionAfter: string | undefined;
 };
+
+const UPLOAD_FAILED = "Could not upload the attachment.";
+
+/** Copy for a refused upload POST: the server's reason for a limit, short copy for a throttle or an access change. */
+async function uploadRefusal(response: Response): Promise<string> {
+  if (response.status === 409 || response.status === 413) return refusalMessage(response, UPLOAD_FAILED);
+  if (response.status === 429) return "Too many uploads. Wait a moment and try again.";
+  if (response.status === 503) return "The board is busy. Try again in a moment.";
+  return UPLOAD_FAILED;
+}
 
 export function createBoardAttachments(boardId: string, deps: { fetch?: typeof fetch } = {}): BoardAttachments {
   const fetchImpl = deps.fetch ?? ((input, init) => fetch(input, init));
@@ -119,6 +130,9 @@ export function createBoardAttachments(boardId: string, deps: { fetch?: typeof f
       if (msg.type === "attachment.create") {
         owners.set(msg.id, msg.cardId);
         publish(withoutEntry(confirmed, msg.id), pending);
+      } else if (msg.type === "card.imported") {
+        // An imported card's attachments arrive in its frame, not a snapshot, so a later delete still finds their card.
+        for (const attachment of msg.attachments) owners.set(attachment.id, attachment.cardId);
       } else if (msg.type === "attachment.delete") {
         const ownerId = owners.get(msg.id);
         if (ownerId !== undefined) {
@@ -176,7 +190,7 @@ export function createBoardAttachments(boardId: string, deps: { fetch?: typeof f
       headers: { "Content-Type": prepared.contentType },
       body: prepared.blob,
     });
-    if (!response.ok) throw new Error("Could not upload the attachment.");
+    if (!response.ok) throw new Error(await uploadRefusal(response));
     const uploaded = (await response.json()) as { id: string; contentType: string; size: number };
     // Locals only: the closures below must not keep the prepared Blob alive.
     const { fileName } = prepared;

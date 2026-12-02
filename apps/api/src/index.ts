@@ -1276,6 +1276,8 @@ const app = new Hono<AppEnv>()
       if (destinationBoardId === sourceBoard.id) {
         return c.json({ error: "destination must be another board" } as const, 400);
       }
+      // A run can copy up to 250 objects / 1 GiB of R2, so a member cannot loop it.
+      if (!(await underAuthLimit(c, `transfer:${user.id}`))) return c.json({ error: "too many requests" } as const, 429);
       const destinationKey = await transferDestinationKey(c.env, user.id, destinationBoardId, sourceBoard.id);
       if (destinationKey === null) return c.json({ error: "forbidden" } as const, 403);
 
@@ -1408,6 +1410,9 @@ const app = new Hono<AppEnv>()
         return c.json({ code: "repo_not_connected", error: "That repository is not connected to foxban." } as const, 409);
       }
 
+      // Each link mints an installation token and reads GitHub: capped per member so one cannot spend the instance's GitHub quota.
+      if (!(await underAuthLimit(c, `github:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
+
       let read: Awaited<ReturnType<typeof readPullRequest>>;
       try {
         read = await readPullRequest(c.env, repository, reference.number, reference.owner !== null ? `${reference.owner}/${reference.repo}` : null);
@@ -1446,6 +1451,8 @@ const app = new Hono<AppEnv>()
   })
   // Write-back (ADR 0064): the task-key branch in a connected repo the card picks. The branch reaches the card through GitHub's `create` webhook, like any other.
   .post("/boards/:id/cards/:cardId/development/create-branch", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
+    // Mints an installation token and makes several GitHub calls: capped per member, like a manual link.
+    if (!(await underAuthLimit(c, `github:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
@@ -1469,6 +1476,7 @@ const app = new Hono<AppEnv>()
   })
   // Write-back (ADR 0064): the pull request from the task branch, against the live default branch. The installation token makes foxban[bot] the author; the body names the member.
   .post("/boards/:id/cards/:cardId/development/create-pull-request", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
+    if (!(await underAuthLimit(c, `github:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const board = c.get("board");
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
