@@ -788,6 +788,14 @@ const MIGRATIONS: MigrationStep[][] = [
     `INSERT OR REPLACE INTO board_description_total(id, bytes)
      SELECT 1, COALESCE(SUM(${descriptionBytesSql()}), 0) FROM cards WHERE archived_at IS NULL`,
   ],
+  [
+    // Idle tombstones (deleted_at set, delete_after = 0) are never pruned and all sit at delete_after = 0, so the
+    // whole-table index made every alarm walk them. This one holds only pending rows: the drain and the next wake-up.
+    `DROP INDEX IF EXISTS attachment_cleanup_due`,
+    `CREATE INDEX IF NOT EXISTS attachment_cleanup_pending
+     ON attachment_cleanup(delete_after)
+     WHERE deleted_at IS NULL OR delete_after > 0`,
+  ],
 ];
 
 type McpMutationRequest = {
@@ -2862,11 +2870,10 @@ export class BoardDO extends DurableObject<Env> {
       .exec<{ objectKey: string; claimToken: string | null; deletedAt: number | null }>(
         `SELECT object_key AS objectKey, claim_token AS claimToken, deleted_at AS deletedAt
            FROM attachment_cleanup
-          WHERE (deleted_at IS NULL AND delete_after <= ?)
-             OR (deleted_at IS NOT NULL AND delete_after > 0 AND delete_after <= ?)
+          WHERE (deleted_at IS NULL OR delete_after > 0)
+            AND delete_after <= ?
           ORDER BY delete_after, object_key
           LIMIT 1000`,
-        now,
         now,
       )
       .toArray();
@@ -2960,7 +2967,8 @@ export class BoardDO extends DurableObject<Env> {
           await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(retryAt, next ?? retryAt)));
           return false;
         }
-        // After successful delete: leave durable terminal tombstone (do not delete the row)
+        // After successful delete: leave durable terminal tombstone (do not delete the row; tombstones are never pruned).
+        // delete_after = 0 takes it out of the partial index attachment_cleanup_pending, so the alarm never scans it.
         for (const item of toDelete) {
           this.ctx.storage.sql.exec(
             `UPDATE attachment_cleanup

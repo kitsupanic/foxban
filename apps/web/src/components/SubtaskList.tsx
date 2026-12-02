@@ -24,7 +24,7 @@ export interface SubtaskActions {
 }
 
 /** The circular completion control: a real button, never a nested one. */
-export function SubtaskCompletionButton({
+function SubtaskCompletionButton({
   title,
   done,
   onToggle,
@@ -163,21 +163,17 @@ function CardSubtaskFamilyBlock({
 
 /**
  * Shared bordered-row presentation with a completion control beside a
- * title-over-task-ID button. Used inside board cards and task details so the
- * two surfaces remain visually and behaviorally consistent.
+ * title-over-task-ID button: the card detail view's one level of direct
+ * subtasks (deeper levels are reached by opening the child).
  */
 export function SubtaskList({
   nodes,
   boardKey,
-  depth = 0,
-  disclosure,
   actions,
   statusLabel,
 }: {
   nodes: readonly SubtaskNode[];
   boardKey?: string;
-  depth?: number;
-  disclosure?: SubtaskDisclosure;
   actions?: SubtaskActions;
   /** Detail rows only: the child's own status, as plain text. */
   statusLabel?: (card: Card) => string | undefined;
@@ -189,8 +185,6 @@ export function SubtaskList({
           key={node.card.id}
           node={node}
           boardKey={boardKey}
-          depth={depth}
-          disclosure={disclosure}
           actions={actions}
           statusLabel={statusLabel}
         />
@@ -202,25 +196,15 @@ export function SubtaskList({
 function SubtaskRow({
   node,
   boardKey,
-  depth,
-  disclosure,
   actions,
   statusLabel,
 }: {
   node: SubtaskNode;
   boardKey?: string;
-  depth: number;
-  disclosure?: SubtaskDisclosure;
   actions?: SubtaskActions;
   statusLabel?: (card: Card) => string | undefined;
 }) {
   const { card } = node;
-  const hasChildren = node.children.length > 0;
-  const open = disclosure === undefined || !disclosure.collapsed.has(card.id);
-  const childListId = `subtask-children-${card.id}`;
-  // Indentation stops after two nested levels so a deep family stays readable on
-  // a 375px screen; deeper levels keep an explicit Subtasks header instead.
-  const indented = depth < 2;
   const columnLabel = statusLabel?.(card);
   const title = (
     <>
@@ -280,38 +264,6 @@ function SubtaskRow({
               {columnLabel}
             </span>
           )}
-          {hasChildren &&
-            (disclosure?.onToggle === undefined || actions === undefined ? (
-              <span
-                aria-hidden="true"
-                className="flex size-6 shrink-0 items-center justify-center pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              >
-                {open ? (
-                  <ChevronDown className="size-3.5" />
-                ) : (
-                  <ChevronRight className="size-3.5" />
-                )}
-              </span>
-            ) : (
-              <button
-                type="button"
-                aria-expanded={open}
-                aria-controls={open ? childListId : undefined}
-                aria-label={
-                  open
-                    ? `Collapse subtasks of ${card.title}`
-                    : `Expand subtasks of ${card.title}`
-                }
-                onClick={() => disclosure?.onToggle?.(card.id)}
-                className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              >
-                {open ? (
-                  <ChevronDown aria-hidden="true" className="size-3.5" />
-                ) : (
-                  <ChevronRight aria-hidden="true" className="size-3.5" />
-                )}
-              </button>
-            ))}
           {actions?.onUnlink !== undefined && (
             <Button
               type="button"
@@ -326,23 +278,6 @@ function SubtaskRow({
           )}
         </div>
       </div>
-      {hasChildren && open && (
-        <div className={cn("mt-2", indented && "pl-[15px]")}>
-          {!indented && (
-            <p className="pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Subtasks
-            </p>
-          )}
-          <SubtaskList
-            nodes={node.children}
-            boardKey={boardKey}
-            depth={depth + 1}
-            disclosure={disclosure}
-            actions={actions}
-            statusLabel={statusLabel}
-          />
-        </div>
-      )}
     </li>
   );
 }

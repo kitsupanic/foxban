@@ -304,9 +304,11 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
   const [access, setAccess] = useState<"workspace" | "restricted">("workspace");
   const [deleting, setDeleting] = useState(false);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  // What the form last took from the server: while it still holds exactly that, newer data replaces it.
+  const seeded = useRef<{ name: string; access: "workspace" | "restricted" } | null>(null);
   const save = useMutation({
     mutationFn: () => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "PATCH", { name: name.trim(), defaultBoardAccess: access }),
-    onSuccess: async () => { await Promise.all([queryClient.invalidateQueries({ queryKey: ["workspaces"] }), queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] })]); },
+    onSuccess: async () => { seeded.current = { name: name.trim(), access }; setName(name.trim()); await Promise.all([queryClient.invalidateQueries({ queryKey: ["workspaces"] }), queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] })]); },
   });
   const remove = useMutation({
     mutationFn: () => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "DELETE"),
@@ -321,8 +323,16 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
     },
   });
   const closeDelete = () => { if (remove.isPending) return; setDeleting(false); remove.reset(); restoreFocusSoon(deleteTrigger.current); };
-  // The save's own refetch must not overwrite what the form now holds.
-  useEffect(() => { if (save.isPending) return; if (workspace.data) { setName(workspace.data.name); setAccess(workspace.data.defaultBoardAccess); } }, [workspace.data]);
+  // A refetch (mount, focus, the save's own) updates the form only while it holds no edits: typed text is never overwritten.
+  useEffect(() => {
+    const data = workspace.data;
+    if (!data || save.isPending) return;
+    const last = seeded.current;
+    if (last && (name !== last.name || access !== last.access)) return;
+    seeded.current = { name: data.name, access: data.defaultBoardAccess };
+    setName(data.name);
+    setAccess(data.defaultBoardAccess);
+  }, [workspace.data]);
   return <AppShell breadcrumb="Settings" workspace={workspace.data} overlayOpen={deleting} overlays={deleting && <DeleteWorkspaceDialog workspaceName={workspace.data?.name ?? "this workspace"} isPending={remove.isPending} error={remove.error?.message ?? null} onCancel={closeDelete} onConfirm={() => { if (!remove.isPending) remove.mutate(); }} />}><div className="boards-heading"><div><h1>Workspace settings</h1><p>Changes to default access affect future boards only.</p></div></div>
     <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim()) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{workspaceErrorText(save.error.message)}</p>}<Button type="submit" disabled={save.isPending || !name.trim()}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
     <WorkspaceInvites workspaceId={workspaceId} enabled={canManage(workspace.data?.role ?? null)} />
@@ -363,7 +373,7 @@ function WorkspaceInvites({ workspaceId, enabled }: { workspaceId: string; enabl
     setIssued(null);
   }, [workspaceId]);
   const create = useMutation({ mutationFn: () => workspaceRequest<{ invite: WorkspaceInvite; token: string }>(`/workspaces/${encodeURIComponent(workspaceId)}/invites`, "POST", { role }), onSuccess: async (result) => { setIssued({ workspaceId, ...result }); await queryClient.cancelQueries({ queryKey: ["workspace-invites", workspaceId] }); await queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
-  const revoke = useMutation({ mutationFn: (id: string) => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(id)}`, "DELETE"), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
+  const revoke = useMutation({ mutationFn: (id: string) => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(id)}`, "DELETE"), onSuccess: (_result, id) => { setIssued((current) => current?.invite.id === id ? null : current); void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
   if (!enabled) return null;
   const link = issued ? `${location.origin}/join-workspace/${issued.workspaceId}#invite=${issued.token}` : "";
   return <section className="workspace-invites"><h2>Invitation links</h2><p>Links can only be copied when created. Existing links can be revoked below.</p><div className="workspace-inline"><select aria-label="Invitation role" value={role} onChange={(e) => setRole(e.target.value as typeof role)}><option value="member">Member</option><option value="admin">Admin</option></select><Button disabled={create.isPending} onClick={() => create.mutate()}><Plus />Create link</Button></div>
