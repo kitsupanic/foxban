@@ -67,6 +67,7 @@ import {
   MutationRefusal,
   checkCardWritable,
   checkMutation,
+  descriptionBytesSql,
   descriptionWireBytes,
   exceedsBoardDescriptionBound,
   exceedsBoardRowBound,
@@ -755,6 +756,38 @@ const MIGRATIONS: MigrationStep[][] = [
     `UPDATE comments SET created_at = CAST(created_at AS INTEGER) WHERE created_at <> CAST(created_at AS INTEGER)`,
     `UPDATE comments SET updated_at = CAST(updated_at AS INTEGER) WHERE updated_at <> CAST(updated_at AS INTEGER)`,
   ],
+  [
+    // The active cards' description bytes, the board bound's one row: triggers keep it on every write to `cards`
+    // (create, edit, archive, restore, purge, transfer in and out), so a growing save no longer sums every description.
+    `CREATE TABLE IF NOT EXISTS board_description_total(
+       id INTEGER PRIMARY KEY CHECK(id = 1),
+       bytes INTEGER NOT NULL
+     )`,
+    `CREATE TRIGGER IF NOT EXISTS cards_description_total_insert
+     AFTER INSERT ON cards
+     WHEN NEW.archived_at IS NULL
+     BEGIN
+       UPDATE board_description_total SET bytes = bytes + ${descriptionBytesSql("NEW.description")} WHERE id = 1;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS cards_description_total_delete
+     AFTER DELETE ON cards
+     WHEN OLD.archived_at IS NULL
+     BEGIN
+       UPDATE board_description_total SET bytes = bytes - ${descriptionBytesSql("OLD.description")} WHERE id = 1;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS cards_description_total_update
+     AFTER UPDATE OF description, archived_at ON cards
+     BEGIN
+       UPDATE board_description_total
+          SET bytes = bytes
+            - CASE WHEN OLD.archived_at IS NULL THEN ${descriptionBytesSql("OLD.description")} ELSE 0 END
+            + CASE WHEN NEW.archived_at IS NULL THEN ${descriptionBytesSql("NEW.description")} ELSE 0 END
+        WHERE id = 1;
+     END`,
+    // Counted once from the rows as they stand, in the same transaction as the triggers that keep it from here.
+    `INSERT OR REPLACE INTO board_description_total(id, bytes)
+     SELECT 1, COALESCE(SUM(${descriptionBytesSql()}), 0) FROM cards WHERE archived_at IS NULL`,
+  ],
 ];
 
 type McpMutationRequest = {
@@ -815,6 +848,25 @@ function readReceipt(sql: SqlStorage, transferId: string): CardTransferReceipt |
       transferId,
     )
     .toArray()[0];
+}
+
+/**
+ * Queues the copies an aborted transfer staged on this board for deletion, as a deleted attachment's key is: the
+ * card will never arrive to own them, so they are neither served nor kept for the rest of the lease. A copy the
+ * collector already claimed is left to it. Whether any was queued.
+ */
+function expireTransferLeases(sql: SqlStorage, boardId: string, transferId: string): boolean {
+  const prefix = attachmentTransferObjectKey(boardId, transferId, "");
+  return (
+    sql.exec(
+      `UPDATE attachment_cleanup
+          SET reason = 'deleted', delete_after = 0
+        WHERE reason = 'staged' AND claim_token IS NULL AND deleted_at IS NULL
+          AND substr(object_key, 1, length(?)) = ?`,
+      prefix,
+      prefix,
+    ).rowsWritten > 0
+  );
 }
 
 /**
@@ -1111,7 +1163,7 @@ export class BoardDO extends DurableObject<Env> {
     boardDelete: ({ boardId }) => this.deleteBoard(boardId),
     sessionRevoke: (_, input) => Response.json({ closed: closeRevokedSockets(this.ctx.getWebSockets(), input) }),
     transferReceipt: (_, input) => this.readTransferReceipt(input),
-    transferAbort: (_, input) => this.abortTransfer(input),
+    transferAbort: ({ boardId }, input) => this.abortTransfer(boardId, input),
     transferFinalize: (_, input) => this.finalizeTransfer(input),
     transferRelease: ({ boardId }, input) => this.releaseTransfer(boardId, input),
     attachmentsReconcile: ({ boardId }, input) => this.reconcileAttachments(boardId, input),
@@ -2427,8 +2479,9 @@ export class BoardDO extends DurableObject<Env> {
     return Response.json({ receipt });
   }
 
-  private abortTransfer(input: RouteInput<"transferAbort">): Response {
+  private abortTransfer(boardId: string, input: RouteInput<"transferAbort">): Response {
     const { transferId, sourceBoardId, cardId } = input;
+    let expired = false;
     const outcome = this.ctx.storage.transactionSync(() => {
       const sql = this.ctx.storage.sql;
       const receipt = readReceipt(sql, transferId);
@@ -2440,6 +2493,8 @@ export class BoardDO extends DurableObject<Env> {
         if (receipt.taskNumber >= 0) {
           return { status: 200, committed: true, receipt } as const;
         }
+        // Again on a repeated abort: a stage that raced the first one leased a copy after it.
+        expired = expireTransferLeases(sql, boardId, transferId);
         return { status: 200, committed: false, aborted: true, receipt } as const;
       }
 
@@ -2450,6 +2505,7 @@ export class BoardDO extends DurableObject<Env> {
         sourceBoardId,
         cardId,
       );
+      expired = expireTransferLeases(sql, boardId, transferId);
       const newReceipt: CardTransferReceipt = {
         sourceBoardId,
         cardId,
@@ -2463,6 +2519,11 @@ export class BoardDO extends DurableObject<Env> {
         { error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) },
         { status: outcome.status },
       );
+    }
+    if (expired) {
+      // The alarm is the backstop if the background drain is cut off; otherwise the rows wait for the stage's alarm.
+      this.ctx.storage.setAlarm(Date.now());
+      this.ctx.waitUntil(this.drainAttachmentCleanup());
     }
     return Response.json(outcome);
   }

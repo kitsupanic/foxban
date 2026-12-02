@@ -151,6 +151,17 @@ describe("repository events", () => {
     expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api-newer`]);
   });
 
+  // An installation event lists no `updated_at`: an unchanged name keeps its date, so the old name still cannot come back.
+  it("keeps a renamed repo's date when an installation event lists the same name without one", async () => {
+    await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api`)] });
+    const push = async (fullName: string, updatedAt: string) =>
+      (await deliver("push", { ref: "refs/heads/main", repository: { ...repo(101, fullName), updated_at: updatedAt } })).status;
+    expect(await push(`${OWNER}/api-new`, "2026-02-01T00:00:00Z")).toBe(200);
+    await deliver("installation", { action: "created", installation: installation(), repositories: [repo(101, `${OWNER}/api-new`)] });
+    expect(await push(`${OWNER}/api`, "2026-01-01T00:00:00Z")).toBe(200);
+    expect(await connectedRepos(await adminSession())).toEqual([`${OWNER}/api-new`]);
+  });
+
   it("dates a name the Admin page re-read, so an event older than that read cannot undo it", async () => {
     const admin = await adminSession();
     await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });

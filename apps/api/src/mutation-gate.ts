@@ -89,13 +89,16 @@ function touchedCards(sql: SqlStorage, message: ClientMessage): Touched {
 
     case "label.update":
     case "label.delete":
+      // Every active card carrying the label changes with it, and only a locked one refuses: one query finds one.
       return {
         written: [],
         swept: sql
           .exec<{ id: string }>(
             `SELECT cards.id AS id FROM card_labels
                JOIN cards ON cards.id = card_labels.card_id
-              WHERE card_labels.label_id = ? AND cards.archived_at IS NULL`,
+               JOIN card_transfer_locks ON card_transfer_locks.card_id = card_labels.card_id
+              WHERE card_labels.label_id = ? AND cards.archived_at IS NULL
+              LIMIT 1`,
             message.id,
           )
           .toArray().map((row) => row.id),
@@ -187,7 +190,14 @@ function checkCommentTime(at: number, now: number): void {
  */
 export const BOARD_DESCRIPTION_MAX_BYTES = 8 * 1024 * 1024;
 
-const BLOB_BYTES = "octet_length(json_quote(description))";
+/**
+ * A stored description's size in the snapshot, as SQL over the column `description` names (`NEW.description` in a
+ * trigger). The board's running total (`board_description_total`, schema v34) is kept by triggers built from it, so
+ * changing it needs a schema step that rebuilds them and re-counts the total.
+ */
+export const descriptionBytesSql = (description = "description") => `octet_length(json_quote(${description}))`;
+
+const BLOB_BYTES = descriptionBytesSql();
 
 /** A description's size in the snapshot: its JSON string, as `BLOB_BYTES` measures a stored one. */
 export function descriptionWireBytes(description: string): number {
@@ -200,9 +210,10 @@ export function descriptionWireBytes(description: string): number {
  */
 export function exceedsBoardDescriptionBound(sql: SqlStorage, added: number): boolean {
   if (added <= 0) return false;
+  // The triggers on `cards` keep the active cards' total in one row, so a save near the bound reads it instead of every description.
   const total = sql
-    .exec<{ total: number | null }>(`SELECT SUM(${BLOB_BYTES}) AS total FROM cards WHERE archived_at IS NULL`)
-    .toArray()[0]?.total ?? 0;
+    .exec<{ bytes: number }>("SELECT bytes FROM board_description_total WHERE id = 1")
+    .toArray()[0]?.bytes ?? 0;
   return total + added > BOARD_DESCRIPTION_MAX_BYTES;
 }
 

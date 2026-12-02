@@ -13,6 +13,9 @@ describe("extractTaskKeys", () => {
     ["rejects a ten-digit number", "ABC-1234567890", []],
     ["accepts a nine-digit number", "ABC-123456789", ["ABC-123456789"]],
     ["reads branch-style names, case-insensitively", "fix/kr-42_login", ["KR-42"]],
+    ["reads no key in a version number", "dependabot/npm_and_yarn/opentelemetry/api-1.9.0", []],
+    ["ends a key at a trailing dot", "FOX-12.", ["FOX-12"]],
+    ["ends a key at a dot before a word", "fox-12.fix", ["FOX-12"]],
     ["lists each key once, in order of first appearance", "B2-1 and A1-2 and b2-1", ["B2-1", "A1-2"]],
   ])("%s", (_name, text, expected) => {
     expect(keys(text)).toEqual(expected);

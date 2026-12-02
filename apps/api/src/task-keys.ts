@@ -4,9 +4,10 @@ type TaskKeyMention = { boardKey: string; taskNumber: number };
  * A board key (2-10 letters or digits, starting with a letter), a hyphen and a task
  * number, not touching other letters or digits. So `kr-42-fix` and `fix/KR-42_login`
  * name KR-42, while `KR-420`, `KR-42x` and `XKR-42` do not (the last names board XKR).
+ * A dot then a digit continues a version number (`api-1.9.0`), so it is no key; `KR-42.` and `kr-42.fix` still are.
  * A leading zero is not a task number.
  */
-const TASK_KEY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})(?![A-Za-z0-9])/g;
+const TASK_KEY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})(?![A-Za-z0-9]|\.[0-9])/g;
 
 /** More keys than this in one pull request are ignored, so one text cannot link a card on every board. */
 export const MAX_TASK_KEYS = 20;

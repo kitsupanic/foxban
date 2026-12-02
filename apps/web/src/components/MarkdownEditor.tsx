@@ -9,7 +9,7 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
-import { isAttachmentImageSrc } from "../lib/markdown-image";
+import { isCardImageSrc } from "../lib/markdown-image";
 import { isComposing } from "../lib/keyboard";
 import { skipXmlMarkup } from "../lib/xml-scan";
 import { isBareYouTubeLink, parseYouTubeUrl, type YouTubeVideo } from "../lib/youtube";
@@ -483,11 +483,9 @@ const inLinkLinkRenderer: Components["a"] = ({ node: _node, children, ...props }
 const StableMarkdownImage: Components["img"] = ({ node: _node, src, alt, ...props }) => {
   const inLink = useContext(MarkdownInLinkContext);
   const { previewImages, onOpenImage } = useContext(MarkdownPreviewContext);
-  const preview =
-    !inLink && typeof src === "string" ? previewImages?.get(src) : undefined;
-  if (typeof src === "string" && !isAttachmentImageSrc(src, location.href)) {
-    // Another origin's image the CSP (public/_headers) would block; any other path here
-    // every viewer's browser would request. Keep it reachable as a link.
+  if (!isCardImageSrc(src, previewImages)) {
+    // Another origin's image the CSP (public/_headers) would block; any other path or
+    // attachment here every viewer's browser would request. Keep it reachable as a link.
     const label = alt || src;
     return inLink ? (
       <span>{label}</span>
@@ -497,6 +495,7 @@ const StableMarkdownImage: Components["img"] = ({ node: _node, src, alt, ...prop
       </a>
     );
   }
+  const preview = inLink ? undefined : previewImages?.get(src);
   if (!preview || !onOpenImage) {
     return <img src={src} alt={alt} {...props} />;
   }

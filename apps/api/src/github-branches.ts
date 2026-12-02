@@ -2,11 +2,11 @@ import { DEVELOPMENT_TEXT_MAX, DevelopmentBranchSchema } from "@foxban/shared";
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { BranchWrite } from "./development-info";
-import { createInstallationToken, getBranchHead, getRepository, type GitHubBranchHead } from "./github";
+import { createInstallationToken, getBranchHead, type GitHubBranchHead } from "./github";
 import type { InstanceApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
 import { boardsNamedIn } from "./github-development";
-import { renameRepo } from "./github-repos";
+import { readLiveRepo } from "./github-repos";
 
 /**
  * `push` names the ref (`refs/heads/x`); `create` and `delete` name the bare ref and
@@ -51,8 +51,7 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
   // name may be stale (renamed, and a public repo took the name), and reading by it would show, or delete, the wrong branch.
   const observedAt = Date.now();
   const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, [repository.id]);
-  const live = await getRepository(env.GITHUB_API_BASE, token, repository.id);
-  if (live.fullName !== repository.full_name) await renameRepo(env, repository.id, live.fullName, live.updatedAt);
+  const live = await readLiveRepo(env, token, repository.id, repository.full_name);
   const head = await getBranchHead(env.GITHUB_API_BASE, token, live.fullName, name);
   return writeBranch(env, { id: repository.id, fullName: live.fullName }, name, head, observedAt, boards);
 }

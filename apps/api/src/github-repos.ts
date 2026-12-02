@@ -1,4 +1,4 @@
-import { createInstallationToken, getAppOwner, listAppInstallations, listInstallationRepositories } from "./github";
+import { createInstallationToken, getAppOwner, getRepository, listAppInstallations, listInstallationRepositories } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 
 /**
@@ -47,6 +47,16 @@ export async function renameRepo(env: Env, repoId: number, fullName: string, upd
     .run();
 }
 
+/**
+ * A connected repo as GitHub names it now, read by id (ADR 0106): a token scoped to this repo still reads any public
+ * repo, so a stale `storedName` (renamed, and a public repo took the name) would reach another repo. A changed name is saved.
+ */
+export async function readLiveRepo(env: Env, token: string, id: number, storedName: string) {
+  const live = await getRepository(env.GITHUB_API_BASE, token, id);
+  if (live.fullName !== storedName) await renameRepo(env, id, live.fullName, live.updatedAt);
+  return live;
+}
+
 /** Drops every repo of an installation (it was uninstalled or suspended). */
 export async function disconnectInstallation(env: Env, installationId: number): Promise<void> {
   await env.DB.batch([
@@ -73,11 +83,13 @@ export async function connectRepos(env: Env, installationId: number, repos: List
   if (repos.length === 0) return;
   const connect = env.DB.prepare(
     // `WHERE true` keeps SQLite from reading ON CONFLICT as part of the SELECT's join.
-    // The name is read fresh here, so it is stored with that read's `updated_at`, or NULL (the next event's name is taken) without one.
+    // The name is read fresh here, so it is stored with that read's `updated_at`. Without one, an unchanged name keeps its
+    // stored date (else a late event from before a rename could restore the old name), and a changed one gets NULL.
     `INSERT INTO github_repos (repo_id, installation_id, full_name, is_private, connected_at, name_at)
      SELECT json_extract(value, '$.id'), ?1, json_extract(value, '$.fullName'), json_extract(value, '$.private'), ?2, json_extract(value, '$.updatedAt')
      FROM json_each(?3) WHERE true
-     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at, name_at = excluded.name_at`,
+     ON CONFLICT(repo_id) DO UPDATE SET installation_id = excluded.installation_id, full_name = excluded.full_name, is_private = excluded.is_private, connected_at = excluded.connected_at,
+       name_at = CASE WHEN excluded.name_at IS NULL AND github_repos.full_name = excluded.full_name THEN github_repos.name_at ELSE excluded.name_at END`,
   )
     .bind(installationId, Date.now(), JSON.stringify(repos));
   await env.DB.batch(queue.length > 0 ? [connect, enqueueStatement(env, queue)] : [connect]);
