@@ -29,6 +29,7 @@ export function MarkdownEditor({
   onSubmit,
   onEscape,
   onUploadImage,
+  onUploadedAfterUnmount,
   ariaLabel,
   rows,
   imageInputTestId,
@@ -59,6 +60,8 @@ export function MarkdownEditor({
    * board-agnostic: the caller owns the request and the attachment metadata.
    */
   onUploadImage: (file: File) => Promise<{ url: string; alt: string }>;
+  /** Called instead of inserting when this editor unmounted before the upload finished. */
+  onUploadedAfterUnmount?: (image: { url: string; alt: string }) => void;
   ariaLabel: string;
   rows: number;
   imageInputTestId: string;
@@ -220,7 +223,11 @@ export function MarkdownEditor({
     setUploading(true);
     try {
       const { url, alt } = await onUploadImage(file);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        // Remounted (full screen) or hidden (History tab): the owner keeps the image in its draft.
+        onUploadedAfterUnmount?.({ url, alt });
+        return;
+      }
       if (readOnlyRef.current) {
         pendingUploadAnchorRef.current = null;
         return;

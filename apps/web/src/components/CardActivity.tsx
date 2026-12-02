@@ -108,6 +108,7 @@ export function CardActivity({
     retryCommentRecovery,
     discardCommentRecovery,
     uploadCommentImage,
+    appendImage: appendCommentImage,
     startReply,
     setReplyDraft,
     cancelReplyComposer,
@@ -115,6 +116,7 @@ export function CardActivity({
     retryReplyRecovery,
     discardReplyRecovery,
     uploadReplyImage,
+    appendReplyImage,
     moveOrphanedReplyToComment,
     discardOrphanedReply,
     startEdit,
@@ -123,6 +125,7 @@ export function CardActivity({
     cancelCommentEdit,
     moveEditToComment,
     uploadEditedCommentImage,
+    appendEditImage,
   } = commentThread;
   const { pending: commentPending, uncertain: commentUncertain, error: commentError, recovery: commentRecovery } = composer;
   const { pending: replyPending, uncertain: replyUncertain, error: replyError, recovery: replyRecovery } = replyLane;
@@ -210,6 +213,7 @@ export function CardActivity({
         onSubmit={() => submitReply(rootId)}
         onEscape={cancelReplyComposer}
         onUploadImage={uploadReplyImage}
+        onUploadedAfterUnmount={appendReplyImage}
         ariaLabel="Comment"
         rows={4}
         imageInputTestId="comment-image-input"
@@ -459,6 +463,7 @@ export function CardActivity({
                             onEscape={cancelCommentEdit}
                             readOnly={commentEditPending}
                             onUploadImage={uploadEditedCommentImage}
+                            onUploadedAfterUnmount={appendEditImage}
                             ariaLabel="Comment"
                             rows={4}
                             imageInputTestId="comment-image-input"
@@ -704,6 +709,7 @@ export function CardActivity({
                       onSubmit={submitComment}
                       onEscape={composingComment || commentUploading ? cancelComposer : undefined}
                       onUploadImage={uploadCommentImage}
+                      onUploadedAfterUnmount={appendCommentImage}
                       ariaLabel={composingComment ? "Comment" : "Add a comment"}
                       rows={4}
                       imageInputTestId="comment-image-input"

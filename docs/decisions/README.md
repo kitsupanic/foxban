@@ -123,3 +123,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0113 — A board move drops the source's manager seats; a dirty card dialog outlives its card; webhook work is held open](0113-board-move-drops-source-seats-dirty-dialog-kept.md) (amends 0064, 0094, 0109)
 - [0114 — The snapshot's comment counts and the row bounds read trigger-kept counts](0114-comment-and-row-counts-kept-by-triggers.md) (amends 0078, 0097, 0109)
 - [0115 — Board grants record their granter; a save on a card that left the board is not reported saved](0115-board-grants-traced-saves-on-removed-cards-refused.md) (amends 0066, 0093, 0098, 0099, 0113)
+- [0116 — An imported card gets its own frame; an invite revoke checks the row; GitHub and transfer routes are rate limited](0116-imported-card-frame-revoke-checked-github-limits.md) (amends 0038, 0064, 0097, 0113, 0115)

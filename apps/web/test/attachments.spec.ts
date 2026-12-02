@@ -133,12 +133,12 @@ function fakeTransport() {
   return { transport, sends, state, fire };
 }
 
-function uploadSetup(response: { ok: boolean; body?: unknown } = { ok: true, body: { id: "att-9", contentType: "application/pdf", size: 4 } }) {
+function uploadSetup(response: { ok: boolean; status?: number; body?: unknown } = { ok: true, body: { id: "att-9", contentType: "application/pdf", size: 4 } }) {
   const posts: { input: string; init?: RequestInit }[] = [];
   const attachments = createBoardAttachments(boardId, {
     fetch: async (input, init) => {
       posts.push({ input: String(input), init });
-      return { ok: response.ok, json: async () => response.body } as Response;
+      return { ok: response.ok, status: response.status ?? (response.ok ? 200 : 500), json: async () => response.body } as Response;
     },
   });
   const fake = fakeTransport();
@@ -221,6 +221,19 @@ test("upload fails fast when offline, when the POST fails, or before spending by
   const file = new File(["x"], "a".repeat(201), { type: "application/pdf" });
   await expect(badName.attachments.upload({ file, cardId: "card-1", scope: badName.scope })).rejects.toThrow("File name must be 200 characters or fewer.");
   expect(badName.posts).toEqual([]);
+});
+
+test("a refused upload POST says why: the server's limit reason, a throttle, or a busy board", async () => {
+  const refuse = async (status: number, body?: unknown) => {
+    const setup = uploadSetup({ ok: false, status, body });
+    return setup.attachments.upload({ file: setup.file, cardId: "card-1", scope: setup.scope });
+  };
+  await expect(refuse(409, { error: "This board holds the most attachments it can." })).rejects.toThrow("This board holds the most attachments it can.");
+  await expect(refuse(413, { error: "File is too large (max 50 MB)." })).rejects.toThrow("File is too large (max 50 MB).");
+  await expect(refuse(413)).rejects.toThrow("Could not upload the attachment.");
+  await expect(refuse(429, { error: "too many requests" })).rejects.toThrow("Too many uploads. Wait a moment and try again.");
+  await expect(refuse(503)).rejects.toThrow("The board is busy. Try again in a moment.");
+  await expect(refuse(500, { error: "internal" })).rejects.toThrow("Could not upload the attachment.");
 });
 
 test("an uncertain upload fails out when the socket halts instead of waiting forever", async () => {

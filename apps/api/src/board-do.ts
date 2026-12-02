@@ -871,6 +871,20 @@ type McpMutationRequest = {
  */
 type CardRow = Omit<Card, "subtaskDone"> & { subtaskDone: number };
 
+// The rows the snapshot sends and `card.imported` sends for one card; callers append their own WHERE.
+// An active card's done flag is its column's, read in the same query.
+const ACTIVE_CARD_SELECT = `SELECT cards.id AS id, column_id AS columnId, cards.title AS title, description, cards.position AS position,
+                task_number AS taskNumber, columns.completed AS subtaskDone,
+                assignee_id AS assigneeId, priority, task_type AS taskType, due_date AS dueDate,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM cards
+         LEFT JOIN columns ON columns.id = cards.column_id`;
+const CHECKLIST_SELECT = "SELECT id, card_id AS cardId, text, done, position FROM checklist_items";
+const ATTACHMENT_SELECT = "SELECT id, card_id AS cardId, file_name AS fileName, content_type AS contentType, size FROM attachments";
+const CARD_LABEL_SELECT = "SELECT id, card_id AS cardId, label_id AS labelId FROM card_labels";
+// `done` is an INTEGER column; the wire type is a boolean.
+const withDone = (row: Omit<ChecklistItem, "done"> & { done: number }): ChecklistItem => ({ ...row, done: row.done === 1 });
+
 /**
  * What the DO knows about one caller's access at the moment it acts: granted with
  * the management capability that comes with it, denied, or blocked because a
@@ -1717,8 +1731,21 @@ export class BoardDO extends DurableObject<Env> {
     }
     // A full board would refuse the `attachment.create`, so an upload is refused before its bytes reach R2.
     // A transfer's stage (it names its object key) is not: the import checks the whole bundle against the bound.
-    if (input.objectKey === undefined && exceedsBoardRowBound(this.ctx.storage.sql, "attachments")) {
-      return Response.json({ error: ROW_LIMIT_REFUSALS.attachments }, { status: 409 });
+    if (input.objectKey === undefined) {
+      // Uploads staged and not yet created count too, or a batch dropped onto a nearly full board all lands in R2
+      // and all but the first wait out their lease there. A transfer's copies (`board/transfer/id`) do not, nor this key's own retry.
+      const staged = this.ctx.storage.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM attachment_cleanup
+            WHERE deleted_at IS NULL AND delete_after > ? AND reason = 'staged' AND claim_token IS NULL
+              AND object_key NOT LIKE '%/%/%' AND object_key <> ?`,
+          Date.now(),
+          objectKey,
+        )
+        .one().count;
+      if (exceedsBoardRowBound(this.ctx.storage.sql, "attachments", 1 + staged)) {
+        return Response.json({ error: ROW_LIMIT_REFUSALS.attachments }, { status: 409 });
+      }
     }
 
     const deleteAfter = Date.now() + STAGED_ATTACHMENT_TTL_MS;
@@ -2366,7 +2393,7 @@ export class BoardDO extends DurableObject<Env> {
           transferId,
           taskNumber,
         };
-        return { status: 200, receipt: newReceipt, existingReceipt: false } as const;
+        return { status: 200, receipt: newReceipt, existingReceipt: false, imported: this.importedCard(bundle.card.id) } as const;
       });
 
 
@@ -2374,8 +2401,8 @@ export class BoardDO extends DurableObject<Env> {
       // arrived in between and dropped it while the card was not here yet.
       this.ctx.waitUntil(this.settleDevelopmentRoutes({ pullRequests: bundle.developmentPullRequests, branches: bundle.developmentBranches }));
 
-      // A replay changed nothing, so live sockets have nothing to learn: a snapshot would read to them as a reconnect.
-      if (!importOutcome.existingReceipt) this.broadcast(this.snapshot());
+      // The card, not a snapshot: one carries the whole board, and a live socket reads it as a reconnect. A replay changed nothing, so sends nothing.
+      if (!importOutcome.existingReceipt) this.broadcast(importOutcome.imported);
 
       return Response.json({ receipt: importOutcome.receipt, existingReceipt: importOutcome.existingReceipt });
     } catch (err) {
@@ -3561,6 +3588,25 @@ export class BoardDO extends DurableObject<Env> {
               request.command.columnId,
             ).toArray()[0];
             if (tail?.id === targetId) return taskResult(targetId);
+          } else {
+            // Already right after (or before) the anchor in that column: the same, in the order the board reads (position, then id).
+            const placement = request.command.placement;
+            const after = "after" in placement;
+            const neighbour = sql.exec<{ id: string }>(
+              `SELECT neighbour.id FROM cards AS target, cards AS neighbour
+                WHERE target.id = ? AND target.archived_at IS NULL AND target.column_id = ?
+                  AND neighbour.archived_at IS NULL AND neighbour.column_id = target.column_id
+                  AND ${after
+                    ? "(neighbour.position, neighbour.id) < (target.position, target.id) ORDER BY neighbour.position DESC, neighbour.id DESC"
+                    : "(neighbour.position, neighbour.id) > (target.position, target.id) ORDER BY neighbour.position, neighbour.id"}
+                LIMIT 1`,
+              targetId,
+              request.command.columnId,
+            ).toArray()[0];
+            if (neighbour && neighbour.id === this.resolveMcpTaskId(after ? placement.after : placement.before, request.board)) {
+              checkCardWritable(sql, targetId);
+              return taskResult(targetId);
+            }
           }
           message = ClientMessageSchema.parse({
             type: "card.move", mutationId, id: targetId, columnId: request.command.columnId,
@@ -3926,38 +3972,14 @@ export class BoardDO extends DurableObject<Env> {
       type: "snapshot",
       workflowRolesExplicit: rolesExplicit(sql),
       columns: sql.exec<{ id: string; title: string; position: string; completed: number; starting: number }>("SELECT id, title, position, completed, starting FROM columns").toArray().map(c => ({ ...c, completed: c.completed === 1, starting: c.starting === 1 })),
-      cards: sql
-        .exec<CardRow>(
-          `SELECT cards.id AS id, column_id AS columnId, cards.title AS title, description, cards.position AS position,
-                  task_number AS taskNumber, columns.completed AS subtaskDone,
-                  assignee_id AS assigneeId, priority, task_type AS taskType, due_date AS dueDate,
-                  created_at AS createdAt, updated_at AS updatedAt
-           FROM cards
-           LEFT JOIN columns ON columns.id = cards.column_id
-           WHERE archived_at IS NULL`,
-        )
-        .toArray()
-        // An active card's done flag is its column's, read in the same query.
-        .map(withSubtaskDone),
+      cards: sql.exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE archived_at IS NULL`).toArray().map(withSubtaskDone),
       archivedCards: sql
         // No description: nothing shows an archived card's text, and `card.restored` brings it back (ADR 0089).
         .exec<ArchivedCardRow>(`${ARCHIVED_CARD_LIST_SELECT} WHERE archived_at IS NOT NULL`)
         .toArray()
         .map(withSubtaskDone),
-      // `done` is an INTEGER column; the wire type is a boolean.
-      checklistItems: sql
-        .exec<Omit<ChecklistItem, "done"> & { done: number }>(
-          "SELECT id, card_id AS cardId, text, done, position FROM checklist_items",
-        )
-        .toArray()
-        .map((row) => ({ ...row, done: row.done === 1 })),
-      attachments: sql
-        .exec<Attachment>(
-          `SELECT id, card_id AS cardId, file_name AS fileName,
-                  content_type AS contentType, size
-           FROM attachments`,
-        )
-        .toArray(),
+      checklistItems: sql.exec<Omit<ChecklistItem, "done"> & { done: number }>(CHECKLIST_SELECT).toArray().map(withDone),
+      attachments: sql.exec<Attachment>(ATTACHMENT_SELECT).toArray(),
       // Counts, not bodies: a card's comments are read when it is opened (ADR 0078). The `comments` triggers keep them (schema v36).
       commentCounts: Object.fromEntries(
         sql
@@ -3974,9 +3996,24 @@ export class BoardDO extends DurableObject<Env> {
         )
         .toArray(),
       labels: sql.exec<Label>("SELECT id, name, color FROM labels").toArray(),
-      cardLabels: sql
-        .exec<CardLabel>("SELECT id, card_id AS cardId, label_id AS labelId FROM card_labels")
+      cardLabels: sql.exec<CardLabel>(CARD_LABEL_SELECT).toArray(),
+    };
+  }
+
+  /** What the snapshot holds of one active card, for live sockets after a transfer imports it; read inside the import's transaction. */
+  private importedCard(cardId: string): ServerMessage {
+    const sql = this.ctx.storage.sql;
+    return {
+      type: "card.imported",
+      card: withSubtaskDone(sql.exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE cards.id = ?`, cardId).one()),
+      checklistItems: sql.exec<Omit<ChecklistItem, "done"> & { done: number }>(`${CHECKLIST_SELECT} WHERE card_id = ?`, cardId).toArray().map(withDone),
+      attachments: sql.exec<Attachment>(`${ATTACHMENT_SELECT} WHERE card_id = ?`, cardId).toArray(),
+      commentCount: sql.exec<{ count: number }>("SELECT count FROM card_comment_counts WHERE card_id = ?", cardId).toArray()[0]?.count ?? 0,
+      // The labels its joins name, the ones the import created among them.
+      labels: sql
+        .exec<Label>("SELECT id, name, color FROM labels WHERE id IN (SELECT label_id FROM card_labels WHERE card_id = ?)", cardId)
         .toArray(),
+      cardLabels: sql.exec<CardLabel>(`${CARD_LABEL_SELECT} WHERE card_id = ?`, cardId).toArray(),
     };
   }
 

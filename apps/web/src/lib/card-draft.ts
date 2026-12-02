@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { DESCRIPTION_MAX_BYTES, descriptionByteLength, type Card, type ClientMessage } from "@foxban/shared";
 import type { AttachmentView, BoardAttachments } from "./attachments";
 import { composerLane, type AuthoredScope } from "./authored-operation";
+import { appendImageEmbed } from "./image-upload";
 
 /**
  * The title and description draft on one card, committed by Save (ADR 0007, 0010, 0013, 0035, 0069):
@@ -217,6 +218,12 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
       if (next !== effective()) descriptionDirty = true;
       if (next === descriptionDraft && wasDirty === descriptionDirty) return;
       descriptionDraft = next;
+      changed();
+    },
+    /** An image whose editor unmounted mid-upload (full screen toggled): appended to the shown text. */
+    appendImage(image: { url: string; alt: string }) {
+      descriptionDraft = appendImageEmbed(effective(), image);
+      descriptionDirty = true;
       changed();
     },
     /** An untouched field follows the live card, and its baseline with it; an edited one is left alone. */

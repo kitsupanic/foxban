@@ -2,6 +2,7 @@ import type {
   ArchivedCard,
   Attachment,
   Card,
+  CardImported,
   CardLabel,
   CardRelation,
   CardRestored,
@@ -346,7 +347,7 @@ function syncAutoRoles(state: BoardState): BoardState {
  */
 export function applyMutation(
   state: BoardState,
-  msg: ClientMessage | CardRestored,
+  msg: ClientMessage | CardRestored | CardImported,
   boardId: string,
 ): BoardState {
   switch (msg.type) {
@@ -538,6 +539,8 @@ export function applyMutation(
       return state;
     // Server-only, after the verbatim `card.restore` (ADR 0089): the description the snapshot's archived card did not carry.
     case "card.restored": return reconcileRestoredDescription(state, msg.id, msg.description);
+    // Server-only, after a transfer brings a card onto this board: the card with its rows, in place of a snapshot.
+    case "card.imported": return installImportedCard(state, msg);
     case "card.restore": {
       const archived = state.archivedCards.find((candidate) => candidate.id === msg.id);
       if (!archived) return state;
@@ -815,6 +818,26 @@ export function reconcileRestoredDescription(
   const cards = [...state.cards];
   cards[index] = { ...cards[index]!, description };
   return { ...state, cards };
+}
+
+/**
+ * Installs the card of a server-only `card.imported` frame with its rows, replacing any it already had,
+ * and adds the labels it names that this state lacks.
+ */
+export function installImportedCard(state: BoardState, msg: CardImported): BoardState {
+  const id = msg.card.id;
+  const { [id]: _count, ...commentCounts } = state.commentCounts;
+  const knownLabels = new Set(state.labels.map((label) => label.id));
+  return {
+    ...state,
+    cards: [...state.cards.filter((card) => card.id !== id), msg.card],
+    archivedCards: state.archivedCards.filter((card) => card.id !== id),
+    checklistItems: [...state.checklistItems.filter((item) => item.cardId !== id), ...msg.checklistItems],
+    attachments: [...state.attachments.filter((attachment) => attachment.cardId !== id), ...msg.attachments],
+    commentCounts: msg.commentCount > 0 ? { ...commentCounts, [id]: msg.commentCount } : commentCounts,
+    labels: [...state.labels, ...msg.labels.filter((label) => !knownLabels.has(label.id))],
+    cardLabels: [...state.cardLabels.filter((join) => join.cardId !== id), ...msg.cardLabels],
+  };
 }
 
 /**

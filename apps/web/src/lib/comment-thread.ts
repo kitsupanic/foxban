@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { isPreviewableImageContentType, normalizeAttachmentContentType, type ClientMessage, type Comment } from "@foxban/shared";
 import { composerLane, type AuthoredScope } from "./authored-operation";
-import { uploadImageFor, type UploadImage } from "./image-upload";
+import { appendImageEmbed, uploadImageFor, type UploadImage } from "./image-upload";
 
 /**
  * The comment thread on one card (ADR 0015, 0043, 0060, 0069): the comment composer, the one-level
@@ -352,6 +352,12 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       else if (!unchanged) changed();
     },
     cancelComposer,
+    /** An image whose composer unmounted mid-upload (History tab opened): appended to the draft. */
+    appendImage(image: { url: string; alt: string }) {
+      draft = appendImageEmbed(draft, image);
+      composing = true;
+      changed();
+    },
     submitComment() {
       const rawDraft = draft;
       const body = rawDraft.trim();
@@ -525,6 +531,15 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         changed();
       }
     },
+    /**
+     * An image whose reply editor unmounted mid-upload (History tab): appended to the reply draft
+     * while the lane is open. A vanished target already moved the image to the orphaned reply.
+     */
+    appendReplyImage(image: { url: string; alt: string }) {
+      if (replyingCommentId === null) return;
+      replyDraft = appendImageEmbed(replyDraft, image);
+      changed();
+    },
     /** The orphaned reply becomes the composer's draft. */
     moveOrphanedReplyToComment() {
       if (orphanedReply === null || commentLane.pending || composerUploading || commentLane.recovery !== null) return;
@@ -591,6 +606,16 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         changed();
       }
       return result;
+    },
+    /**
+     * An image whose edit editor unmounted mid-upload (History tab): appended to the edit draft.
+     * A deleted comment's image was already kept by uploadEditedCommentImage.
+     */
+    appendEditImage(image: { url: string; alt: string }) {
+      const targetId = editingCommentId;
+      if (targetId === null || !env.comments().some((c) => c.id === targetId && !c.deleted)) return;
+      editDraft = appendImageEmbed(editDraft, image);
+      changed();
     },
   };
 }

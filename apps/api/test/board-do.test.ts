@@ -341,6 +341,7 @@ async function awaitBroadcast(client: Client, mutationId: string): Promise<Clien
       message.type !== "archive.purged" &&
       message.type !== "card.numbered" &&
       message.type !== "card.restored" &&
+      message.type !== "card.imported" &&
       message.type !== "positions.rebalanced" &&
       message.type !== "github.invalidated" &&
       message.mutationId === mutationId,
@@ -7998,33 +7999,30 @@ describe("BoardDO internal card transfer endpoints", () => {
     }>();
     expect(importData.receipt.taskNumber).toBe(2);
     expect(importData.existingReceipt).toBe(false);
-    // WebSocket client receives fresh snapshot
-    let receivedSnapshot: Extract<ServerMessage, { type: "snapshot" }> | undefined;
-    while (!receivedSnapshot) {
-      const frame = await destClient.next();
-      if (frame.message.type === "snapshot") {
-        receivedSnapshot = frame.message;
-      }
-    }
+    // WebSocket client receives the imported card, not a whole-board snapshot (ADR 0116)
+    const received = await awaitMatching(
+      destClient,
+      (m): m is Extract<ServerMessage, { type: "card.imported" }> => m.type === "card.imported",
+    );
 
-    const importedCard = receivedSnapshot.cards.find((c) => c.id === "transferred-card-uuid");
-    expect(importedCard).toBeDefined();
-    if (!importedCard) throw new Error("importedCard not found");
+    const importedCard = received.card;
+    expect(importedCard.id).toBe("transferred-card-uuid");
     expect(importedCard.taskNumber).toBe(2);
     expect(importedCard.columnId).toBe("col-dest");
     expect(importedCard.taskType).toBe("epic");
     expect(importedCard.assigneeId).toBeNull();
 
     // Verify label handling: exact match "Bug" reused "lbl-dest-bug", non-matching "Backend" got new id
-    const bugLabel = receivedSnapshot.labels.find((l) => l.name === "Bug" && l.color === "red");
+    const bugLabel = received.labels.find((l) => l.name === "Bug" && l.color === "red");
     expect(bugLabel?.id).toBe("lbl-dest-bug");
 
-    const backendLabel = receivedSnapshot.labels.find((l) => l.name === "Backend");
+    const backendLabel = received.labels.find((l) => l.name === "Backend");
     expect(backendLabel).toBeDefined();
     expect(backendLabel?.id).not.toBe("src-lbl-2");
 
     // Verify imported comments: root tombstone and replies preserved exactly with correct relationships and order
-    expect(receivedSnapshot).not.toHaveProperty("comments");
+    expect(received).not.toHaveProperty("comments");
+    expect(received.commentCount).toBe(2);
     const cardComments = (await commentsOf(destBoard, "transferred-card-uuid"))
       .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     expect(cardComments).toHaveLength(3);
@@ -9055,8 +9053,8 @@ describe("F2/F7: card transfer lock and receipt lifecycle regression", () => {
       body: JSON.stringify(importPayload),
     });
     expect(importRes1.status).toBe(200);
-    // A first import tells the destination's live sockets with a snapshot.
-    await framesThrough(dstClient, (m) => m.type === "snapshot");
+    // A first import tells the destination's live sockets with the card, not a snapshot.
+    await framesThrough(dstClient, (m) => m.type === "card.imported");
 
     // Retry import with same transferId
     const importRes2 = await dstStub.fetch(`https://board.internal${CARD_TRANSFER_IMPORT_PATH}`, {
