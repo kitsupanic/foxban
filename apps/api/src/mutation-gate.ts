@@ -248,7 +248,8 @@ function checkBoardDescriptionBytes(sql: SqlStorage, message: ClientMessage): vo
  * archived card is at most 1.77 KB of JSON plus 85 B of comment count, a checklist item 0.85 KB, an attachment
  * 0.91 KB, a column 0.8 KB, a label 0.7 KB, a relation 0.26 KB and a label join 0.23 KB, so these limits keep the
  * rows under 23.9 MB; with the 8 MiB of descriptions that is 32.3 MB, under the frame's 32 MiB (33.55 MB). A subtask's link is a
- * relation too, so relations leave room for one per card and a thousand more.
+ * relation too, so relations leave room for one per card and a thousand more. Each table's rows are counted in
+ * `board_row_counts` by triggers (schema v37), so a table added here needs a schema step that adds its triggers and its row.
  */
 export const BOARD_ROW_LIMITS = {
   cards: 5_000,
@@ -274,7 +275,8 @@ export const ROW_LIMIT_REFUSALS: Record<BoundedRows, string> = {
 /** Whether `added` more rows of `table` would take the board past its bound; adding none always passes. */
 export function exceedsBoardRowBound(sql: SqlStorage, table: BoundedRows, added = 1): boolean {
   if (added <= 0) return false;
-  const count = sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).toArray()[0]?.count ?? 0;
+  // The table's triggers keep its count in one row, so a create reads that instead of counting the table.
+  const count = sql.exec<{ rows: number }>("SELECT rows FROM board_row_counts WHERE table_name = ?", table).one().rows;
   return count + added > BOARD_ROW_LIMITS[table];
 }
 
