@@ -305,7 +305,8 @@ function addedRows(message: ClientMessage): BoundedRows[] {
 function checkBoardRowBounds(sql: SqlStorage, message: ClientMessage): void {
   const tables = addedRows(message);
   if (tables.length === 0 || !("id" in message)) return;
-  // A retry of a create that landed adds nothing: `apply` answers it. The message's id is its first table's row.
+  // A retry of a create that landed adds nothing, so no bound refuses it: `apply` then fails on the taken id (the
+  // socket answers "That item already exists."), or for `subtask.create` answers it. The message's id is its first table's row.
   if (sql.exec(`SELECT 1 FROM ${tables[0]} WHERE id = ?`, message.id).toArray().length > 0) return;
   const full = tables.find((table) => exceedsBoardRowBound(sql, table));
   if (full) throw new MutationRefusal("forbidden", ROW_LIMIT_REFUSALS[full]);
@@ -318,7 +319,7 @@ function checkBoardRowBounds(sql: SqlStorage, message: ClientMessage): void {
 export const CARD_COMMENT_LIMIT = 1_000;
 
 function checkCardCommentBound(sql: SqlStorage, message: Extract<ClientMessage, { type: "comment.create" }>): void {
-  // A retry of a comment that landed adds nothing: `apply` answers it.
+  // A retry of a comment that landed adds nothing, so the bound does not refuse it: `apply` fails on the taken id.
   if (sql.exec("SELECT 1 FROM comments WHERE id = ?", message.id).toArray().length > 0) return;
   const count = sql
     .exec<{ count: number }>("SELECT COUNT(*) AS count FROM comments WHERE card_id = ?", message.cardId)

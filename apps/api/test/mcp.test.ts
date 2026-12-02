@@ -1903,3 +1903,63 @@ describe("MCP and workspace admins of Private boards", () => {
     }
   });
 });
+
+describe("MCP subtask pages", () => {
+  it("reads 25 subtasks as two pages in position order", async () => {
+    const { board, token, userId } = await fixture();
+    const columnId = crypto.randomUUID();
+    await seedColumn(board.id, columnId, userId);
+    const parentId = crypto.randomUUID();
+    await seedCard(board.id, userId, columnId, parentId, "Parent task", "a0");
+    const digits = "0123456789ABCDEFGHIJKLMNO";
+    const childIds: string[] = [];
+    // Created last-first, so position order is not creation order.
+    for (let i = digits.length - 1; i >= 0; i--) {
+      const childId = crypto.randomUUID();
+      childIds[i] = childId;
+      await seedSubtask(board.id, userId, parentId, childId, `Child ${i}`, `a${digits[i]}`);
+    }
+    const client = await connectClient("subtask-pages", token);
+    try {
+      const read = async (cursor?: string) => {
+        const parsed = GetTaskOutputSchema.parse((await client.callTool({
+          name: "get_task",
+          arguments: { board: { id: board.id }, task: { id: parentId }, subtasks: { limit: 20, ...(cursor ? { cursor } : {}) } },
+        })).structuredContent);
+        if (!parsed.ok) throw new Error("task read failed");
+        return parsed.data.subtasks;
+      };
+      const first = await read();
+      expect(first.items.map((item) => item.id)).toEqual(childIds.slice(0, 20));
+      expect(first.nextCursor).not.toBeNull();
+      const second = await read(first.nextCursor!);
+      expect(second.items.map((item) => item.id)).toEqual(childIds.slice(20));
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("a retried create on the board socket", () => {
+  it("answers a plain refusal and leaves the card as it was", async () => {
+    const { board, userId } = await fixture();
+    const columnId = crypto.randomUUID();
+    await seedColumn(board.id, columnId, userId);
+    const cardId = crypto.randomUUID();
+    await seedCard(board.id, userId, columnId, cardId, "Original", "a0");
+    const socket = await openBoardSocket(board.id, userId);
+    try {
+      await socket.next();
+      const mutationId = crypto.randomUUID();
+      socket.send({ type: "card.create", mutationId, id: cardId, columnId, title: "Retried", position: "a1" });
+      let answer: Record<string, unknown>;
+      do answer = await socket.next(); while (answer.mutationId !== mutationId);
+      expect(answer).toEqual({ type: "error", mutationId, message: "That item already exists." });
+    } finally {
+      socket.close();
+    }
+    expect(await boardState(board.id, (sql) => sql.exec("SELECT title, position FROM cards WHERE id = ?", cardId).toArray()))
+      .toEqual([{ title: "Original", position: "a0" }]);
+  });
+});

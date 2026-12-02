@@ -440,25 +440,21 @@ export async function verifyPassword(password: string, stored: string): Promise<
 /**
  * Verifies `candidate` against `userId`'s stored password hash. Returns the exact
  * stored hash string on success so callers can use it in compare-and-set queries,
- * or `null` on any failure (missing user, malformed hash, mismatch). Never throws.
+ * or `null` when it does not match (missing user, malformed hash, mismatch). A D1
+ * failure throws, so it answers 500 rather than counting as a wrong password.
  */
 export async function verifyUserPassword(
   env: Env,
   userId: string,
   candidate: string,
 ): Promise<string | null> {
-  try {
-    const row = await env.DB.prepare(
-      "SELECT password_hash AS passwordHash FROM users WHERE id = ?",
-    )
-      .bind(userId)
-      .first<{ passwordHash: string }>();
-    if (!row?.passwordHash) return null;
-    const ok = await verifyPassword(candidate, row.passwordHash);
-    return ok ? row.passwordHash : null;
-  } catch {
-    return null;
-  }
+  const row = await env.DB.prepare(
+    "SELECT password_hash AS passwordHash FROM users WHERE id = ?",
+  )
+    .bind(userId)
+    .first<{ passwordHash: string }>();
+  if (!row?.passwordHash) return null;
+  return (await verifyPassword(candidate, row.passwordHash)) ? row.passwordHash : null;
 }
 
 /**
@@ -479,7 +475,7 @@ export function toSessionUser(row: SessionUserRow): SessionUser {
   return { ...row, hasPassword: row.hasPassword === 1 };
 }
 
-/** An unspent signup invite stops working this long after it was made, so a link that leaked long ago signs nobody up. */
+/** An unspent signup or workspace invite stops working this long after it was made, so a link that leaked long ago lets nobody in. */
 export const INVITE_TTL_MS = 7 * DAY_MS;
 
 /**
@@ -827,7 +823,7 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   await next();
 });
 
-/** Gates the invite routes. Runs after `requireAuth`, so no session is a 401. */
+/** Gates the instance Admin routes: signup invites, the GitHub App (`/github-app*`) and `/workspaces/all`. Runs after `requireAuth`, so no session is a 401. */
 export const requireAdmin = createMiddleware<AppEnv>(async (c, next) => {
   if (!isAdminEmail(c.env, c.get("user").email)) {
     return c.json({ error: "forbidden" } as const, 403);

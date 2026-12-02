@@ -63,8 +63,9 @@ export function columnRootCards(
   columnId: string,
   hierarchy: SubtaskHierarchy,
   cardsById: ReadonlyMap<string, Card> = new Map(state.cards.map((card) => [card.id, card])),
+  cards: readonly Card[] = columnCards(state, columnId),
 ): Card[] {
-  return columnCards(state, columnId).filter((card) => {
+  return cards.filter((card) => {
     const parentId = hierarchy.parentByChild.get(card.id);
     return parentId === undefined || cardsById.get(parentId)?.columnId !== card.columnId;
   });
@@ -237,6 +238,8 @@ export type CardFaceData = {
 
 export type BoardIndex = {
   cardsById: ReadonlyMap<string, Card>;
+  /** Each column's cards in position order (what `columnCards` answers); a column without cards has no entry. */
+  cardsByColumn: ReadonlyMap<string, Card[]>;
   faces: ReadonlyMap<string, CardFaceData>;
 };
 
@@ -261,6 +264,13 @@ export const cardFace = (index: BoardIndex, cardId: string): CardFaceData =>
  */
 export function buildBoardIndex(state: BoardState): BoardIndex {
   const cardsById = new Map(state.cards.map((card) => [card.id, card]));
+  const cardsByColumn = new Map<string, Card[]>();
+  for (const card of state.cards) {
+    const cards = cardsByColumn.get(card.columnId);
+    if (cards) cards.push(card);
+    else cardsByColumn.set(card.columnId, [card]);
+  }
+  for (const cards of cardsByColumn.values()) cards.sort(byPosition);
   const faces = new Map<string, CardFaceData>();
   const face = (cardId: string): CardFaceData => {
     let data = faces.get(cardId);
@@ -292,7 +302,7 @@ export function buildBoardIndex(state: BoardState): BoardIndex {
   for (const [cardId, joins] of joinsByCard) {
     face(cardId).labels = labelViews(joins, labelsById).map((view) => view.label);
   }
-  return { cardsById, faces };
+  return { cardsById, cardsByColumn, faces };
 }
 
 const isCompleted = (state: Pick<BoardState, "columns">, columnId: string): boolean =>

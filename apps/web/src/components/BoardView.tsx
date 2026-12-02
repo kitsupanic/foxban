@@ -809,7 +809,13 @@ export function BoardView({
   /** A root is shown when it matches or when a match lives anywhere beneath it. */
   const renderedRootsIn = useCallback(
     (columnId: string): Card[] => {
-      const roots = columnRootCards(state as BoardState, columnId, hierarchy, boardIndex?.cardsById);
+      const roots = columnRootCards(
+        state as BoardState,
+        columnId,
+        hierarchy,
+        boardIndex?.cardsById,
+        boardIndex && (boardIndex.cardsByColumn.get(columnId) ?? []),
+      );
       if (visible === null) return roots;
       return roots.filter((card) => visible.has(card.id) || filterContextIds.has(card.id));
     },
@@ -1237,7 +1243,7 @@ export function BoardView({
 
   const handleDragOver = ({ active, over }: DragOverEvent | DragMoveEvent) => {
     const next = state && over && active.data.current?.type === "card"
-      ? resolveCardDrop(state, hierarchy, String(active.id), String(over.id), pointerDropSideRef.current)?.hint ?? null
+      ? resolveCardDrop(state, hierarchy, String(active.id), String(over.id), pointerDropSideRef.current, boardIndex)?.hint ?? null
       : null;
     // Pointer moves fire constantly; an equal hint must not re-render the board.
     setDropHint(prev => (prev?.cardId === next?.cardId && prev?.placement === next?.placement ? prev : next));
@@ -1280,7 +1286,7 @@ export function BoardView({
       return;
     }
     const cardId = String(active.id);
-    const drop = resolveCardDrop(state, hierarchy, cardId, keyboardCardTargetRef.current ?? String(over.id), pointerDropSideRef.current);
+    const drop = resolveCardDrop(state, hierarchy, cardId, keyboardCardTargetRef.current ?? String(over.id), pointerDropSideRef.current, boardIndex);
     keyboardCardTargetRef.current = null;
     if (!drop) return;
     requestCardMove(cardId, drop);
@@ -1717,6 +1723,7 @@ export function BoardView({
               >
                 <div className="board-columns">
                 {columns.map((column) => {
+                  const cardsInColumn = boardIndex!.cardsByColumn.get(column.id) ?? [];
                   return (
                     <ColumnView
                       key={column.id}
@@ -1724,13 +1731,11 @@ export function BoardView({
                       dropHint={dropHint}
                       canManageColumns={canManageColumns}
                       cards={renderedRootsIn(column.id)}
-                      totalCardCount={columnCards(state, column.id).length}
+                      totalCardCount={cardsInColumn.length}
                       matchingCardCount={
                         visible === null
-                          ? columnCards(state, column.id).length
-                          : columnCards(state, column.id).filter((card) =>
-                              visible.has(card.id),
-                            ).length
+                          ? cardsInColumn.length
+                          : cardsInColumn.filter((card) => visible.has(card.id)).length
                       }
                       isFilterActive={isFilterActive}
                       index={boardIndex!}

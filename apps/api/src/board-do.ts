@@ -3258,15 +3258,25 @@ export class BoardDO extends DurableObject<Env> {
       checklistAfter?.first ?? "", checklistAfter?.id ?? "", checklistLimit + 1,
     ).toArray().map((row) => ({ ...row, done: row.done === 1 }));
     const checklist = takeWithinBytes(checklistRows, checklistLimit, 65_536);
-    const childRecords = family.childIds
-      .map((id) => this.taskSummary(id, input.board))
-      .filter((record): record is z.infer<typeof TaskSummarySchema> => record !== null)
-      .sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-      .filter((record) =>
-        subtasksAfter === null ||
-        record.position > subtasksAfter.first ||
-        (record.position === subtasksAfter.first && record.id > subtasksAfter.id)
-      );
+    // `childIds` is already in (position, id) order, so the cursor cuts it before any summary is built, and only
+    // one more summary than the page holds is built: that one says whether there is a next page.
+    const childPositions = new Map(
+      sql.exec<{ id: string; position: string }>(
+        "SELECT id, position FROM cards WHERE id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(family.childIds),
+      ).toArray().map((row) => [row.id, row.position]),
+    );
+    const childRecords: z.infer<typeof TaskSummarySchema>[] = [];
+    for (const id of family.childIds) {
+      if (childRecords.length > subtasksLimit) break;
+      const position = childPositions.get(id);
+      if (
+        position === undefined || (subtasksAfter !== null &&
+          (position < subtasksAfter.first || (position === subtasksAfter.first && id <= subtasksAfter.id)))
+      ) continue;
+      const record = this.taskSummary(id, input.board);
+      if (record !== null) childRecords.push(record);
+    }
     const summaries = takeWithinBytes(childRecords, subtasksLimit, 65_536);
     const lastComment = comments.at(-1);
     const lastChecklist = checklist.at(-1);
@@ -3814,11 +3824,13 @@ export class BoardDO extends DurableObject<Env> {
         result.restoredCard,
       );
     } catch (error) {
-      // A rejected write must not be broadcast: peers only receive committed mutations.
+      // A rejected write must not be broadcast: peers only receive committed mutations. A create whose id is
+      // already taken (a retry of one that landed) is a plain refusal, not SQLite's constraint text.
+      const detail = error instanceof Error ? error.message : "could not apply the mutation";
       this.sendDirective(ws, {
         type: "error",
         mutationId: parsed.data.mutationId,
-        message: error instanceof Error ? error.message : "could not apply the mutation",
+        message: detail.includes("UNIQUE constraint failed") ? "That item already exists." : detail,
       });
       return;
     }

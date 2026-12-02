@@ -208,6 +208,8 @@ describe("a creation that must not store anything", () => {
     try {
       const forged = await finishCreation(admin, "good-code", "some-other-state");
       expect(forged.headers.get("location")).toBe(failure);
+      // A made-up state leaves the setup in progress: its cookie is not cleared.
+      expect(forged.headers.get("set-cookie") ?? "").not.toContain("github_app_manifest_state");
 
       const start = await (await request("POST", "/github-app/manifest", {}, admin)).json<ManifestStart>();
       const noCookie = await request("GET", `/auth/github-app/manifest/callback?code=good-code&state=${stateOf(start)}`, undefined, admin);

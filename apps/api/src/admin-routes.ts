@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { setCookie } from "hono/cookie";
+import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import {
   adminEmails,
@@ -156,8 +156,11 @@ export const adminRouter = new Hono<AppEnv>()
     const fail = () => c.redirect(`${adminPage}?githubApp=error`);
     const state = c.req.query("state");
     const code = c.req.query("code");
-    const expected = takeFlowCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE);
-    if (!state || !code || !expected || state !== expected || !(await canCreateGitHubApp(c.env))) return fail();
+    // Read, not taken: a made-up `state` (a cross-site navigation) must leave the setup in progress, its cookie included.
+    const expected = getCookie(c, hostCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE).name);
+    if (!state || !expected || state !== expected) return fail();
+    takeFlowCookie(c, GITHUB_APP_MANIFEST_STATE_COOKIE);
+    if (!code || !(await canCreateGitHubApp(c.env))) return fail();
     try {
       return (await createInstanceGitHubApp(c.env, code)) ? c.redirect(`${adminPage}?githubApp=created`) : fail();
     } catch {
