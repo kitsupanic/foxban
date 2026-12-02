@@ -31,7 +31,7 @@ const bundle = () =>
   }) as unknown as PreparedCardTransferBundle;
 
 type Step =
-  | "receipt" | "prepare" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
+  | "receipt" | "columns" | "prepare" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
   | "sourceLinks" | "destinationLinks" | "writePullRequest" | "writeBranch";
 type Answer = Reply<any> | "throw" | boolean | object | null;
 const noLinks = { pullRequests: [], branches: [] };
@@ -57,6 +57,7 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
     development: () => answer("destinationLinks", noLinks),
     writePullRequest: (write) => (seen.writes.push(write), answer("writePullRequest", true)),
     writeBranch: (write) => (seen.writes.push(write), answer("writeBranch", true)),
+    columnIds: () => answer("columns", ["col"]),
     receipt: () => answer("receipt", r(404)),
     abort: () => answer("abort", r(200, { aborted: true, receipt: { ...receipt, taskNumber: -1 } })),
     stageAttachment: () => answer("stage", r(200)),
@@ -75,7 +76,7 @@ const compensationFailed = refused(500, "transfer compensation failed; retry req
 /** What finishing a committed operation calls: the source's late links (none here, so the destination is not read), then finalize. */
 const finishing: Step[] = ["sourceLinks", "finalize"];
 const lateBranch = { pullRequests: [], branches: [{ repositoryId: 9, repository: "o/r", name: "b", url: "https://x.example/b", sha: "a".repeat(40), message: "m", committedAt: 3 }] };
-const full: Step[] = ["receipt", "prepare", "stage", "copy", "import", ...finishing];
+const full: Step[] = ["receipt", "columns", "prepare", "stage", "copy", "import", ...finishing];
 const compensated = (failedAt: Step, ...after: Step[]): Step[] => [...full.slice(0, full.indexOf(failedAt) + 1), "abort", ...after];
 
 describe("CardTransfer.run", () => {
@@ -94,14 +95,21 @@ describe("CardTransfer.run", () => {
     // Pinned as-is: any other lookup failure reads as "no receipt yet".
     { name: "receipt lookup errors: carries on", inject: { receipt: r(500) }, outcome: moved, calls: full },
 
+    // Destination column: a deleted one refuses before prepare copies anything; an unreadable board leaves it to import
+    // Compensated: a retry of an attempt killed mid-copy may still hold the source lock, so the fence aborts the id and the lock is released.
+    { name: "destination column deleted: refused before prepare, fenced and the source lock released", inject: { columns: ["other"] }, outcome: refused(400, "destination column not found", TRANSFER_TERMINAL_CODE), calls: ["receipt", "columns", "abort", "release"] },
+    { name: "destination column deleted, release fails: retryable", inject: { columns: ["other"], release: r(500) }, outcome: compensationFailed, calls: ["receipt", "columns", "abort", "release"] },
+    { name: "destination columns unreadable: carries on", inject: { columns: "throw" }, outcome: moved, calls: full },
+    { name: "destination board deleted: left to prepare and import", inject: { columns: null }, outcome: moved, calls: full },
+
     // Prepare
-    { name: "prepare: card not found", inject: { prepare: r(404) }, outcome: refused(404, "not found"), calls: ["receipt", "prepare"] },
-    { name: "prepare: forbidden", inject: { prepare: r(403) }, outcome: refused(403, "forbidden"), calls: ["receipt", "prepare"] },
-    { name: "prepare: access changing", inject: { prepare: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", "access_change_pending"), calls: ["receipt", "prepare"] },
-    { name: "prepare: terminal conflict", inject: { prepare: r(409, { error: "transfer id already used for another card", code: TRANSFER_TERMINAL_CODE }) }, outcome: refused(409, "transfer id already used for another card", TRANSFER_TERMINAL_CODE), calls: ["receipt", "prepare"] },
-    { name: "prepare: card has links", inject: { prepare: r(409, { error: "remove card links before transferring" }) }, outcome: refused(409, "remove card links before transferring"), calls: ["receipt", "prepare"] },
-    { name: "prepare: locked by another transfer", inject: { prepare: r(409, { error: "whatever" }) }, outcome: refused(409, "card transfer already in progress"), calls: ["receipt", "prepare"] },
-    { name: "prepare: other failure", inject: { prepare: r(500) }, outcome: refused(500, "could not prepare card transfer"), calls: ["receipt", "prepare"] },
+    { name: "prepare: card not found", inject: { prepare: r(404) }, outcome: refused(404, "not found"), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: forbidden", inject: { prepare: r(403) }, outcome: refused(403, "forbidden"), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: access changing", inject: { prepare: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", "access_change_pending"), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: terminal conflict", inject: { prepare: r(409, { error: "transfer id already used for another card", code: TRANSFER_TERMINAL_CODE }) }, outcome: refused(409, "transfer id already used for another card", TRANSFER_TERMINAL_CODE), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: card has links", inject: { prepare: r(409, { error: "remove card links before transferring" }) }, outcome: refused(409, "remove card links before transferring"), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: locked by another transfer", inject: { prepare: r(409, { error: "whatever" }) }, outcome: refused(409, "card transfer already in progress"), calls: ["receipt", "columns", "prepare"] },
+    { name: "prepare: other failure", inject: { prepare: r(500) }, outcome: refused(500, "could not prepare card transfer"), calls: ["receipt", "columns", "prepare"] },
 
     // Attachments (a compensated failure: the fence aborted the id and the lock was released, so the refusal is terminal)
     { name: "stage fails: fence and release", inject: { stage: r(500) }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
@@ -114,19 +122,19 @@ describe("CardTransfer.run", () => {
       name: "too many attachments: refused before staging",
       inject: { prepare: r(200, { bundle: { ...bundle(), attachments: Array.from({ length: MAX_TRANSFER_ATTACHMENTS + 1 }, (_, i) => ({ id: `a${i}`, contentType: "image/png", size: 1, objectKey: `src/a${i}` })) } }) },
       outcome: refused(409, `This card has too many attachments to move (${MAX_TRANSFER_ATTACHMENTS} max). Delete some first.`, TRANSFER_TERMINAL_CODE),
-      calls: ["receipt", "prepare", "abort", "release"],
+      calls: ["receipt", "columns", "prepare", "abort", "release"],
     },
     {
       name: "attachments too large: refused before staging",
       inject: { prepare: r(200, { bundle: { ...bundle(), attachments: [0, 1].map((i) => ({ id: `a${i}`, contentType: "image/png", size: MAX_TRANSFER_ATTACHMENT_BYTES / 2 + i, objectKey: `src/a${i}` })) } }) },
       outcome: refused(409, "This card's attachments are too large to move (1 GiB max). Delete some first.", TRANSFER_TERMINAL_CODE),
-      calls: ["receipt", "prepare", "abort", "release"],
+      calls: ["receipt", "columns", "prepare", "abort", "release"],
     },
     {
       name: "bundle too large: refused before staging",
       inject: { prepare: r(200, { bundle: { ...bundle(), comments: [{ body: "x".repeat(MAX_TRANSFER_BUNDLE_CHARS) }] } }) },
       outcome: refused(409, "This card has too much history to move. Delete some comments first.", TRANSFER_TERMINAL_CODE),
-      calls: ["receipt", "prepare", "abort", "release"],
+      calls: ["receipt", "columns", "prepare", "abort", "release"],
     },
 
     // Import

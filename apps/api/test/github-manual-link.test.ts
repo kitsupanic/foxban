@@ -207,15 +207,15 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board)).toEqual([]);
   });
 
-  // ADR 0110: the stored name is stale after a quiet rename, so a URL with the new name falls back to the picked repo,
-  // whose live name must match the URL.
+  // ADR 0110: the stored name is stale after a quiet rename, so a URL with the new name is linked through the picked
+  // repo, whose live name must match the URL.
   it("links a URL with a renamed repo's new name through the picked repo, and refuses another repo's URL", async () => {
     const board = await newBoard(2);
     await connect(REPO_ID, `${OWNER}/old-api`);
     github.renamed.set(REPO_ID, REPO_NAME);
     pulls.set(7, { title: "Pasted by its new name" });
 
-    // First, while the stored name is still the old one, so this goes through the fallback.
+    // First, while the stored name is still the old one, so the URL's name matches no stored row.
     expect((await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/7`, repositoryId: REPO_ID })).status).toBe(200);
     expect(await pullRequestsOn(board, 0)).toEqual([expect.objectContaining({ number: 7, title: "Pasted by its new name" })]);
 
@@ -224,6 +224,22 @@ describe("linking a pull request by hand", () => {
     expect(stranger.status).toBe(409);
     expect(await stranger.json()).toMatchObject({ code: "wrong_repository" });
     expect(await pullRequestsOn(board, 1)).toEqual([]);
+  });
+
+  // Stored names are not unique: a repo renamed away keeps the old name until its next event, so a URL's name can
+  // match that stale row. The picked repo is found by id, never by such a name.
+  it("links through the picked repo when another connected repo still holds the URL's name as a stale one", async () => {
+    const board = await newBoard();
+    await connect();
+    // Written directly: an event or backfill for it would heal the name. Below REPO_ID, so a by-name scan meets it first.
+    await env.DB.prepare("INSERT INTO github_repos (repo_id, installation_id, full_name, connected_at) VALUES (50, ?, ?, ?)")
+      .bind(installation().id, REPO_NAME, Date.now())
+      .run();
+    pulls.set(9, { title: "In the picked repo" });
+
+    expect((await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/9`, repositoryId: REPO_ID })).status).toBe(200);
+    expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ repositoryId: REPO_ID, number: 9 })]);
+    await env.DB.prepare("DELETE FROM github_repos WHERE repo_id = 50").run();
   });
 
   it("is repeatable: the same link twice leaves one row", async () => {

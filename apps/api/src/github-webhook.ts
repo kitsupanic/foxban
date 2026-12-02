@@ -196,8 +196,16 @@ export async function handleGitHubWebhook(env: Env, request: Request, ctx: Pick<
   const event = request.headers.get("x-github-event");
   try {
     // A branch event reads GitHub up to three times in a row, which can pass the 10 s GitHub waits. It then hangs up,
-    // and the runtime would cancel the unfinished writes and the repair below; held open here, both still run (ADR 0113).
-    const work = Promise.resolve(dispatch(env, app, event, payload));
+    // and the runtime would cancel the unfinished writes and the repair; both are inside the promise held open here,
+    // so both still run (ADR 0113). `repairLater` never throws, so the answer below is the same either way.
+    const work = (async () => {
+      try {
+        return await dispatch(env, app, event, payload);
+      } catch (error) {
+        if (!(error instanceof z.ZodError)) await repairLater(env, event, payload);
+        throw error;
+      }
+    })();
     ctx.waitUntil(work.then(() => undefined, () => undefined));
     const result = await work;
     // Connecting repos queued their backfill; it runs after the answer (GitHub allows 10 s), and the cron finishes what does not fit.
@@ -205,7 +213,6 @@ export async function handleGitHubWebhook(env: Env, request: Request, ctx: Pick<
     return Response.json({ result });
   } catch (error) {
     if (error instanceof z.ZodError) return Response.json({ error: "unexpected payload" }, { status: 400 });
-    await repairLater(env, event, payload);
     if (error instanceof GitHubApiError) return Response.json({ error: "could not reach GitHub" }, { status: 502 });
     throw error;
   }

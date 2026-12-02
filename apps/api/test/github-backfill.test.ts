@@ -596,8 +596,14 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
     expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2" }]);
 
     await drainBackfill(env, OPS_CEILING, 1);
-    // The page before the resume point is read again (the list may have shifted), and the resume page despite the cap.
-    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc", "open page 2 created desc"]);
+    // The page before the resume point is read again (the list may have shifted). It alone spent the cap, so the drain
+    // stops there and marks it read: a drain parses one page, never two.
+    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc"]);
+    expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "open:2:overlap-read" });
+
+    // The next drain starts at the resume page, without the overlap, and reads it despite the cap.
+    await drainBackfill(env, OPS_CEILING, 1);
+    expect(fake.pullRequests.slice(2)).toEqual(["open page 2 created desc"]);
     expect(await prNumbers(board)).toEqual([1]);
     expect((await queue())[0]).toMatchObject({ attempts: 0, cursor: "closed:1" });
 
@@ -638,9 +644,56 @@ describe("the drain's byte budget (the free plan's CPU limit)", () => {
     // Then they take turns.
     await drainBackfill(env, OPS_CEILING, 1);
     expect(await queue()).toEqual([
-      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "closed:1" },
+      { id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:2:overlap-read" },
       { id: SMALL_ID, attempts: 0, at: expect.any(Number), cursor: "closed:1" },
     ]);
+  });
+
+  it("parses only the overlap page in a resumed drain when that page alone reaches the cap, and moves on in the next", async () => {
+    const board = await newBoard(1);
+    // 75 open PRs, pages of 30, 30 and 15, newest first. Page 2's PRs carry long bodies: page 1 and the start of page 2
+    // fit a fresh drain's cap, page 2 alone passes it. The oldest PR, on page 3, names the card.
+    fake.pulls = Array.from({ length: 75 }, (_, index): FakePull => ({
+      number: index + 1,
+      title: index === 0 ? `${board.key}-1 oldest` : "open",
+      state: "open",
+      updated: daysAgo(1 + index),
+      body: index >= 15 && index < 45 ? "x".repeat(2000) : undefined,
+      repo: REPO_NAME,
+    }));
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await enqueueBackfill(env, [REPO_ID]);
+    const cap = 20_000;
+
+    await drainBackfill(env, OPS_CEILING, cap);
+    expect(fake.pullRequests).toEqual(["open page 1 created desc", "open page 2 created desc"]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:3" }]);
+
+    // The resumed drain re-reads page 2 and stops: parsing page 3 too would put it past the cap (the CPU limit).
+    await drainBackfill(env, OPS_CEILING, cap);
+    expect(fake.pullRequests.slice(2)).toEqual(["open page 2 created desc"]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, at: expect.any(Number), cursor: "open:3:overlap-read" }]);
+
+    // The next one starts at page 3, so the repo still finishes.
+    await drainBackfill(env, OPS_CEILING, cap);
+    expect(fake.pullRequests.slice(3)).toEqual(["open page 3 created desc", "closed page 1 updated desc"]);
+    expect(await prNumbers(board)).toEqual([1]);
+    expect(await queue()).toEqual([]);
+  });
+
+  it("reads every branch when a run resumed from an overlap-read cursor reaches the branch phase", async () => {
+    const board = await newBoard(1);
+    fake.pulls = [];
+    // Uppercase task keys sort before "overlap-read": a PR cursor's `after` leaking into the branch phase skipped them.
+    fake.branches = [{ name: `${board.key}-1-login`, sha: "a".repeat(40) }];
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    await connectRepos(env, 7, [{ id: REPO_ID, fullName: REPO_NAME, private: false }]);
+    await env.DB.exec(`INSERT INTO github_backfill_queue(repo_id, queued_at, run_after, attempts, cursor) VALUES (${REPO_ID}, 1, 0, 0, 'open:2:overlap-read')`);
+
+    await drainBackfill(env);
+    expect(await branchNames(board)).toEqual([`${board.key}-1-login`]);
+    expect(await queue()).toEqual([]);
   });
 
   it("starts over when the repo is queued again while it waits to resume", async () => {
@@ -687,9 +740,14 @@ describe("the drain's time budget (waitUntil is cut off around 30 s)", () => {
     expect(fake.pullRequests).toEqual(["open page 1 created desc"]);
     expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "open:2" }]);
 
-    // The page before the resume point is read again, and the resume page whatever the time, so the drain moves on.
+    // The page before the resume point is read again; it alone used the time, so the drain stops and marks it read.
     await drainBackfill(env);
-    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc", "open page 2 created desc"]);
+    expect(fake.pullRequests.slice(1)).toEqual(["open page 1 created desc"]);
+    expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "open:2:overlap-read" }]);
+
+    // The next drain reads the resume page whatever the time, so the drain moves on.
+    await drainBackfill(env);
+    expect(fake.pullRequests.slice(2)).toEqual(["open page 2 created desc"]);
     expect(await prNumbers(board)).toEqual([1]);
     expect(await queue()).toEqual([{ id: REPO_ID, attempts: 0, cursor: "closed:1" }]);
 

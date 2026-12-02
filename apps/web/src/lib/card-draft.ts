@@ -108,6 +108,10 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
       if (diff.title === undefined && diff.description === undefined) return null;
       return { type: "card.update", mutationId, id: card.id, ...diff };
     },
+    // A card moved to another board or purged is still acked: the server's UPDATE matched no row.
+    // Archived is still on this board, so that save did apply.
+    confirm: (board, { entityId }) =>
+      !!board && (board.cards.some((card) => card.id === entityId) || board.archivedCards.some((card) => card.id === entityId)),
     onAccepted: ({ draftTitle, draftDescription }, mutationId) => {
       const { title: sentTitle, description: sentDescription } = attemptDiffs.get(mutationId) ?? {};
       attemptDiffs.clear();
@@ -131,7 +135,7 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
       rejected: "Server rejected save.",
       unverified: "Sync could not verify save. You can retry sending.",
       "not-connected": "Not connected — changes won't send.",
-      "accepted-gone": "Server rejected save.", // unreachable: no `confirm`
+      "accepted-gone": "This card is no longer on this board — the save did not apply.",
     },
   });
   let lane = composerLane(saveOp.getState(), retried, recoveryError);
@@ -294,6 +298,8 @@ export function useCardDraft(
     attachmentView: AttachmentView;
     keepsOpen: () => boolean;
     close: () => void;
+    /** False while the dialog is kept open on a card that left the active list: an archived row's description is "" (ADR 0089). */
+    follows: boolean;
   },
 ) {
   const latest = useRef(live);
@@ -326,8 +332,8 @@ export function useCardDraft(
   }, [scope, seed]);
   const state = useSyncExternalStore(core.subscribe, core.getState, core.getState);
   useEffect(() => {
-    core.followCard();
-  }, [core, live.card.title, live.card.description]);
+    if (live.follows) core.followCard();
+  }, [core, live.follows, live.card.title, live.card.description]);
   const { getState, subscribe, hasWork, followCard, ...actions } = core;
   // `state` is as of this render; `current` reads the live state for callbacks that outlive it.
   return { ...state, ...actions, current: getState };

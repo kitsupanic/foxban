@@ -3,7 +3,7 @@ import { scheduler } from "node:timers/promises";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
-import { ACCESS_CHANGE_ABORT, AccessChangeConflict, pruneAccessChanges, pruneWorkspaceInvites, recoverAccessChanges, runAccessChange } from "../src/access-changes";
+import { ACCESS_CHANGE_ABORT, AccessChangeConflict, pruneAccessChanges, pruneSignupInvites, pruneWorkspaceInvites, recoverAccessChanges, runAccessChange } from "../src/access-changes";
 import { sha256Hex, type SessionUser } from "../src/auth";
 import type { BoardDO } from "../src/board-do";
 import worker from "../src/index";
@@ -1409,6 +1409,31 @@ describe("access change journal", () => {
     const left = await env.DB.prepare("SELECT id FROM workspace_invites WHERE workspace_id=? ORDER BY id").bind(`${tag}-workspace`).all<{ id: string }>();
     expect(left.results.map((row) => row.id)).toEqual(["expired-recently", "live", "revoked-recently"].map((name) => `${tag}-${name}`));
     await env.DB.prepare("DELETE FROM workspace_invites WHERE workspace_id=?").bind(`${tag}-workspace`).run();
+  });
+
+  it("prunes signup invites left unused over thirty days past expiry, and keeps used ones", async () => {
+    const DAY = 86_400_000;
+    const now = Date.now();
+    const tag = crypto.randomUUID();
+    // Seven days to expire, thirty more kept.
+    const insert = (name: string, createdAt: number, usedAt: number | null) =>
+      env.DB.prepare("INSERT INTO invites(token_hash,created_by,created_at,used_by,used_at) VALUES(?,?,?,?,?)").bind(
+        `${tag}-${name}`,
+        tag,
+        createdAt,
+        usedAt === null ? null : "signer",
+        usedAt,
+      );
+    await env.DB.batch([
+      insert("unused-long-expired", now - 38 * DAY, null),
+      insert("unused-recently-expired", now - 36 * DAY, null),
+      insert("used-long-ago", now - 90 * DAY, now - 89 * DAY),
+      insert("live", now - DAY, null),
+    ]);
+    await pruneSignupInvites(env, now);
+    const left = await env.DB.prepare("SELECT token_hash AS id FROM invites WHERE created_by=? ORDER BY token_hash").bind(tag).all<{ id: string }>();
+    expect(left.results.map((row) => row.id)).toEqual(["live", "unused-recently-expired", "used-long-ago"].map((name) => `${tag}-${name}`));
+    await env.DB.prepare("DELETE FROM invites WHERE created_by=?").bind(tag).run();
   });
 
   it("sends an operation that is still pending to the back of the recovery queue, like one that throws", async () => {

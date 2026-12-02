@@ -337,3 +337,107 @@ describe("adding oneself to a board", () => {
     expect(await candidates(`?email=${encodeURIComponent(peer.email)}`)).toEqual([peer.id]);
   });
 });
+
+describe("a loop of board grants that leads back to someone losing workspace access (ADR 0115)", () => {
+  const setRole = (by: Person, workspaceId: string, who: Person, role: "admin" | "member") =>
+    request(`/workspaces/${workspaceId}/members/${who.id}`, "PATCH", { role, operationId: crypto.randomUUID() }, by.cookie);
+  const grant = async (by: Person, board: Board, who: Person) =>
+    expect((await post(`/boards/${board.id}/members`, { userId: who.id, operationId: crypto.randomUUID() }, by.cookie)).status).toBe(200);
+  const grantedBy = (boardId: string, userId: string) =>
+    env.DB.prepare("SELECT granted_by AS grantedBy FROM board_members WHERE board_id=? AND user_id=?").bind(boardId, userId).first();
+
+  /** `owner` runs the workspace and made two Private boards in it; `a` is an admin there, `b` and `c` plain members. */
+  async function team() {
+    const owner = await person();
+    const a = await person();
+    const b = await person();
+    const c = await person();
+    const workspace = await createWorkspace(owner);
+    expect((await post(`/workspaces/${workspace}/members`, { userId: a.id, role: "admin", operationId: crypto.randomUUID() }, owner.cookie)).status).toBe(200);
+    await add(owner, workspace, b);
+    await add(owner, workspace, c);
+    const boards = [await createBoard(owner, workspace, "restricted"), await createBoard(owner, workspace, "restricted")] as const;
+    return { owner, a, b, c, workspace, boards };
+  }
+
+  for (const lose of ["removed", "demoted"] as const) {
+    it(`takes A's row that B granted back once A is ${lose}, and keeps B's`, async () => {
+      const { owner, a, b, workspace, boards } = await team();
+      for (const board of boards) {
+        // A opens the Private boards as an admin, adds B, and B adds A back: neither is a self-add.
+        await grant(a, board, b);
+        await grant(b, board, a);
+        expect(await grantedBy(board.id, b.id)).toEqual({ grantedBy: a.id });
+        expect(await grantedBy(board.id, a.id)).toEqual({ grantedBy: b.id });
+      }
+      const live = await connect(a, boards[0].id);
+      expect(live.status).toBe(101);
+
+      const operationId = crypto.randomUUID();
+      const change = () =>
+        lose === "removed"
+          ? del(`/workspaces/${workspace}/members/${a.id}`, { operationId }, owner.cookie)
+          : request(`/workspaces/${workspace}/members/${a.id}`, "PATCH", { role: "member", operationId }, owner.cookie);
+      const first = await change();
+      expect(first.status).toBe(200);
+
+      expect(await closeCode(live.closed)).toBe(4010);
+      for (const board of boards) {
+        expect(await surfacesFor(a, board)).toEqual(CLOSED);
+        expect((await boardRows(board.id, a.id)).results).toEqual([]);
+        // B's row came from A but is B's: a grant someone chose to give survives the granter's removal (ADR 0066).
+        expect(await surfacesFor(b, board)).toEqual(OPENS);
+        expect(await grantedBy(board.id, b.id)).toEqual({ grantedBy: a.id });
+      }
+      // A lost response's retry replays the recorded answer and changes nothing.
+      const replay = await change();
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toEqual(await first.json());
+      expect((await boardRows(boards[0].id, b.id)).results).toEqual([{ role: "member" }]);
+    });
+  }
+
+  it("takes A's row at the end of a longer loop, A to B to C and back to A", async () => {
+    const { owner, a, b, c, workspace, boards: [board] } = await team();
+    await grant(a, board, b);
+    await grant(b, board, c);
+    await grant(c, board, a);
+
+    expect((await setRole(owner, workspace, a, "member")).status).toBe(200);
+    expect(await surfacesFor(a, board)).toEqual(CLOSED);
+    expect(await surfacesFor(b, board)).toEqual(OPENS);
+    expect(await surfacesFor(c, board)).toEqual(OPENS);
+
+    // Made admin again, A opens the board as one, is added back by C, and loses it again when removed.
+    expect((await setRole(owner, workspace, a, "admin")).status).toBe(200);
+    await grant(c, board, a);
+    expect((await removeFromWorkspace(owner, workspace, a)).status).toBe(200);
+    expect(await surfacesFor(a, board)).toEqual(CLOSED);
+  });
+
+  it("keeps A's row from someone whose own access does not come from A", async () => {
+    const { owner, a, c, workspace, boards: [board] } = await team();
+    // The creator's own seat is no grant, so C's access ends with the creator, not with A.
+    await grant(owner, board, c);
+    await grant(c, board, a);
+
+    expect((await removeFromWorkspace(owner, workspace, a)).status).toBe(200);
+    expect(await surfacesFor(a, board)).toEqual(OPENS);
+    expect(await grantedBy(board.id, a.id)).toEqual({ grantedBy: c.id });
+  });
+
+  it("follows a loop of grants that does not pass through A to its end, and keeps A's row", async () => {
+    const { owner, a, b, c, workspace, boards: [board] } = await team();
+    // B and C granted each other: the creator adds B, B adds C, the creator takes B off, and C adds B back.
+    await grant(owner, board, b);
+    await grant(b, board, c);
+    expect((await del(`/boards/${board.id}/members/${b.id}`, { operationId: crypto.randomUUID() }, owner.cookie)).status).toBe(200);
+    await grant(c, board, b);
+    expect(await grantedBy(board.id, b.id)).toEqual({ grantedBy: c.id });
+    expect(await grantedBy(board.id, c.id)).toEqual({ grantedBy: b.id });
+    await grant(b, board, a);
+
+    expect((await removeFromWorkspace(owner, workspace, a)).status).toBe(200);
+    expect(await surfacesFor(a, board)).toEqual(OPENS);
+  });
+});

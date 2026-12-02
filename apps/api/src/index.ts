@@ -706,8 +706,18 @@ const app = new Hono<AppEnv>()
       try {
         await c.env.DB.batch([updateStmt, deleteLeaseStmt, verifyStmt]);
       } catch {
-        await rollback();
-        return c.json({ error: "conflict updating avatar" } as const, 409);
+        // The batch may have committed though the Worker saw an error: deleting the object then would leave the
+        // user pointing at nothing, so only a version that did not land is rolled back. Unknown keeps the object:
+        // the reconcile sweep deletes it if it is nobody's avatar.
+        const landed = await c.env.DB.prepare("SELECT avatar_version AS version FROM users WHERE id = ?")
+          .bind(user.id)
+          .first<{ version: string | null }>()
+          .then((row) => row?.version === newVersion, () => null);
+        if (landed === null) return c.json({ error: "could not confirm the avatar update; please retry" } as const, 503);
+        if (!landed) {
+          await rollback();
+          return c.json({ error: "conflict updating avatar" } as const, 409);
+        }
       }
     } catch (err) {
       await rollback();
@@ -1384,20 +1394,18 @@ const app = new Hono<AppEnv>()
       if (reference.owner === null && repositoryId === undefined) {
         return c.json({ code: "repository_required", error: "Pick the repository this pull request is in." } as const, 400);
       }
-      // A connected repo renamed on GitHub keeps its old stored name until its next event, so a URL with the new name
-      // misses by name: fall back to the picked repo by id. The live-name check below refuses a URL of another repo.
+      // The picked repo is found by id: stored names go stale on a rename and are not unique, so a URL's name could
+      // land on another row. The live-name check below refuses a URL of another repo. Without a pick, the URL's name.
       const repository =
-        (reference.owner !== null ? await findConnectedRepo(c.env, { fullName: `${reference.owner}/${reference.repo}` }) : null) ??
-        (repositoryId !== undefined ? await findConnectedRepo(c.env, { id: repositoryId }) : null);
+        repositoryId !== undefined
+          ? await findConnectedRepo(c.env, { id: repositoryId })
+          : await findConnectedRepo(c.env, { fullName: `${reference.owner}/${reference.repo}` });
       if (!repository) {
         // No repo picked: while any is connected, ask for it rather than call the URL's repo not connected.
         if (reference.owner !== null && repositoryId === undefined && (await listConnectedRepos(c.env)).length > 0) {
           return c.json({ code: "repository_required", error: "Pick the repository this pull request is in." } as const, 400);
         }
         return c.json({ code: "repo_not_connected", error: "That repository is not connected to foxban." } as const, 409);
-      }
-      if (repositoryId !== undefined && repositoryId !== repository.id) {
-        return c.json({ code: "wrong_repository", error: "The pull request is in a different repository." } as const, 409);
       }
 
       let read: Awaited<ReturnType<typeof readPullRequest>>;

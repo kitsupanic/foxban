@@ -79,11 +79,18 @@ function touchedCards(sql: SqlStorage, message: ClientMessage): Touched {
       return { written: [], swept: "board" };
 
     case "column.delete":
-      // Every active card in this column leaves with it.
+      // Every active card in this column leaves with it, and only a locked one refuses: one query finds one,
+      // not a lock read per card of a big column.
       return {
         written: [],
         swept: sql
-          .exec<{ id: string }>("SELECT id FROM cards WHERE column_id = ? AND archived_at IS NULL", message.id)
+          .exec<{ id: string }>(
+            `SELECT cards.id AS id FROM cards
+               JOIN card_transfer_locks ON card_transfer_locks.card_id = cards.id
+              WHERE cards.column_id = ? AND cards.archived_at IS NULL
+              LIMIT 1`,
+            message.id,
+          )
           .toArray().map((row) => row.id),
       };
 

@@ -32,6 +32,8 @@ export interface SourceParticipant {
 
 export interface DestinationParticipant {
   receipt(): Promise<Reply<ErrorBody & { receipt?: CardTransferReceipt }>>;
+  /** The board's column ids; null when the board was deleted. Throws when the board cannot answer. */
+  columnIds(): Promise<string[] | null>;
   /** Fence the operation: answers the committed receipt, or records an abort tombstone. */
   abort(): Promise<Reply<ErrorBody & { committed?: boolean; aborted?: boolean; receipt?: CardTransferReceipt }>>;
   stageAttachment(attachment: { id: string; contentType: string; size: number; objectKey: string }): Promise<Reply>;
@@ -205,6 +207,14 @@ export async function run(
     return finish(existing.body.receipt);
   }
 
+  // A deleted column would only refuse at import, after every attachment was copied: one read refuses it first.
+  // Compensated like an import refusal: a retry of an attempt killed mid-copy may still hold the source lock, which only
+  // the fence-then-release frees. An unreadable or deleted board is left to prepare and import to answer.
+  const columnIds = await destination.columnIds().catch(() => null);
+  if (columnIds !== null && !columnIds.includes(destinationColumnId)) {
+    return compensate({ kind: "refused", status: 400, error: "destination column not found" });
+  }
+
   const prepared = await source.prepare();
   if (!ok(prepared) || !prepared.body.bundle) return prepareRefusal(prepared);
   const bundle = prepared.body.bundle;
@@ -306,6 +316,7 @@ export function boardDestination(env: Env, ids: TransferIds, userId?: string): D
     development: () => client.cardDevelopment(ids.cardId),
     writePullRequest: (write) => client.writePullRequest(write),
     writeBranch: (write) => client.writeBranch(write),
+    columnIds: async () => (await client.transferOptions())?.map((column) => column.id) ?? null,
     receipt: () => board.receipt(operation),
     abort: () => board.abort(operation),
     stageAttachment: (attachment) => client.stageAttachment(userId, attachment),

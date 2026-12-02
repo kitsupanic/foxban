@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 
-import { adminEmails, boardManageSql, boardOpenSql, canManageBoard, canOpenBoard, isAdminEmail, requireAuth, sha256Hex, type AppEnv, type SessionUser } from "./auth";
+import { adminEmails, boardManageSql, boardOpenSql, canManageBoard, canOpenBoard, INVITE_TTL_MS, isAdminEmail, requireAuth, sha256Hex, type AppEnv, type SessionUser } from "./auth";
 import { boardClient } from "./board-client";
 import { stableStringify } from "./mcp-contract";
 
@@ -289,6 +289,27 @@ const OWNER_IN_WORKSPACE = `EXISTS(SELECT 1 FROM boards ob JOIN workspace_member
  */
 const REMOVE_AUTHORITY = `EXISTS(SELECT 1 FROM workspace_members x
   WHERE x.workspace_id=? AND x.user_id=? AND (x.role='admin' OR x.user_id=?))`;
+
+/**
+ * Deletes `userId`'s rows on the workspace's boards whose chain of granters leads back to them (ADR 0115): their row
+ * was added by G1, G1's row on that board by G2, and so on until the chain reaches `userId`. Without it a mutual grant
+ * (A adds B, B adds A) keeps A's boards open after the workspace access that let A grant them is gone. A chain that ends
+ * at a row without a granter (a creator or move seat, or one from before migration 0035) or at someone with no row on
+ * the board stays: that access is not A's (ADR 0066). UNION, not UNION ALL, ends a loop that does not pass through
+ * `userId`. `demotion` applies it only while the target is still an admin, as the demotion's other deletes are.
+ */
+function grantLoopDelete(env: Env, workspaceId: string, userId: string, demotion: boolean): D1PreparedStatement {
+  return env.DB.prepare(
+    `WITH RECURSIVE chain(board_id,granter) AS (
+       SELECT bm.board_id,bm.granted_by FROM board_members bm JOIN boards b ON b.id=bm.board_id
+        WHERE bm.user_id=? AND b.workspace_id=? AND bm.granted_by IS NOT NULL
+       UNION
+       SELECT g.board_id,g.granted_by FROM chain c JOIN board_members g ON g.board_id=c.board_id AND g.user_id=c.granter
+        WHERE c.granter<>? AND g.granted_by IS NOT NULL)
+     DELETE FROM board_members WHERE user_id=? AND board_id IN (SELECT board_id FROM chain WHERE granter=?)
+       ${demotion ? "AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')" : ""}`,
+  ).bind(userId, workspaceId, userId, userId, userId, ...(demotion ? [workspaceId, userId] : []));
+}
 
 /**
  * An invitation is only as good as the admin who issued it: it stops working when
@@ -752,12 +773,13 @@ function commitStatements(
         // demotion in the source can no longer reach once the board has left; so it goes with the move (ADR 0113).
         env.DB.prepare(`DELETE FROM board_members WHERE board_id=? AND role='manager' AND user_id<>?`).bind(boardId, op.actorId),
         // Not for an admin of the destination, who manages the board there through that role: a seat would outlive it.
+        // A seat is the move's, not a grant, so a row it upgrades loses its granter (ADR 0115).
         ...(payload.grantManager
           ? [
               env.DB.prepare(
                 `INSERT INTO board_members(board_id,user_id,role)
                  SELECT ?,?,'manager' WHERE NOT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')
-                 ON CONFLICT(board_id,user_id) DO UPDATE SET role='manager'`,
+                 ON CONFLICT(board_id,user_id) DO UPDATE SET role='manager',granted_by=NULL`,
               ).bind(boardId, op.actorId, destination, op.actorId),
             ]
           : []),
@@ -856,6 +878,8 @@ function commitStatements(
                     AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
                     AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')`,
               ).bind(userId, workspaceId, workspaceId, userId),
+              // And the rows granted back to them through someone they granted, which outlive the role the same way.
+              grantLoopDelete(env, workspaceId, userId, true),
             ]
           : []),
         // The database refuses to leave the workspace without an admin even if the
@@ -893,6 +917,8 @@ function commitStatements(
           `DELETE FROM board_members WHERE user_id=? AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
               AND (role='manager' OR board_id IN (SELECT id FROM boards WHERE owner_id=?))`,
         ).bind(userId, workspaceId, userId),
+        // Nor is a row granted back to them through someone they granted (ADR 0115).
+        grantLoopDelete(env, workspaceId, userId, false),
         // A removal (not a self-leave) retires the workspace's invite links (ADR 0079): they are
         // multi-use, so the removed member could rejoin with the one they already used.
         ...(op.actorId !== userId
@@ -954,10 +980,11 @@ function commitStatements(
       const permissionBinds = [boardId, op.actorId, op.actorId, op.actorId];
       const write =
         op.kind === "board-member-add"
-          ? env.DB.prepare(
-              `INSERT OR IGNORE INTO board_members(board_id,user_id,role)
-               SELECT ?,?,'member' WHERE EXISTS(SELECT 1 FROM boards WHERE id=?)`,
-            ).bind(boardId, userId, boardId)
+          ? // The granter is recorded, so a removal or demotion can cut a loop of grants that leads back to its target (ADR 0115).
+            env.DB.prepare(
+              `INSERT OR IGNORE INTO board_members(board_id,user_id,role,granted_by)
+               SELECT ?,?,'member',? WHERE EXISTS(SELECT 1 FROM boards WHERE id=?)`,
+            ).bind(boardId, userId, op.actorId, boardId)
           : env.DB.prepare("DELETE FROM board_members WHERE board_id=? AND user_id=?").bind(
               boardId,
               userId,
@@ -1761,6 +1788,19 @@ export async function pruneWorkspaceInvites(env: Env, now = Date.now()): Promise
 }
 
 /**
+ * Deletes signup invites left unused more than the retention window past their expiry.
+ * Used rows stay: the admin invite list shows who signed up with each.
+ */
+export async function pruneSignupInvites(env: Env, now = Date.now()): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM invites WHERE token_hash IN
+       (SELECT token_hash FROM invites WHERE used_at IS NULL AND created_at<? LIMIT ${PRUNE_BATCH})`,
+  )
+    .bind(now - INVITE_TTL_MS - SETTLED_RETENTION_MS)
+    .run();
+}
+
+/**
  * Cron recovery: resumes preparing attempts through commit/abort, releases and
  * completes them, and retries notifications that were lost after completion.
  * Every step is idempotent, so simultaneous passes and restarts converge.
@@ -1803,6 +1843,7 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
   try {
     await pruneAccessChanges(env);
     await pruneWorkspaceInvites(env);
+    await pruneSignupInvites(env);
   } catch (error) {
     console.warn("[access-changes] prune failed:", error instanceof Error ? error.message : error);
   }
