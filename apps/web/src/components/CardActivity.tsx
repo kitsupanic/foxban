@@ -330,7 +330,7 @@ export function CardActivity({
                     className="flex min-w-0 items-start gap-2 text-sm text-foreground"
                   >
                     {actor ? (
-                      <Avatar name={actor.name} githubLogin={actor.githubLogin} />
+                      <Avatar name={actor.name} githubLogin={actor.githubLogin} userId={actor.id} avatarVersion={actor.avatarVersion} />
                     ) : (
                       <span aria-hidden="true" className="size-5 shrink-0" />
                     )}
@@ -380,7 +380,7 @@ export function CardActivity({
                     className="group flex min-w-0 items-start gap-2 text-sm text-foreground"
                   >
                     {cAuthor ? (
-                      <Avatar name={cAuthor.name} githubLogin={cAuthor.githubLogin} />
+                      <Avatar name={cAuthor.name} githubLogin={cAuthor.githubLogin} userId={cAuthor.id} avatarVersion={cAuthor.avatarVersion} />
                     ) : (
                       <span aria-hidden="true" className="size-5 shrink-0" />
                     )}

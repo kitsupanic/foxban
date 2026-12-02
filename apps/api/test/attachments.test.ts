@@ -1720,6 +1720,49 @@ describe("scheduled attachment and avatar reconciliation", () => {
     const stageErr = await stageRes.json<{ error: string }>();
     expect(stageErr.error).toBe("attachment object is currently being collected");
   });
+
+  it("reads pending cleanup through the partial index: idle tombstones are never due, a redelete is", async () => {
+    const cookie = await signup("tombstone-index@foxban.test", "Tombstone Index User");
+    const boardId = await createBoard(cookie, "Tombstone Index Board");
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(boardId));
+    const idleKey = `${boardId}/${crypto.randomUUID()}`;
+    const redeleteKey = `${boardId}/${crypto.randomUUID()}`;
+    const now = Date.now();
+    // The drain's due query and nextAttachmentWake's, as board-do.ts runs them.
+    const dueSql = `SELECT object_key AS objectKey FROM attachment_cleanup
+                     WHERE (deleted_at IS NULL OR delete_after > 0) AND delete_after <= ?
+                     ORDER BY delete_after, object_key LIMIT 1000`;
+    const wakeSql = `SELECT MIN(delete_after) AS deleteAfter FROM attachment_cleanup
+                      WHERE (deleted_at IS NULL OR delete_after > 0) AND delete_after > ?`;
+
+    const result = await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const [key, deleteAfter] of [[idleKey, 0], [redeleteKey, now - 1]] as const) {
+        sql.exec(
+          `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after, claim_token, claimed_at, deleted_at)
+           VALUES (?, ?, 'deleted', ?, 'claim', ?, ?)`,
+          key,
+          key.slice(boardId.length + 1),
+          deleteAfter,
+          now - 10_000,
+          now - 10_000,
+        );
+      }
+      const plan = (query: string, arg: number) =>
+        sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, arg).toArray().map((row) => row.detail).join("\n");
+      return {
+        due: sql.exec<{ objectKey: string }>(dueSql, now).toArray().map((row) => row.objectKey),
+        wake: sql.exec<{ deleteAfter: number | null }>(wakeSql, Number.MIN_SAFE_INTEGER).toArray()[0]?.deleteAfter,
+        duePlan: plan(dueSql, now),
+        wakePlan: plan(wakeSql, Number.MIN_SAFE_INTEGER),
+      };
+    });
+
+    expect(result.due).toEqual([redeleteKey]);
+    expect(result.wake).toBe(now - 1);
+    expect(result.duePlan).toContain("attachment_cleanup_pending");
+    expect(result.wakePlan).toContain("attachment_cleanup_pending");
+  });
 });
 
 describe("card transfers under access changes", () => {

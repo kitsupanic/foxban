@@ -240,7 +240,7 @@ export function McpServerPage() {
         {credentials.isPending && !credentials.data && <p role="status" className="mcp-server-state">Loading tokens…</p>}
         {credentials.isError && !credentials.data && <LoadError message="Could not load tokens." retry={() => void credentials.refetch()} />}
         {credentials.data && credentialRows.length === 0 && <div className="mcp-server-empty"><Plug aria-hidden="true" /><div><strong>No tokens yet</strong><p>Generate a scoped token when a coding tool needs access.</p></div></div>}
-        {credentialRows.length > 0 && <ul className="mcp-server-token-list">{credentialRows.map((credential) => <CredentialCard key={credential.id} credential={credential} boards={boards.data ?? []} now={now} userId={userId} onChanged={refresh} />)}</ul>}
+        {credentialRows.length > 0 && <ul className="mcp-server-token-list">{credentialRows.map((credential) => <CredentialCard key={credential.id} credential={credential} boards={boards.data ?? []} now={now} userId={userId} onChanged={async () => { await credentials.refetch(); }} />)}</ul>}
         {refreshError && credentials.data && <LoadError message={refreshError} retry={() => void refresh()} />}
         {!refreshError && credentials.isError && credentials.data && <LoadError message="Could not refresh tokens. Existing entries are retained." retry={() => void credentials.refetch()} />}
         {credentials.hasNextPage && <div className="mcp-server-load-more"><Button type="button" variant="outline" disabled={credentials.isFetchingNextPage} onClick={() => void credentials.fetchNextPage()}>{credentials.isFetchingNextPage ? "Loading…" : "Load more"}</Button>{credentials.isFetchNextPageError && <p role="alert">Could not load more tokens. Try again.</p>}</div>}

@@ -199,11 +199,11 @@ export function BoardAddMemberDialog({
     }
   }, [pendingFocusSearch, isBusy]);
 
-  const isLoadingCandidates = candidatesQuery.isFetching;
+  const isLoadingCandidates = candidatesQuery.isPending;
   const candidates =
     !isLoadingCandidates && candidatesQuery.isSuccess ? (candidatesQuery.data ?? []) : [];
 
-  const isLoadingMembers = membersQuery.isFetching;
+  const isLoadingMembers = membersQuery.isPending;
   const members = !isLoadingMembers && membersQuery.isSuccess ? (membersQuery.data ?? []) : [];
 
   const needle = query.trim().toLowerCase();

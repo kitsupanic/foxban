@@ -119,7 +119,6 @@ function AvatarSection({ user }: { user: User }) {
       void queryClient.invalidateQueries({ queryKey: ["board-members"] });
       setSuccess("Avatar updated.");
       setError(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     },
     onError: (err: Error) => {
       setError(err.message);
@@ -142,7 +141,6 @@ function AvatarSection({ user }: { user: User }) {
       void queryClient.invalidateQueries({ queryKey: ["board-members"] });
       setSuccess("Avatar removed.");
       setError(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     },
     onError: (err: Error) => {
       setError(err.message);
@@ -152,6 +150,8 @@ function AvatarSection({ user }: { user: User }) {
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    // Cleared now, so picking the same file again after a failure still fires change.
+    event.target.value = "";
     if (!file) return;
     setError(null);
     setSuccess(null);
