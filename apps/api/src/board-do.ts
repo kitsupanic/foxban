@@ -796,6 +796,64 @@ const MIGRATIONS: MigrationStep[][] = [
      ON attachment_cleanup(delete_after)
      WHERE deleted_at IS NULL OR delete_after > 0`,
   ],
+  [
+    // Each card's active (not deleted) comments, the snapshot's `commentCounts`: triggers keep it on every write to
+    // `comments` (create, delete, a root's soft delete, purge, transfer in and out), so a connect no longer counts every
+    // comment on the board. A card with none has no row, as the GROUP BY this replaces left it out.
+    `CREATE TABLE IF NOT EXISTS card_comment_counts(
+       card_id TEXT PRIMARY KEY,
+       count INTEGER NOT NULL
+     )`,
+    `CREATE TRIGGER IF NOT EXISTS comments_count_insert
+     AFTER INSERT ON comments
+     WHEN NEW.deleted = 0
+     BEGIN
+       INSERT INTO card_comment_counts(card_id, count) VALUES (NEW.card_id, 1)
+       ON CONFLICT(card_id) DO UPDATE SET count = count + 1;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS comments_count_delete
+     AFTER DELETE ON comments
+     WHEN OLD.deleted = 0
+     BEGIN
+       UPDATE card_comment_counts SET count = count - 1 WHERE card_id = OLD.card_id;
+       DELETE FROM card_comment_counts WHERE card_id = OLD.card_id AND count <= 0;
+     END`,
+    `CREATE TRIGGER IF NOT EXISTS comments_count_update
+     AFTER UPDATE OF deleted, card_id ON comments
+     BEGIN
+       INSERT INTO card_comment_counts(card_id, count) SELECT NEW.card_id, 1 WHERE NEW.deleted = 0
+       ON CONFLICT(card_id) DO UPDATE SET count = count + 1;
+       UPDATE card_comment_counts SET count = count - 1 WHERE card_id = OLD.card_id AND OLD.deleted = 0;
+       DELETE FROM card_comment_counts WHERE card_id = OLD.card_id AND count <= 0;
+     END`,
+    // Counted once from the rows as they stand, in the same transaction as the triggers that keep it from here.
+    `DELETE FROM card_comment_counts`,
+    `INSERT INTO card_comment_counts(card_id, count)
+     SELECT card_id, COUNT(*) FROM comments WHERE deleted = 0 GROUP BY card_id`,
+  ],
+  [
+    // The rows of each table the gate bounds (`BOARD_ROW_LIMITS`), one row per table: triggers keep them on every insert
+    // and delete, so a create no longer counts its whole table. Nothing writes these tables with OR REPLACE, which would
+    // fire the insert trigger without the delete one. The list is frozen here, like the bounds it was written for.
+    `CREATE TABLE IF NOT EXISTS board_row_counts(
+       table_name TEXT PRIMARY KEY,
+       rows INTEGER NOT NULL
+     )`,
+    ...(["cards", "checklist_items", "labels", "card_labels", "card_relations", "attachments", "columns"] as const).flatMap((table) => [
+      `CREATE TRIGGER IF NOT EXISTS ${table}_row_count_insert
+       AFTER INSERT ON ${table}
+       BEGIN
+         UPDATE board_row_counts SET rows = rows + 1 WHERE table_name = '${table}';
+       END`,
+      `CREATE TRIGGER IF NOT EXISTS ${table}_row_count_delete
+       AFTER DELETE ON ${table}
+       BEGIN
+         UPDATE board_row_counts SET rows = rows - 1 WHERE table_name = '${table}';
+       END`,
+      // Counted once, in the same transaction as its triggers; an empty table gets its row too.
+      `INSERT OR REPLACE INTO board_row_counts(table_name, rows) SELECT '${table}', COUNT(*) FROM ${table}`,
+    ]),
+  ],
 ];
 
 type McpMutationRequest = {
@@ -3900,11 +3958,11 @@ export class BoardDO extends DurableObject<Env> {
            FROM attachments`,
         )
         .toArray(),
-      // Counts, not bodies: a card's comments are read when it is opened (ADR 0078).
+      // Counts, not bodies: a card's comments are read when it is opened (ADR 0078). The `comments` triggers keep them (schema v36).
       commentCounts: Object.fromEntries(
         sql
           .exec<{ cardId: string; count: number }>(
-            "SELECT card_id AS cardId, COUNT(*) AS count FROM comments WHERE deleted = 0 GROUP BY card_id",
+            "SELECT card_id AS cardId, count FROM card_comment_counts ORDER BY card_id",
           )
           .toArray()
           .map(({ cardId, count }) => [cardId, count]),
