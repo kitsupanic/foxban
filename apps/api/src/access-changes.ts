@@ -748,6 +748,9 @@ function commitStatements(
           destination,
           payload.ownerId as string,
         ),
+        // Every other manager seat was earned in the source and follows membership there (ADR 0094), which a removal or
+        // demotion in the source can no longer reach once the board has left; so it goes with the move (ADR 0113).
+        env.DB.prepare(`DELETE FROM board_members WHERE board_id=? AND role='manager' AND user_id<>?`).bind(boardId, op.actorId),
         // Not for an admin of the destination, who manages the board there through that role: a seat would outlive it.
         ...(payload.grantManager
           ? [

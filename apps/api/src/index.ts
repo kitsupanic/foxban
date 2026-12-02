@@ -284,9 +284,9 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
 
 /** A manual link change's answer: the card's development info, or the board's refusal with its status. */
 function answerLinkChange(c: Context, result: Awaited<ReturnType<ReturnType<typeof boardClient>["changeCardLink"]>>) {
-  return result.ok
-    ? c.json(result.development)
-    : c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502);
+  if (result.ok) return c.json(result.development);
+  if (result.status === 503) c.header("Retry-After", "2");
+  return c.json({ code: result.code, error: result.error }, result.status as 400 | 403 | 404 | 409 | 410 | 502 | 503);
 }
 
 /** A connected repo as a write-back route uses it. */
@@ -622,6 +622,8 @@ const app = new Hono<AppEnv>()
     return c.json(toAuthUser(c.env, updatedUser));
   })
   .post("/me/avatar", requireAuth, async (c) => {
+    // Shares the attachment upload budget: each one is an R2 write and several D1 writes (ADR 0113).
+    if (!(await underAuthLimit(c, `upload:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const contentType = normalizeAttachmentContentType(c.req.header("content-type"));
     if (!isPreviewableImageContentType(contentType)) {
       return c.json({ error: "unsupported image type" } as const, 415);

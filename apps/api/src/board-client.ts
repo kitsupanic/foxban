@@ -1,4 +1,5 @@
 import { ActivitySchema, BoardDevelopmentSchema, CardDevelopmentSchema, CommentSchema, type BoardDevelopment, type CardDevelopment, type Column, type DevelopmentPullRequest } from "@foxban/shared";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
   WriteBackCardSchema,
@@ -97,9 +98,13 @@ export function boardClient(env: Env, boardId: string) {
     return (await response.json<{ changed: boolean }>()).changed;
   }
 
-  /** Why a read failed: a 503 is the board asking for a retry (`BoardRetryError`), anything else a failure. */
+  /**
+   * Why a read failed: a 503 is the board asking for a retry (`BoardRetryError`), a 410 a board being deleted (answered
+   * as the 404 of a board that is gone), anything else a failure.
+   */
   async function readFailure(response: Response, what: string): Promise<Error> {
     if (response.status === 503) return new BoardRetryError(await response.json().catch(() => null));
+    if (response.status === 410) return new HTTPException(404, { res: Response.json({ error: "board not found" }, { status: 404 }) });
     return new Error(`board ${boardId} could not read ${what}: ${response.status}`);
   }
 
@@ -218,7 +223,8 @@ export function boardClient(env: Env, boardId: string) {
       const failure = z.object({ code: z.string(), error: z.string() }).safeParse(body);
       return {
         ok: false,
-        status: response.ok || response.status >= 500 ? 502 : response.status,
+        // A 503 is the board's access changing: the caller retries it, as every other board call does.
+        status: response.status === 503 ? 503 : response.ok || response.status >= 500 ? 502 : response.status,
         code: failure.success ? failure.data.code : "github_error",
         error: failure.success ? failure.data.error : "Could not save the change.",
       };

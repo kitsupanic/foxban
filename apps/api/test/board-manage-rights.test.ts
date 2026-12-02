@@ -233,6 +233,19 @@ describe("the manager seat a board move gives its mover", () => {
     });
   }
 
+  it("is the only one a move keeps: another manager's seat from the source goes with it", async () => {
+    const { mover, other, keeper, home, board } = await roundTrip();
+    const third = await createWorkspace(other, "Third");
+    await add(other, third, keeper);
+    await move(other, board.id, home, third);
+
+    // Left in place, keeper's seat would manage the Private board in Third, where no admin gave it, and a removal or
+    // demotion at home could no longer reach it.
+    expect(await seat(board.id, keeper)).toBeNull();
+    expect(await seat(board.id, mover)).toBeNull();
+    expect((await get(`/boards/${board.id}`, keeper.cookie)).status).toBe(403);
+  });
+
   it("is not given to a mover who administers the destination, who manages the board there through that role", async () => {
     const [mover, owner] = [await person(), await person()];
     const home = await createWorkspace(mover, "Home");

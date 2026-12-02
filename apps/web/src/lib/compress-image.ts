@@ -17,6 +17,10 @@ import { skipXmlMarkup } from "./xml-scan";
 /** Longest side of the re-encoded image. Plenty for a card description at 2x. */
 const MAX_EDGE = 2048;
 const WEBP_QUALITY = 0.8;
+/** Bytes read to tell an animation from a still. */
+const ANIMATION_SCAN_BYTES = 64 * 1024;
+/** Larger than this, an image is handed back undecoded: a few times the upload cap. */
+const DECODE_MAX_BYTES = 4 * ATTACHMENT_POLICY.imageMaxBytes;
 
 const EXTENSIONS: Record<string, string> = { "image/webp": ".webp", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif" };
 
@@ -58,9 +62,20 @@ export async function compressImage(
 
   // Non-images are not decoded; re-encoding an animation would drop every frame but the first.
   if (!isPreviewableImageContentType(contentType) || contentType === "image/gif") return original;
+  // Far past anything a re-encode could bring under the cap: not worth reading or decoding.
+  // The caller's size check refuses the original.
+  if (file.size > DECODE_MAX_BYTES) return original;
   try {
     // An avatar (forceWebp) is a small still whatever it was given; other uploads keep their animation.
-    if (!options?.forceWebp && isAnimated(contentType, new Uint8Array(await file.arrayBuffer()))) return original;
+    // A JPEG is never animated; PNG's acTL comes before IDAT and WebP's flag is in its header,
+    // so the file's head is enough. shortcut: a PNG with over 64 KiB of chunks before acTL reads as still.
+    if (
+      !options?.forceWebp &&
+      contentType !== "image/jpeg" &&
+      isAnimated(contentType, new Uint8Array(await file.slice(0, ANIMATION_SCAN_BYTES).arrayBuffer()))
+    ) {
+      return original;
+    }
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
