@@ -2,8 +2,8 @@ import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
 /**
- * Audit 26: a signup with an invite for a listed admin address that already has an account is refused like a bad
- * invite and costs the same invite batch, which claims and inserts nothing.
+ * Audit 26: a signup with an invite for a listed admin address that already has an account claims and inserts
+ * nothing. Audit 32: it is refused as any taken address is, 409 with a spendable invite and 403 with a bad one.
  */
 const ORIGIN = "https://foxban.test";
 const PASSWORD = "correct horse battery";
@@ -20,7 +20,7 @@ const signup = (body: Record<string, unknown>) =>
   });
 
 describe("signing up a taken admin address with an invite", () => {
-  it("answers invite-required and changes no user or invite", async () => {
+  it("answers as a taken address does and changes no user or invite", async () => {
     const email = `audit26-admin-${crypto.randomUUID()}@foxban.test`;
     const first = await signup({ email });
     expect(first.status).toBe(200);
@@ -32,10 +32,14 @@ describe("signing up a taken admin address with an invite", () => {
     });
     const before = await state();
 
-    for (const invite of [token, "not-an-invite"]) {
+    // Audit 32: a spendable invite answers as any taken address does (409), a bad one as a bad invite does (403).
+    for (const [invite, status, body] of [
+      [token, 409, { error: "email already registered" }],
+      ["not-an-invite", 403, { error: "a valid invite is required to sign up" }],
+    ] as const) {
       const refused = await signup({ email, invite });
-      expect(refused.status).toBe(403);
-      expect(await refused.json()).toEqual({ error: "a valid invite is required to sign up" });
+      expect(refused.status).toBe(status);
+      expect(await refused.json()).toEqual(body);
     }
     expect(await state()).toEqual(before);
   });

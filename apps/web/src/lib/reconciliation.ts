@@ -60,24 +60,13 @@ export class BoardReconciler {
 
   /**
    * Reset authoritative base state to snapshot and clear all pending optimistic mutations
-   * (a socket's first snapshot). Returns the new cache state (equivalent to the snapshot).
+   * (a socket's snapshot). Returns the new cache state (equivalent to the snapshot).
    */
   applySnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): BoardState {
     this.pending.clear();
     this.baseState = extractBoardState(snapshot, this.baseState?.comments);
     this.snapshotStamps = new Map(this.baseState.cards.map((card) => [card.id, card.updatedAt]));
     return this.baseState;
-  }
-
-  /**
-   * A later snapshot on the same socket (the board sends one after a card is imported
-   * from another board): it replaces the base, but what was sent before it is late, not
-   * lost, so the pending mutations stay and rebase over it. Returns the cache state.
-   */
-  rebaseOnSnapshot(snapshot: BoardState | (ServerMessage & { type: "snapshot" })): BoardState {
-    this.baseState = extractBoardState(snapshot, this.baseState?.comments);
-    this.snapshotStamps = new Map(this.baseState.cards.map((card) => [card.id, card.updatedAt]));
-    return this.getCacheState()!;
   }
 
   /** True when the base card is as the last snapshot left it, so its `updatedAt` is still the server's. */

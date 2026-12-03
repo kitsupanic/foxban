@@ -91,6 +91,7 @@ describe("a transfer whose destination board is deleted mid-transfer", () => {
       writePullRequest: async () => true,
       writeBranch: async () => true,
       columnIds: async () => ["col"],
+      checkBounds: async () => r(204),
       receipt: async () => r(404),
       abort: async () => r(200, { aborted: true, receipt: { ...receipt, taskNumber: -1 } }),
       stageAttachment: async () => stage,

@@ -1634,10 +1634,11 @@ describe("profile", () => {
     // A listed address nobody ever moved off still signs up without one.
     expect((await post("/auth/signup", { email: "never-moved-admin@foxban.test", name: "Fresh", password: PASSWORD })).status).toBe(200);
 
-    // Admin access follows the address, so not even an invite opens it, and the invite stays unspent.
+    // Admin access follows the address, so not even an invite opens it, and the invite stays unspent. It answers as a
+    // taken address does (audit 32), so the invite holder is not told the address is special.
     const invite = await mintInvite(admin);
     const invited = await post("/auth/signup", { email: "moving-admin-old@foxban.test", name: "Invited", password: PASSWORD, invite });
-    expect(invited.status).toBe(403);
+    expect(invited.status).toBe(409);
     expect(await env.DB.prepare("SELECT used_at FROM invites WHERE token_hash = ?").bind(await sha256Hex(invite)).first<{ used_at: number | null }>()).toMatchObject({ used_at: null });
   });
 

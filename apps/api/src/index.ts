@@ -1007,6 +1007,8 @@ const app = new Hono<AppEnv>()
       if(resumed)return resumed.state!=="completed"?c.json(resumed,202):(resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed));
       const board=await findAccessibleBoard(c.env,actor,boardId);
       if(!board||!board.capabilities.canManageBoard)return c.json({error:"forbidden"} as const,403);
+      // Refused before the change runs: preparing it closes the board's sockets and fences its transfers. The commit checks again.
+      if(board.workspaceId!==input.expectedWorkspaceId||board.accessVersion!==input.expectedAccessVersion)return c.json({error:"stale board context"} as const,409);
       // Placing a board where it already is would only collide with its own scope lock (a retryable 409).
       if(board.workspaceId===input.destinationWorkspaceId)return c.json({error:"board is already in that workspace"} as const,400);
       const destination=await c.env.DB.prepare(`SELECT w.id,w.name FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=? WHERE w.id=?`).bind(actor.id,input.destinationWorkspaceId).first<{id:string;name:string}>();
@@ -1353,7 +1355,8 @@ const app = new Hono<AppEnv>()
   .get("/boards/:id/development", requireAuth, requireMember, async (c) => c.json(await boardClient(c.env, c.get("board").id).boardDevelopment()))
   // Development info (ADR 0064): the pull requests webhooks linked to this card. Readable with no GitHub call.
   .get("/boards/:id/cards/:cardId/development", requireAuth, requireMember, async (c) => {
-    const development = await readCardDevelopment(c.env, c.get("board").id, c.req.param("cardId"));
+    // Adopting an old link (ADR 0041) calls GitHub, so it spends the caller's GitHub limit; a refused read still answers.
+    const development = await readCardDevelopment(c.env, c.get("board").id, c.req.param("cardId"), () => underAuthLimit(c, `github:${c.get("user").id}`));
     if (development === null) {
       return c.json({ code: "card_unavailable", error: "card not found or archived" } as const, 404);
     }

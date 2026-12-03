@@ -58,8 +58,8 @@ export function useBoardState(boardId: string): BoardState | undefined {
  */
 export type BoardEventObserver = {
   /** A snapshot is about to replace the base; it supersedes all earlier evidence. */
-  /** `firstOnSocket`: the first snapshot after connect(), which settles; a later one only replaces the base. */
-  snapshot?(msg: Extract<ServerMessage, { type: "snapshot" }>, firstOnSocket: boolean): void;
+  /** The socket's snapshot (one per connect()), which settles what was in flight. */
+  snapshot?(msg: Extract<ServerMessage, { type: "snapshot" }>): void;
   /** An accepted broadcast, before the reconciler applies it. `own`: an echo of a mutation this client sent. */
   message?(msg: ServerMessage, own: boolean): void;
   /** An optimistic mutation went out; the cache before and after it. */
@@ -399,10 +399,8 @@ export function useBoardSocket(
         byCard.set(msg.cardId, (byCard.get(msg.cardId) ?? 0) + 1);
       }
       if (msg.type === "snapshot") {
-        // Only the first snapshot after connect() settles: the close before it discarded what was in
-        // flight. A later one on the same socket (the board no longer sends one: an import sends
-        // `card.imported`) just replaces the base; frames sent before it are late, so they stay pending.
-        const firstOnSocket = !snapshotSeenRef.current;
+        // The board sends one snapshot per socket, right after connect() (an import sends
+        // `card.imported`): it settles, since the close before it discarded what was in flight.
         snapshotSeenRef.current = true;
         setSynced(true);
         setAccessState("ready");
@@ -414,16 +412,14 @@ export function useBoardSocket(
         commentReadsRef.current.snapshots += 1;
         void queryClient.invalidateQueries({ queryKey: ["card-comments", boardId] });
         void queryClient.invalidateQueries({ queryKey: ["board-meta-by-key"] });
-        if (firstOnSocket) {
-          clearTimeout(stableTimer);
-          stableTimer = window.setTimeout(() => {
-            attempt = 0;
-            consecutiveFailures = 0;
-          }, STABLE_CONNECTION_MS);
-        }
-        eventsRef.current?.snapshot?.(msg, firstOnSocket);
+        clearTimeout(stableTimer);
+        stableTimer = window.setTimeout(() => {
+          attempt = 0;
+          consecutiveFailures = 0;
+        }, STABLE_CONNECTION_MS);
+        eventsRef.current?.snapshot?.(msg);
         const reconciler = reconcilerRef.current;
-        const snapshotState = firstOnSocket ? reconciler.applySnapshot(msg) : reconciler.rebaseOnSnapshot(msg);
+        const snapshotState = reconciler.applySnapshot(msg);
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), snapshotState);
         const base = reconciler.getBaseState()!;
         // Check the tracked mutations no longer in flight (left by a disconnect or a timeout), each once

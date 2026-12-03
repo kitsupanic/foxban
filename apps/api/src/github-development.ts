@@ -227,10 +227,19 @@ async function adoptLegacyLinks(
   return results.some(Boolean);
 }
 
-/** A card's development info, or null when the card is missing or archived. */
-export async function readCardDevelopment(env: Env, boardId: string, cardId: string): Promise<CardDevelopment | null> {
+/**
+ * A card's development info, or null when the card is missing or archived. Old links are adopted only when `mayAdopt`
+ * allows it (the caller's GitHub rate limit), asked only for a card that has one; otherwise the stored links are read
+ * as they are and adoption waits for a later read.
+ */
+export async function readCardDevelopment(
+  env: Env,
+  boardId: string,
+  cardId: string,
+  mayAdopt: () => Promise<boolean>,
+): Promise<CardDevelopment | null> {
   const board = boardClient(env, boardId);
   let read = await board.cardDevelopment(cardId);
-  if (read && read.legacy.length > 0 && (await adoptLegacyLinks(env, boardId, cardId, read.legacy))) read = await board.cardDevelopment(cardId);
+  if (read && read.legacy.length > 0 && (await mayAdopt()) && (await adoptLegacyLinks(env, boardId, cardId, read.legacy))) read = await board.cardDevelopment(cardId);
   return read && { pullRequests: read.pullRequests, branches: read.branches };
 }

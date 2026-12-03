@@ -108,7 +108,7 @@ export function createBoardAttachments(boardId: string, deps: { fetch?: typeof f
   };
 
   const events: BoardEventObserver = {
-    snapshot(msg, firstOnSocket) {
+    snapshot(msg) {
       const snapshotOwners = new Map(msg.attachments.map((attachment) => [attachment.id, attachment.cardId]));
       let next = confirmed;
       for (const id of snapshotOwners.keys()) next = withoutEntry(next, id);
@@ -117,11 +117,6 @@ export function createBoardAttachments(boardId: string, deps: { fetch?: typeof f
         if (!snapshotOwners.has(id)) next = withEntry(next, id, ownerId);
       }
       owners = snapshotOwners;
-      // A later snapshot on the same socket leaves deletes in flight pending: their echo or rollback still comes.
-      if (!firstOnSocket) {
-        publish(next, pending);
-        return;
-      }
       unresolved.clear();
       publish(next, pending.size ? new Map() : pending);
     },

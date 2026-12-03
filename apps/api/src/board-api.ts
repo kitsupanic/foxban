@@ -69,6 +69,7 @@ export const BOARD_DEVELOPMENT_PATH = "/internal/development";
 export const STAGE_ATTACHMENT_PATH = "/internal/attachments/stage";
 export const RECONCILE_ATTACHMENTS_PATH = "/internal/attachments/reconcile";
 const CARD_TRANSFER_OPTIONS_PATH = "/internal/card-transfer/options";
+const CARD_TRANSFER_CHECK_PATH = "/internal/card-transfer/check";
 export const CARD_TRANSFER_PREPARE_PATH = "/internal/card-transfer/prepare";
 export const CARD_TRANSFER_IMPORT_PATH = "/internal/card-transfer/import";
 export const CARD_TRANSFER_FINALIZE_PATH = "/internal/card-transfer/finalize";
@@ -160,6 +161,15 @@ const CardTransferImportPayloadSchema = z.strictObject({
   assigneeId: Identifier.nullable().optional(),
   bundle: PreparedCardTransferBundleSchema,
 });
+
+/** What a prepared card would bring to its destination, for the size bounds the import checks, before anything is copied. */
+const CardTransferCheckPayloadSchema = z.strictObject({
+  description: CardSchema.shape.description,
+  checklistItems: z.number().int().min(0),
+  attachments: z.number().int().min(0),
+  labels: z.array(z.strictObject({ name: Title, color: LabelColorSchema })),
+});
+export type CardTransferCheck = z.infer<typeof CardTransferCheckPayloadSchema>;
 
 const CardTransferPreparePayloadSchema = z.strictObject({
   transferId: Identifier,
@@ -297,6 +307,10 @@ export const boardRoutes = {
   }),
   attachmentKey: route({ path: ATTACHMENT_KEY_PATH, methods: ["GET"], gate: "open", stamp: true }),
   transferOptions: route({ path: CARD_TRANSFER_OPTIONS_PATH, methods: ["POST"], gate: "open", stamp: true }),
+  transferCheck: bodyRoute({
+    path: CARD_TRANSFER_CHECK_PATH, methods: ["POST"], gate: "open", stamp: true,
+    input: CardTransferCheckPayloadSchema, invalid: invalidText("invalid transfer check"),
+  }),
 
   mcpBoard: bodyRoute({
     path: MCP_BOARD_READ_PATH, methods: ["POST"], gate: "protected", stamp: false, joinedIdentity: true,

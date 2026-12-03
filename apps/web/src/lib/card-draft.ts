@@ -276,7 +276,7 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
     },
     /** Re-sends the retained save, re-diffed against the live card. */
     retry() {
-      if (!lane.recovery || uploading || lane.pendingId !== null || lane.uncertain) return;
+      if (env.attachmentDeletePending() || !lane.recovery || uploading || lane.pendingId !== null || lane.uncertain) return;
       retried = true;
       saveOp.retry();
     },

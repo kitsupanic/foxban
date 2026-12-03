@@ -272,6 +272,21 @@ test("an image upload holds one flag, refuses what is not a PNG, JPEG, GIF or We
   expect(thread.getState().uploading).toBe(false);
 });
 
+test("a second reply image while one uploads is refused, and the flag holds until the first finishes", async () => {
+  // Paste, History tab and back (the editor forgets its own uploading state), paste again.
+  const root = comment("c1", "Root");
+  const { env, thread } = setup([root]);
+  thread.startReply(root);
+  const first = thread.uploadReplyImage(png());
+  expect(thread.getState().replyUploading).toBe(true);
+  await expect(thread.uploadReplyImage(png())).rejects.toThrow("An image is still uploading. Paste again when it finishes.");
+  expect(env.uploads).toHaveLength(1);
+  expect(thread.getState().replyUploading).toBe(true);
+  env.uploads[0].resolve(UPLOADED);
+  await expect(first).resolves.toEqual(UPLOADED);
+  expect(thread.getState().replyUploading).toBe(false);
+});
+
 test("a reply to a reply flattens to the thread root, goes out under it and acceptance returns focus", () => {
   const root = comment("c1", "Root");
   const child = comment("c2", "Child", "c1");

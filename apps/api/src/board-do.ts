@@ -121,6 +121,7 @@ import {
 import {
   decodeParams,
   matchRoute,
+  type CardTransferCheck,
   type CardTransferReceipt,
   type Gate,
   type PreparedCardTransferBundle,
@@ -854,6 +855,10 @@ const MIGRATIONS: MigrationStep[][] = [
       `INSERT OR REPLACE INTO board_row_counts(table_name, rows) SELECT '${table}', COUNT(*) FROM ${table}`,
     ]),
   ],
+  [
+    // Who staged an upload's lease, so the board bound counts only the caller's own (null on older leases).
+    addColumnIfNotExists("attachment_cleanup", "staged_by", "TEXT"),
+  ],
 ];
 
 type McpMutationRequest = {
@@ -906,6 +911,29 @@ type ProtectedAdmission =
   | { kind: "transition" }
   | { kind: "denied" }
   | { kind: "unavailable" };
+
+/**
+ * Why this board would refuse to import a card of this size, or null when it has room: the description-byte bound and
+ * the row bounds the gate holds creates to (`BOARD_ROW_LIMITS`), for everything the card brings. The import checks it,
+ * and the saga asks it first (`transferCheck`) so a full board refuses before any attachment is copied.
+ */
+function transferBoundRefusal(sql: SqlStorage, card: CardTransferCheck): string | null {
+  if (exceedsBoardDescriptionBound(sql, descriptionWireBytes(card.description))) {
+    return "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.";
+  }
+  const labelKey = (label: { name: string; color: string }) => `${label.color}:${label.name}`;
+  const knownLabels = new Set(sql.exec<{ name: string; color: string }>("SELECT name, color FROM labels").toArray().map(labelKey));
+  if (
+    exceedsBoardRowBound(sql, "cards") ||
+    exceedsBoardRowBound(sql, "checklist_items", card.checklistItems) ||
+    exceedsBoardRowBound(sql, "card_labels", card.labels.length) ||
+    exceedsBoardRowBound(sql, "attachments", card.attachments) ||
+    exceedsBoardRowBound(sql, "labels", new Set(card.labels.map(labelKey).filter((key) => !knownLabels.has(key))).size)
+  ) {
+    return "The destination board is at its size limit. Delete archived tasks there first.";
+  }
+  return null;
+}
 
 /** The card's identity while it is active (numbered and not archived), or undefined. */
 function activeCard(sql: SqlStorage, cardId: string): WriteBackCard | undefined {
@@ -1271,6 +1299,10 @@ export class BoardDO extends DurableObject<Env> {
     branchWrite: ({ boardId }, input) => this.acceptBranchWrite(boardId, input),
     attachmentKey: ({ params }) => this.readAttachmentKey(params.attachmentId),
     transferOptions: () => this.readTransferOptions(),
+    transferCheck: (_ctx, input) => {
+      const refusal = transferBoundRefusal(this.ctx.storage.sql, input);
+      return refusal ? Response.json({ error: refusal }, { status: 409 }) : new Response(null, { status: 204 });
+    },
     mcpBoard: (_, input) => this.mcpResponse(() => this.readMcpBoard(input)),
     mcpTasks: (_, input) => this.mcpResponse(() => this.readMcpTasks(input)),
     mcpTask: (_, input) => this.mcpResponse(() => this.readMcpTask(input)),
@@ -1283,7 +1315,7 @@ export class BoardDO extends DurableObject<Env> {
     pullRequestLink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
     pullRequestUnlink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
     branchUnlink: ({ boardId, params }, input) => this.unlinkBranch(boardId, params.cardId, input),
-    attachmentStage: ({ boardId }, input) => this.stageAttachment(boardId, input),
+    attachmentStage: ({ boardId, userId }, input) => this.stageAttachment(boardId, userId, input),
     transferPrepare: ({ boardId, userId }, input) => this.prepareTransfer(boardId, userId, input),
     transferImport: ({ boardId, userId }, input) => this.importTransfer(boardId, userId, input),
   };
@@ -1707,7 +1739,7 @@ export class BoardDO extends DurableObject<Env> {
    * may have spent a long time buffering the body first, and the D1 verdict itself
    * can be answered after a prepare landed.
    */
-  private async stageAttachment(boardId: string, input: RouteInput<"attachmentStage">): Promise<Response> {
+  private async stageAttachment(boardId: string, userId: string, input: RouteInput<"attachmentStage">): Promise<Response> {
     const attachmentId = input.id;
     let objectKey = attachmentObjectKey(boardId, attachmentId);
     if (input.objectKey?.startsWith(`${boardId}/`)) {
@@ -1732,14 +1764,17 @@ export class BoardDO extends DurableObject<Env> {
     // A full board would refuse the `attachment.create`, so an upload is refused before its bytes reach R2.
     // A transfer's stage (it names its object key) is not: the import checks the whole bundle against the bound.
     if (input.objectKey === undefined) {
-      // Uploads staged and not yet created count too, or a batch dropped onto a nearly full board all lands in R2
-      // and all but the first wait out their lease there. A transfer's copies (`board/transfer/id`) do not, nor this key's own retry.
+      // The caller's own uploads staged and not yet created count too, or a batch dropped onto a nearly full board all
+      // lands in R2 and all but the first wait out their lease there. Only the caller's: another member's unused leases
+      // (up to the upload rate for an hour) must not refuse this one. A transfer's copies (`board/transfer/id`) do not
+      // count, nor this key's own retry.
       const staged = this.ctx.storage.sql
         .exec<{ count: number }>(
           `SELECT COUNT(*) AS count FROM attachment_cleanup
             WHERE deleted_at IS NULL AND delete_after > ? AND reason = 'staged' AND claim_token IS NULL
-              AND object_key NOT LIKE '%/%/%' AND object_key <> ?`,
+              AND staged_by = ? AND object_key NOT LIKE '%/%/%' AND object_key <> ?`,
           Date.now(),
+          userId,
           objectKey,
         )
         .one().count;
@@ -1754,14 +1789,15 @@ export class BoardDO extends DurableObject<Env> {
     // a lease forever.
     await this.scheduleAlarmAt(deleteAfter);
     this.ctx.storage.sql.exec(
-      `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after, content_type, size)
-       VALUES (?, ?, 'staged', ?, ?, ?)
+      `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after, content_type, size, staged_by)
+       VALUES (?, ?, 'staged', ?, ?, ?, ?)
        ON CONFLICT(object_key) DO UPDATE SET
          attachment_id = excluded.attachment_id,
          reason = excluded.reason,
          delete_after = excluded.delete_after,
          content_type = excluded.content_type,
-         size = excluded.size
+         size = excluded.size,
+         staged_by = excluded.staged_by
        WHERE attachment_cleanup.claim_token IS NULL
          AND attachment_cleanup.deleted_at IS NULL
          AND attachment_cleanup.reason = 'staged'`,
@@ -1770,6 +1806,7 @@ export class BoardDO extends DurableObject<Env> {
       deleteAfter,
       input.contentType ?? null,
       input.size ?? null,
+      userId,
     );
     return new Response(null, { status: 204 });
   }
@@ -1976,22 +2013,11 @@ export class BoardDO extends DurableObject<Env> {
       const bundle = this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
 
-        const cardRow = sql
-          .exec<CardRow>(
-            `SELECT id, column_id AS columnId, title, description, position,
-                    task_number AS taskNumber, subtask_done AS subtaskDone,
-                    assignee_id AS assigneeId,
-                    priority, task_type AS taskType, due_date AS dueDate, created_at AS createdAt,
-                    updated_at AS updatedAt
-               FROM cards
-              WHERE id = ? AND archived_at IS NULL`,
-            cardId,
-          )
-          .toArray()[0];
+        const cardRow = sql.exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE cards.id = ? AND archived_at IS NULL`, cardId).toArray()[0];
         if (!cardRow) {
           return { status: 404, error: "not found" } as const;
         }
-        const card: Card = { ...cardRow, subtaskDone: isCompleted(sql, cardRow.columnId) };
+        const card: Card = withSubtaskDone(cardRow);
 
         const relationRow = sql
           .exec<{ id: string }>(
@@ -2064,12 +2090,9 @@ export class BoardDO extends DurableObject<Env> {
         );
 
         const checklistItems = sql
-          .exec<Omit<ChecklistItem, "done"> & { done: number }>(
-            "SELECT id, card_id AS cardId, text, done, position FROM checklist_items WHERE card_id = ? ORDER BY position, id",
-            cardId,
-          )
+          .exec<Omit<ChecklistItem, "done"> & { done: number }>(`${CHECKLIST_SELECT} WHERE card_id = ? ORDER BY position, id`, cardId)
           .toArray()
-          .map((item) => ({ ...item, done: item.done === 1 }));
+          .map(withDone);
 
         const attachments = sql
           .exec<{
@@ -2218,21 +2241,13 @@ export class BoardDO extends DurableObject<Env> {
           throw new ImportConflictError(400, "destination column not found");
         }
         // Not terminal: the saga fences this operation and releases the source, so the card stays where it was.
-        if (exceedsBoardDescriptionBound(sql, descriptionWireBytes(bundle.card.description))) {
-          throw new ImportConflictError(409, "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.");
-        }
-        // The row bounds the gate holds creates to (`BOARD_ROW_LIMITS`), for everything the card brings; same answer as above.
-        const labelKey = (label: { name: string; color: string }) => `${label.color}:${label.name}`;
-        const knownLabels = new Set(sql.exec<{ name: string; color: string }>("SELECT name, color FROM labels").toArray().map(labelKey));
-        if (
-          exceedsBoardRowBound(sql, "cards") ||
-          exceedsBoardRowBound(sql, "checklist_items", bundle.checklistItems.length) ||
-          exceedsBoardRowBound(sql, "card_labels", bundle.labels.length) ||
-          exceedsBoardRowBound(sql, "attachments", bundle.attachments.length) ||
-          exceedsBoardRowBound(sql, "labels", new Set(bundle.labels.map(labelKey).filter((key) => !knownLabels.has(key))).size)
-        ) {
-          throw new ImportConflictError(409, "The destination board is at its size limit. Delete archived tasks there first.");
-        }
+        const tooBig = transferBoundRefusal(sql, {
+          description: bundle.card.description,
+          checklistItems: bundle.checklistItems.length,
+          attachments: bundle.attachments.length,
+          labels: bundle.labels,
+        });
+        if (tooBig) throw new ImportConflictError(409, tooBig);
 
         const nowMs = Date.now();
         const resolvedDestKeys = new Map<string, string>();
@@ -3344,12 +3359,12 @@ export class BoardDO extends DurableObject<Env> {
     ).toArray().map((row) => ({ ...row, deleted: row.deleted === 1 }));
     const comments = takeWithinBytes(commentsRows, commentsLimit, 131_072);
     const checklistRows = sql.exec<Omit<ChecklistItem, "done"> & { done: number }>(
-      `SELECT id, card_id AS cardId, text, done, position FROM checklist_items
+      `${CHECKLIST_SELECT}
         WHERE card_id = ? AND (? IS NULL OR position > ? OR (position = ? AND id > ?))
         ORDER BY position, id LIMIT ?`,
       cardId, checklistAfter?.first ?? null, checklistAfter?.first ?? "",
       checklistAfter?.first ?? "", checklistAfter?.id ?? "", checklistLimit + 1,
-    ).toArray().map((row) => ({ ...row, done: row.done === 1 }));
+    ).toArray().map(withDone);
     const checklist = takeWithinBytes(checklistRows, checklistLimit, 65_536);
     // `childIds` is already in (position, id) order, so the cursor cuts it before any summary is built, and only
     // one more summary than the page holds is built: that one says whether there is a next page.

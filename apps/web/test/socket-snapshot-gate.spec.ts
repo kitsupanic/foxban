@@ -7,8 +7,7 @@ import type { MutationSettledStatus } from "../src/lib/socket";
 
 // Service-free (ADR 0049): `useBoardSocket` under react-dom in Node with a fake WebSocket. A reconnected
 // socket still holds the previous socket's base state, so a write made before its own snapshot lands
-// would be settled as "not confirmed" by that snapshot: it is refused instead. Only that first snapshot
-// settles; a later one on the same socket (after a card import) leaves what is in flight pending.
+// would be settled as "not confirmed" by that snapshot: it is refused instead. That snapshot settles.
 
 class FakeSocket {
   static readonly OPEN = 1;
@@ -155,33 +154,6 @@ async function mountBoard(cards: Card[] = []) {
   const cardIds = () => queryClient.getQueryData<BoardState>(boardQueryKey(boardId))!.cards.map((c) => c.id).sort();
   return { ws, socket, send, cardIds, unmount: () => act(() => root.unmount()) };
 }
-
-test("a later snapshot on the same socket leaves an in-flight create pending, and its late echo accepts it", async () => {
-  const { ws, send, cardIds, unmount } = await mountBoard();
-  const create = createCard("mine");
-  const outcomes = await send(create);
-
-  // A peer moved a card in from another board: the board sends every open socket a fresh snapshot.
-  await act(async () => ws.receive(boardSnapshot([card("imported")])));
-  expect(outcomes).toEqual([]);
-  expect(cardIds()).toEqual(["imported", "mine"]);
-  expect(ws.readyState).toBe(FakeSocket.OPEN);
-
-  await act(async () => ws.receive(create as ServerMessage));
-  expect(outcomes).toEqual(["accepted"]);
-  expect(cardIds()).toEqual(["imported", "mine"]);
-  await unmount();
-});
-
-test("a write kept across a later snapshot still times out on its own timer", async () => {
-  const { ws, send, cardIds, unmount } = await mountBoard();
-  const outcomes = await send(createCard("late"));
-  await act(async () => ws.receive(boardSnapshot([card("imported")])));
-  await wait(5_100);
-  expect(outcomes).toEqual(["timeout"]);
-  expect(cardIds()).toEqual(["imported"]);
-  await unmount();
-});
 
 test("the first snapshot after a reconnect still settles each tracked write, once", async () => {
   const { ws, send, unmount } = await mountBoard();

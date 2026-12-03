@@ -269,6 +269,8 @@ export function boardClient(env: Env, boardId: string) {
         reply<ErrorBody & { bundle?: PreparedCardTransferBundle }>(call("transferPrepare", { userId, body })),
       finalize: (body: RouteInput<"transferFinalize">) => reply<ErrorBody>(call("transferFinalize", { body })),
       release: (body: RouteInput<"transferRelease">) => reply<ErrorBody>(call("transferRelease", { body })),
+      /** 2xx when the board has room for a card this size; 409 with the import's own refusal when it has not. */
+      check: (body: RouteInput<"transferCheck">) => reply<ErrorBody>(call("transferCheck", { body })),
       receipt: (body: RouteInput<"transferReceipt">) =>
         reply<ErrorBody & { receipt?: CardTransferReceipt }>(call("transferReceipt", { body })),
       abort: (body: RouteInput<"transferAbort">) =>
