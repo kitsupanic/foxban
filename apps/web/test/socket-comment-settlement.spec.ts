@@ -261,3 +261,27 @@ test("an older page that arrives after the board was left is not written back in
   expect(board()).toBeUndefined();
   expect(queryClient.getQueryData(["card-comments", boardId, cardId])).toBeUndefined();
 });
+
+test("an older page that arrives after its card was closed leaves no entry claiming the comments are loaded", async () => {
+  const { socket, queryClient, unmount } = await mount();
+  server.comments = [stored];
+  server.nextBefore = stored.id;
+  await act(async () => {
+    await queryClient.fetchQuery(socket.current!.cardCommentsQuery(cardId));
+  });
+  let release!: () => void;
+  server.gate = new Promise((resolve) => (release = resolve));
+  server.comments = [{ ...stored, id: crypto.randomUUID(), createdAt: 0 }];
+  server.nextBefore = null;
+  const reads = server.reads.length;
+  const loading = socket.current!.loadOlderCardComments(cardId);
+  await expect.poll(() => server.reads.length).toBe(reads + 1);
+  // The card is closed while the page is in flight: its entry (`gcTime: 0`) goes.
+  queryClient.removeQueries({ queryKey: ["card-comments", boardId, cardId] });
+  release();
+  await act(async () => {
+    await loading;
+  });
+  expect(queryClient.getQueryData(["card-comments", boardId, cardId])).toBeUndefined();
+  await unmount();
+});

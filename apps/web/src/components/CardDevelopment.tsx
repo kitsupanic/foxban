@@ -104,7 +104,7 @@ export function CardDevelopment({
       if (!response.ok) throw new Error(await refusalMessage(response, "Could not create the pull request."));
       return (await response.json()) as { number: number; url: string };
     },
-    onSuccess: (pr) => setNotice({ kind: "info", text: `Opened pull request #${pr.number}. It shows here once GitHub reports it.`, href: pr.url }),
+    onSuccess: (pr) => setNotice({ kind: "info", text: `Pull request #${pr.number} is linked to this card.`, href: pr.url }),
     onError: (err) => setNotice({ kind: "error", text: err.message }),
   });
 

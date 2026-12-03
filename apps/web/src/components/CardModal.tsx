@@ -295,6 +295,7 @@ export function CardModal({
   }, [pendingClose]);
   // The delete the user asked for, awaiting the inline Delete/Cancel confirm.
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deleteCardButtonRef = useRef<HTMLButtonElement | null>(null);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const previousTransferDialogOpenRef = useRef(false);
   useEffect(() => {
@@ -467,6 +468,8 @@ export function CardModal({
       action();
       return;
     }
+    // This question replaces a blocked Back's, which nobody would answer any more.
+    onCancelBlockedNavigation?.();
     pendingCloseTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPendingClose(() => action);
   };
@@ -480,7 +483,6 @@ export function CardModal({
     const action = pendingClose;
     pendingCloseTriggerRef.current = null;
     setPendingClose(null);
-    onDirtyChange?.(false);
     action();
   };
   const cancelPendingClose = () => {
@@ -491,6 +493,17 @@ export function CardModal({
     }
     setPendingClose(null);
     onCancelBlockedNavigation?.();
+  };
+
+  // The question replaced the button that asked it, so focus goes back there; on the body, the next Escape would close the card.
+  const cancelAttachmentDelete = () => {
+    const id = confirmingAttachmentId;
+    setConfirmingAttachmentId(null);
+    if (id !== null) restoreFocusSoon(() => modalRef.current?.querySelector<HTMLElement>(`[data-delete-attachment="${CSS.escape(id)}"]`) ?? null);
+  };
+  const cancelCardDelete = () => {
+    setConfirmingDelete(false);
+    restoreFocusSoon(() => deleteCardButtonRef.current);
   };
 
   // Nothing is left to discard (the comment was posted, say): the question goes with it. A blocked Back is
@@ -521,11 +534,11 @@ export function CardModal({
           return;
         }
         if (confirmingAttachmentId !== null) {
-          setConfirmingAttachmentId(null);
+          cancelAttachmentDelete();
           return;
         }
         if (confirmingDelete) {
-          setConfirmingDelete(false);
+          cancelCardDelete();
           return;
         }
         if (pendingClose) {
@@ -1041,7 +1054,8 @@ export function CardModal({
                     type="button"
                     variant="ghost"
                     size="xs"
-                    onClick={() => setConfirmingAttachmentId(null)}
+                    autoFocus
+                    onClick={cancelAttachmentDelete}
                     className="h-6 px-1.5 py-0 text-xs text-muted-foreground hover:text-foreground"
                   >
                     Cancel
@@ -1053,6 +1067,7 @@ export function CardModal({
                   variant="ghost"
                   size="icon-sm"
                   aria-label={`Delete attachment ${attachment.fileName}`}
+                  data-delete-attachment={attachment.id}
                   onClick={() => setConfirmingAttachmentId(attachment.id)}
                   className="opacity-0 pointer-coarse:opacity-100 size-7 pointer-coarse:size-11 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 text-muted-foreground hover:text-destructive"
                 >
@@ -1422,7 +1437,8 @@ export function CardModal({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setConfirmingDelete(false)}
+                    autoFocus
+                    onClick={cancelCardDelete}
                   >
                     Cancel
                   </Button>
@@ -1430,6 +1446,7 @@ export function CardModal({
               </div>
             ) : (
               <Button
+                ref={deleteCardButtonRef}
                 type="button"
                 variant="outline"
                 onClick={() => setConfirmingDelete(true)}

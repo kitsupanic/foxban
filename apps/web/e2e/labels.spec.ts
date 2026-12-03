@@ -346,6 +346,11 @@ test("renaming, recoloring and deleting a label definition propagates to every c
   await dialog.getByLabel("Delete label Fix").click();
   // Deleting a definition is destructive board-wide, so it sits behind a confirm.
   await expect(dialog.getByText("Remove this label from every card?")).toBeVisible();
+  // Escape answers only the question: the card and the typed name stay, and focus returns to the button that asked.
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByText("Remove this label from every card?")).toHaveCount(0);
+  await expect(dialog.getByLabel("Delete label Fix")).toBeFocused();
+  await dialog.getByLabel("Delete label Fix").click();
   await dialog.getByLabel("Confirm delete label Fix").click();
   await expect(dialog.getByRole("heading", { name: "Labels", exact: true })).toBeVisible();
   await expect(dialog.getByLabel("Toggle label Fix")).toHaveCount(0);

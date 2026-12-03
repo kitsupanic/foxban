@@ -242,6 +242,19 @@ describe("linking a pull request by hand", () => {
     await env.DB.prepare("DELETE FROM github_repos WHERE repo_id = 50").run();
   });
 
+  // The form always sends the repo its list shows, and says a URL can name any connected one.
+  it("links a URL of another connected repo than the picked one", async () => {
+    const board = await newBoard();
+    await connect(202, `${OWNER}/web`);
+    await connect();
+    github.renamed.set(202, `${OWNER}/web`);
+    pulls.set(9, { title: "In the URL's repo" });
+
+    expect((await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/9`, repositoryId: 202 })).status).toBe(200);
+
+    expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ repositoryId: REPO_ID, number: 9 })]);
+  });
+
   it("is repeatable: the same link twice leaves one row", async () => {
     const board = await newBoard();
     await connect();

@@ -862,6 +862,10 @@ const MIGRATIONS: MigrationStep[][] = [
     // Who staged an upload's lease, so the board bound counts only the caller's own (null on older leases).
     addColumnIfNotExists("attachment_cleanup", "staged_by", "TEXT"),
   ],
+  [
+    // One column's active cards in board order: an MCP move and a transfer import read only the column they place a card in, not every card.
+    `CREATE INDEX IF NOT EXISTS cards_column_position ON cards(column_id, position, id) WHERE archived_at IS NULL`,
+  ],
 ];
 
 type McpMutationRequest = {
@@ -2286,16 +2290,15 @@ export class BoardDO extends DurableObject<Env> {
 
         sql.exec(
           `INSERT INTO cards(id, column_id, title, description, position,
-                             task_number, subtask_done, assignee_id, priority, task_type, due_date,
+                             task_number, assignee_id, priority, task_type, due_date,
                              created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           bundle.card.id,
           destinationColumnId,
           bundle.card.title,
           bundle.card.description,
           position,
           taskNumber,
-          bundle.card.subtaskDone ? 1 : 0,
           importedAssigneeId,
           bundle.card.priority,
           bundle.card.taskType === "subtask" ? "task" : bundle.card.taskType,
@@ -3520,7 +3523,6 @@ export class BoardDO extends DurableObject<Env> {
     let message: ClientMessage | null = null;
     let activities: Activity[] = [];
     let numberedCard: { id: string; taskNumber: number } | undefined;
-    let heldRoutes: HeldRoutes | undefined;
     let rebalanced: PositionsRebalanced | null = null;
     const result = this.ctx.storage.transactionSync((): McpToolResult => {
       const sql = this.ctx.storage.sql;
@@ -3745,7 +3747,6 @@ export class BoardDO extends DurableObject<Env> {
       const ran = runMutation(sql, message, context, now);
       numberedCard = ran.numberedCard;
       activities = ran.activities;
-      heldRoutes = ran.heldRoutes;
       rebalanced = ran.rebalanced;
       // Each operation answers with its own concrete shape: a label-only call has no
       // task result to give, and a task call never borrows the comment shape.
@@ -3812,7 +3813,6 @@ export class BoardDO extends DurableObject<Env> {
           }));
       }
     });
-    if (heldRoutes) this.settleHeldRoutes(heldRoutes);
     // The receipt's expiry alarm was scheduled before this command ran (the `mcpCommand` route).
     if (!replayed && message !== null) {
       this.fanOutMutation(JSON.stringify(message), message, activities, [], [], numberedCard, rebalanced);

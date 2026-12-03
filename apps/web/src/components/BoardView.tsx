@@ -26,7 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { useBoardCommands } from "../lib/board-commands";
 import { cardDropPeers, resolveCardDrop, type CardDrop } from "../lib/card-drop";
-import { Link, getRouteApi, useBlocker } from "@tanstack/react-router";
+import { Link, getRouteApi, useBlocker, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Member } from "../lib/api";
 import { meQuery } from "../lib/auth";
@@ -552,6 +552,19 @@ export function BoardView({
     withResolver: true,
     enableBeforeUnload: false,
   });
+  const { history } = useRouter();
+  /** Steps back from the open card that the browser has made and the router has not. */
+  const stepsBack = () => history.location.state.__TSR_index - ((window.history.state as { __TSR_index?: number } | null)?.__TSR_index ?? history.location.state.__TSR_index);
+  const makeUpStepsRef = useRef(() => { if (stepsBack() > 0) window.history.go(stepsBack()); });
+  /**
+   * Stays on the card. The router undoes a blocked Back with one step forward, however many were pressed; once that
+   * step has landed the rest are made up here. One handler, so a second call for the same keystroke adds no other.
+   * shortcut: a blocked Forward keeps the URL the router leaves it on (it steps forward there too).
+   */
+  const resetBlocker = () => {
+    if (blocker.status === "blocked" && stepsBack() > 1) window.addEventListener("popstate", makeUpStepsRef.current, { once: true });
+    blocker.reset?.();
+  };
   // In-app navigation keeps the custom discard strip; a real unload (refresh,
   // tab close, the update prompt's reload) gets the browser's own prompt.
   useEffect(() => {
@@ -572,7 +585,7 @@ export function BoardView({
       } else if (cardModalDiscardRef.current) {
         cardModalDiscardRef.current();
       } else {
-        blocker.reset?.();
+        resetBlocker();
       }
     }
   }, [blocker, dirtyCardId, activeDirtyCardId]);
@@ -2069,7 +2082,8 @@ export function BoardView({
           commentsRead={{
             count: state.commentCounts[openCard.id] ?? 0,
             status: commentsQuery.status,
-            retry: () => void commentsQuery.refetch(),
+            // Joins a read already running: cancelling it would leave a comment waiting on it unsettled (`verifyComment`).
+            retry: () => void commentsQuery.refetch({ cancelRefetch: false }),
             older: {
               hasMore: commentsQuery.data?.hasMore === true,
               loading: olderCommentsForOpenCard && olderComments.isPending,
@@ -2111,9 +2125,7 @@ export function BoardView({
               isDiscardingRef.current = false;
             }, 100);
           }}
-          onCancelBlockedNavigation={() => {
-            blocker.reset?.();
-          }}
+          onCancelBlockedNavigation={resetBlocker}
           view={view === "full" ? "full" : "modal"}
           onViewChange={setCardView}
           openAttachmentId={attachmentParam}

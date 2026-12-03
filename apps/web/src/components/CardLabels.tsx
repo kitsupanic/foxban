@@ -121,6 +121,12 @@ export function useCardLabels(
     exitLabelEdit();
   };
 
+  // The question replaced the button that asked it, so focus goes back there; on the body, the next Escape would close the card.
+  const cancelLabelDelete = () => {
+    setConfirmingLabelDelete(false);
+    restoreFocusSoon(() => labelRootRef.current?.querySelector<HTMLElement>("[data-delete-label]") ?? null);
+  };
+
   const collapseLabelComposer = () => {
     setComposingLabel(false);
     restoreFocusSoon(labelTriggerRef.current);
@@ -130,7 +136,7 @@ export function useCardLabels(
   const onLabelPaneEscape = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
     event.preventDefault();
     event.stopPropagation();
-    if (confirmingLabelDelete) setConfirmingLabelDelete(false);
+    if (confirmingLabelDelete) cancelLabelDelete();
     else if (editingLabelId !== null) exitLabelEdit();
     else if (creatingLabel) {
       setCreatingLabel(false);
@@ -169,6 +175,7 @@ export function useCardLabels(
     exitLabelEdit,
     saveLabelEdit,
     deleteLabel,
+    cancelLabelDelete,
     collapseLabelComposer,
     onLabelPaneEscape,
   };
@@ -202,7 +209,7 @@ export function CardLabels({
     labelRootRef, labelTriggerRef, labelSearchRef, labelMenuStyle, editingLabelId, editLabelName,
     setEditLabelName, editLabelColor, setEditLabelColor, confirmingLabelDelete, setConfirmingLabelDelete,
     newLabelName, setNewLabelName, setNewLabelColor, labelNameDirtyRef, labelColorDirtyRef, pickerLabels,
-    createColor, createLabel, startLabelEdit, exitLabelEdit, saveLabelEdit, deleteLabel,
+    createColor, createLabel, startLabelEdit, exitLabelEdit, saveLabelEdit, deleteLabel, cancelLabelDelete,
     collapseLabelComposer, onLabelPaneEscape,
   },
   cardId,
@@ -297,17 +304,18 @@ export function CardLabels({
                 </div>
                 <div className="min-w-0 py-1">{labelPreview(editingLabel ? editLabelName : newLabelName, editingLabel ? editLabelColor : createColor)}</div>
                 {editingLabel && confirmingLabelDelete ? (
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                  // Keyed, so Cancel mounts (and takes focus) instead of reusing a button of the row it replaces.
+                  <div key="confirm" className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="w-full">Remove this label from every card?</span>
                     <Button type="button" variant="destructive" size="xs" aria-label={`Confirm delete label ${editingLabel.name}`}
                       onClick={() => deleteLabel(editingLabel.id)}>Delete</Button>
-                    <Button type="button" variant="ghost" size="xs" aria-label="Cancel label delete"
-                      onClick={() => setConfirmingLabelDelete(false)}>Cancel</Button>
+                    <Button type="button" variant="ghost" size="xs" aria-label="Cancel label delete" autoFocus
+                      onClick={cancelLabelDelete}>Cancel</Button>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     {editingLabel && <Button type="button" variant="ghost" size="xs"
-                      aria-label={`Delete label ${editingLabel.name}`} onClick={() => setConfirmingLabelDelete(true)}
+                      data-delete-label aria-label={`Delete label ${editingLabel.name}`} onClick={() => setConfirmingLabelDelete(true)}
                       className="mr-auto text-destructive hover:text-destructive">Delete</Button>}
                     <Button type="button" variant="ghost" size="xs"
                       aria-label={editingLabel ? "Cancel label edit" : "Cancel label creation"}

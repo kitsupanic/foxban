@@ -3360,6 +3360,7 @@ describe("BoardDO activity edge cases", () => {
       const sql = state.storage.sql;
       sql.exec("DROP TABLE activities");
       sql.exec("DROP INDEX IF EXISTS cards_archived_at");
+      sql.exec("DROP INDEX IF EXISTS cards_column_position");
       dropDescriptionTotalTriggers(sql);
       sql.exec("ALTER TABLE cards DROP COLUMN archived_at");
       sql.exec("ALTER TABLE cards DROP COLUMN archived_column_title");
@@ -3388,7 +3389,19 @@ describe("BoardDO activity edge cases", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
           .toArray()[0]?.value,
     );
-    expect(version).toBe(38);
+    expect(version).toBe(39);
+  });
+
+  it("reads one column's cards in order from an index, not every card on the board (schema v39)", async () => {
+    const plan = await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(crypto.randomUUID())), (_instance, state) =>
+      state.storage.sql
+        .exec<{ detail: string }>("EXPLAIN QUERY PLAN SELECT id, position FROM cards WHERE archived_at IS NULL AND column_id = ? ORDER BY position, id", "col")
+        .toArray()
+        .map((row) => row.detail)
+        .join("\n"),
+    );
+    expect(plan).toContain("cards_column_position");
+    expect(plan).not.toContain("TEMP B-TREE");
   });
 });
 
@@ -6986,7 +6999,7 @@ describe("BoardDO card details", () => {
         .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'")
         .toArray()[0]?.value,
     );
-    expect(version).toBe(38);
+    expect(version).toBe(39);
 
     // The restarted instance still writes: the tables survived intact.
     b.send({
@@ -7037,6 +7050,7 @@ describe("BoardDO card details", () => {
       await runInDurableObject(stub, (_instance, state) => {
         const sql = state.storage.sql;
         sql.exec("DROP INDEX IF EXISTS cards_archived_at");
+        sql.exec("DROP INDEX IF EXISTS cards_column_position");
         dropDescriptionTotalTriggers(sql);
         sql.exec(`ALTER TABLE cards DROP COLUMN ${dropColumn}`);
         sql.exec("UPDATE meta SET value = 10 WHERE key = 'schema_version'");
@@ -7081,7 +7095,7 @@ describe("BoardDO card details", () => {
         },
       );
 
-      expect(version).toBe(38);
+      expect(version).toBe(39);
       expect(columnNames).toContain("archived_at");
       expect(columnNames).toContain("archived_column_title");
       expect(columnNames).toContain("subtask_done");

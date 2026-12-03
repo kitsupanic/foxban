@@ -171,7 +171,7 @@ export function CardChecklist({
       </ul>
       {checklist.editedItemDeleted && <div className="flex flex-col gap-2">
         <p role="alert" className="text-xs text-destructive">This item was deleted. Your draft is preserved.</p>
-        <Input aria-label="Preserved checklist edit" value={checklist.editText} readOnly={checklist.edit.pending} onChange={(event) => checklist.setEditText(event.target.value)} />
+        <Input aria-label="Preserved checklist edit" value={checklist.editText} readOnly={checklist.edit.pending} onChange={(event) => { checklist.setEditText(event.target.value); checklist.clearError("edit"); }} />
         <Button type="button" size="xs" disabled={checklist.edit.pending} onClick={checklist.saveEditAsNew}>Save as new item</Button>
         <Button type="button" size="xs" variant="ghost" disabled={checklist.edit.pending} onClick={checklist.discardEdit}>Discard checklist edit</Button>
       </div>}

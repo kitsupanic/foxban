@@ -167,10 +167,13 @@ export function AccountGitHubPage() {
             <h3 id="github-secrets-heading">Replace the App's secrets</h3>
             <p>After you regenerate the webhook secret, a private key or a client secret in the App's settings on GitHub, paste the new one here. A new key is checked with GitHub before it is saved.</p>
             <form onSubmit={(event) => { event.preventDefault(); replaceSecrets.mutate(); }}>
+              {/* Locked while saving: the save clears every field, so one typed meanwhile would be lost unsent. */}
+              <fieldset disabled={replaceSecrets.isPending} className="contents">
               <label>New webhook secret<Input type="password" value={webhookSecret} onChange={(event) => { setWebhookSecret(event.target.value); replaceSecrets.reset(); }} autoComplete="off" aria-describedby="github-webhook-secret-hint" /><span id="github-webhook-secret-hint" className="boards-dialog-hint">It must match the secret on GitHub exactly; spaces at either end are dropped.</span></label>
               <label>New private key<Textarea value={privateKey} onChange={(event) => { setPrivateKey(event.target.value); replaceSecrets.reset(); }} placeholder="-----BEGIN RSA PRIVATE KEY-----" autoComplete="off" spellCheck={false} rows={4} /></label>
               <label>New client secret<Input type="password" value={clientSecret} onChange={(event) => { setClientSecret(event.target.value); replaceSecrets.reset(); }} autoComplete="off" aria-describedby="github-client-secret-hint" /><span id="github-client-secret-hint" className="boards-dialog-hint">Signing in and linking with GitHub use it; GitHub shows a new one only once.</span></label>
-              <Button type="submit" variant="outline" disabled={replaceSecrets.isPending}>{replaceSecrets.isPending ? "Saving…" : "Save new secrets"}</Button>
+              <Button type="submit" variant="outline">{replaceSecrets.isPending ? "Saving…" : "Save new secrets"}</Button>
+              </fieldset>
             </form>
             {replaceSecrets.isSuccess && <p role="status" className="boards-dialog-success">New secrets saved.</p>}
             {replaceSecrets.error && <p role="alert" className="boards-dialog-error">{replaceSecrets.error.message}</p>}

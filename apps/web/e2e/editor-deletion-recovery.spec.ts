@@ -41,6 +41,25 @@ test("a peer archive keeps the dirty dialog and its text until the edit is disca
   await expect(page).toHaveURL(/\/profile$/);
 });
 
+test("discarding one draft on a card a peer archived keeps the others", async ({ page, context }) => {
+  await openCard(page);
+  const peer = await context.newPage();
+  await peer.goto(page.url());
+  await page.getByRole("button", { name: "Edit title", exact: true }).click();
+  await page.getByLabel("Card title", { exact: true }).fill("Unsaved title");
+  await page.getByRole("button", { name: "Add subtask" }).click();
+  const subtask = page.getByLabel("Subtask title");
+  await subtask.fill("Unsaved subtask");
+  const peerDialog = peer.getByRole("dialog");
+  await peerDialog.getByRole("button", { name: "Delete card", exact: true }).click();
+  await peerDialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByText(/changes here will not save/)).toBeVisible();
+  await subtask.press("Escape");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page.getByText("Discard unsaved changes?")).toHaveCount(0);
+  await expect(page.getByLabel("Card title", { exact: true })).toHaveValue("Unsaved title");
+});
+
 for (const withReply of [false, true]) {
   test(`${withReply ? "tombstoned parent" : "removed comment"} preserves exact edit text`, async ({ page, context }) => {
     await openCard(page);

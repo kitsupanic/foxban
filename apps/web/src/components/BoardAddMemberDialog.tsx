@@ -317,7 +317,8 @@ export function BoardAddMemberDialog({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (confirmingRemoveMemberId !== null) return;
+      // A held key must not select someone and then add them.
+      if (event.repeat || confirmingRemoveMemberId !== null) return;
       if (selectedCandidate) {
         handleAdd();
       } else if (shownCandidates.length === 1) {

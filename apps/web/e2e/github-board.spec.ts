@@ -192,7 +192,7 @@ test.describe("GitHub development info", () => {
     await stubPost(request, "/_test/commit", { branch: branchName, message: "Start the work" });
 
     await modal.getByRole("button", { name: "Create pull request" }).click();
-    await expect(modal.getByText(/Opened pull request #\d+\./)).toBeVisible();
+    await expect(modal.getByText(/Pull request #\d+ is linked to this card\./)).toBeVisible();
     const pullRequests = modal.getByRole("list", { name: "Pull requests" });
     await expect(pullRequests.getByText(`${taskKey}: Initial task`)).toBeVisible();
     await modal.getByRole("button", { name: "Close card" }).click();

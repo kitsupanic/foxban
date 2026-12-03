@@ -153,6 +153,29 @@ test("a manager adds an existing account directly and applies the chosen role", 
   await expect(removeTrigger).toBeFocused();
 });
 
+test("a new address in the search field drops the person selected for the old one at once", async ({ browser }) => {
+  const owner = await newUser(browser, "stale-add-owner", "Stale Owner");
+  const adaName = `Ada Stale ${Date.now()}`;
+  const ada = await newPlainUser(browser, owner.page, "stale-add-ada", adaName);
+  await owner.page.goto("/");
+  const workspaceName = `Stale add ${Date.now()}`;
+  await openMembersPage(owner.page, await createWorkspace(owner.page, workspaceName));
+  await owner.page.getByRole("button", { name: "Add member" }).click();
+  const dialog = owner.page.getByRole("dialog", { name: `Add member to ${workspaceName}` });
+  const search = dialog.getByLabel("Search existing users");
+  await search.fill(ada.email);
+  await dialog.getByRole("listbox").getByRole("option", { name: new RegExp(adaName) }).click();
+  await expect(dialog.getByRole("button", { name: "Add member" })).toBeEnabled();
+
+  // Within the lookup's debounce: Enter must not add the person the old address found.
+  await search.fill("someone-else@example.test");
+  await search.press("Enter");
+  await expect(dialog.getByText("No matching users.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Add member" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(await memberRow(owner.page, ada.email)).toHaveCount(0);
+});
+
 test("an added member inherits the workspace's boards but no directory or add rights", async ({
   browser,
 }) => {

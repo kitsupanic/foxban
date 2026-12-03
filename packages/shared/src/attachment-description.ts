@@ -29,6 +29,8 @@ export function removeAttachmentReferences(
   if (!markdown) return markdown;
 
   const target = `/boards/${boardId}/attachments/${attachmentId}`;
+  // Parsing is slow (seconds for a huge table), and most texts do not hold the URL. One can be spelled another way only with an entity or an escape.
+  if (!markdown.includes(target) && !/[&\\]/.test(markdown)) return markdown;
   const tree = fromMarkdown(markdown, {
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],

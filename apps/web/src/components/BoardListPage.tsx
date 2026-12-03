@@ -60,6 +60,12 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
     onError: () => setSuccess(null),
   });
 
+  const closeMove = () => {
+    const id = movingBoard?.id ?? "";
+    setMovingBoard(null);
+    restoreFocusSoon(() => document.querySelector<HTMLElement>(`[data-board-actions-id="${CSS.escape(id)}"]`));
+  };
+
   /** Drops everything the client holds about a board the server has deleted. */
   const forgetDeletedBoard = (boardId: string, boardKey: string | undefined, name: string | undefined) => {
     queryClient.setQueryData<Board[]>(["boards", workspaceId], (old) =>
@@ -68,7 +74,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
     clearBoardAccessCaches(queryClient, { boardId, boardKey });
     setSuccess(`${name ? `“${name}”` : "Board"} deleted.`);
     // A deletion that finished late may find another board's dialog open: that one stays.
-    if (!deletingBoard || deletingBoard.id === boardId) {
+    if (deletingBoard ? deletingBoard.id === boardId : !editingBoard && !addingMemberBoard) {
       setDeletingBoard(null);
       setDeleteError(null);
       boardActionsTriggerRef.current = null;
@@ -220,7 +226,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
         {deletingBoard && <BoardDeleteDialog boardName={deletingBoard.name} isPending={deleteBoard.isPending} retainedPending={pendingDeleteIds.has(deletingBoard.id)} statusUnknown={deleteTracking.statusUnavailable || deleteTracking.unreachable} onCheckStatus={deleteTracking.unreachable ? undefined : deleteTracking.checkStatus} error={deleteError} onCancel={handleCancelDelete} onConfirm={handleConfirmDelete} />}
         {editingBoard && <BoardEditDialog board={editingBoard} isPending={updateBoard.isPending} error={editError} onCancel={handleCancelEdit} onSave={handleSaveEdit} />}
         {addingMemberBoard && <BoardAddMemberDialog board={addingMemberBoard} currentUserId={user?.id} onClose={handleCloseAddMember} onSuccess={({ name }) => handleAddMemberSuccess(name)} />}
-        {movingBoard && <BoardMoveDialog board={movingBoard} onClose={() => setMovingBoard(null)} />}
+        {movingBoard && <BoardMoveDialog board={movingBoard} onClose={closeMove} />}
       </>}
     >
       <div className="boards-heading">

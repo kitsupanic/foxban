@@ -489,8 +489,8 @@ const clientMessages = [
    * A subtask is a real card linked to its parent, so its creation writes the
    * child and the parent→child relation in the same transaction: a card the
    * board never linked, or an item deleted without its child, cannot happen.
-   * `checklistItemId` makes the same message the checklist conversion, copying
-   * the item's own done value into `subtaskDone` and deleting the item.
+   * `checklistItemId` makes the same message the checklist conversion, deleting
+   * the item; its done value chooses the child's column.
    */
   z.strictObject({
     type: z.literal("subtask.create"),

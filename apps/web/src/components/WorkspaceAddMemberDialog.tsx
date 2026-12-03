@@ -71,7 +71,8 @@ export function WorkspaceAddMemberDialog({
   // typed text is a full email address.
   // Debounced: the lookup is rate limited per user (ADR 0072).
   const email = useDebounced(query.trim().toLowerCase(), 400);
-  const lookupEmail = EMAIL_PATTERN.test(email) ? email : null;
+  // Only once it is what the field says now: until then the matches, and the selection, are another address's.
+  const lookupEmail = email === query.trim().toLowerCase() && EMAIL_PATTERN.test(email) ? email : null;
   const candidates = useQuery({
     ...workspaceMembershipCandidatesQuery(workspaceId, lookupEmail ?? ""),
     enabled: lookupEmail !== null,
@@ -127,6 +128,8 @@ export function WorkspaceAddMemberDialog({
     }
     if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
+    // A held key must not select someone and then add them.
+    if (event.repeat) return;
     if (selected) {
       submit();
       return;

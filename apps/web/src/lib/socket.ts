@@ -232,7 +232,8 @@ export function useBoardSocket(
         const next = pageCursor(page);
         commentCursorsRef.current.set(cardId, next);
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
-        queryClient.setQueryData<CardCommentsLoaded>(["card-comments", boardId, cardId], { hasMore: next !== null });
+        // Only while the card is open: a closed one's entry is gone, and a new one would claim its comments are loaded.
+        queryClient.setQueryData<CardCommentsLoaded>(["card-comments", boardId, cardId], (known) => known && { hasMore: next !== null });
         return;
       }
       throw new Error("The card's comments kept changing while loading.");
