@@ -109,7 +109,7 @@ test("connecting GitHub puts an avatar on the header, picker, card and comment",
   await expect(page.getByText("@octocat")).toBeVisible();
   const githubSection = profileSection(page, "Connected accounts");
   await githubSection.getByRole("button", { name: "Disconnect" }).click();
-  await expect(githubSection.getByRole("status")).toHaveText("GitHub disconnected.");
+  await expect(githubSection.getByRole("status")).toHaveText("GitHub disconnected. Other sessions were signed out and your MCP tokens were revoked.");
   await expect(accountButton(page).getByText("AA", { exact: true })).toBeVisible();
   await expect(page.locator('img[src*="github.com"]')).toHaveCount(0);
 
@@ -299,7 +299,7 @@ test("account settings updates display name, email, and password with credential
   await confirmPasswordInput.fill(newPassword);
   await passwordForm.getByRole("button", { name: "Change password" }).click();
   await expect(profileStatus(page, "Password updated.")).toHaveText(
-    "Password updated. Other sessions were signed out.",
+    "Password updated. Other sessions were signed out and your MCP tokens were revoked.",
   );
   await expect(passwordForm).toHaveCount(0);
   page.off("request", onCredentialRequest);

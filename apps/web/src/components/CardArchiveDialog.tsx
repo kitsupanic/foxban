@@ -167,7 +167,9 @@ export function CardArchiveDialog({
                     selectedColumns[card.id] &&
                     sortedCols.some((col) => col.id === selectedColumns[card.id])
                       ? selectedColumns[card.id]
-                      : (sortedCols[0]?.id ?? "");
+                      : sortedCols.some((col) => col.id === card.columnId)
+                        ? card.columnId
+                        : (sortedCols[0]?.id ?? "");
 
                   return (
                     <li

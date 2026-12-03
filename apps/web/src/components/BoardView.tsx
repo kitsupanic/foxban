@@ -2058,6 +2058,7 @@ export function BoardView({
         <ColumnDeleteDialog
           columnTitle={columnToDelete.title}
           cardCount={columnCards(state, columnToDelete.id).length}
+          workflowRole={state.workflowRolesExplicit ? [columnToDelete.starting && "starting", columnToDelete.completed && "completed"].filter(Boolean).join(" and ") || undefined : undefined}
           onCancel={closeColumnDelete}
           onConfirm={confirmColumnDelete}
         />

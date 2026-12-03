@@ -1,7 +1,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { beforeAll, describe, expect, it } from "vitest";
-import { LIVE_CREDENTIAL_CAP, listAuthorizedBoards, pruneAgentCredentials } from "../src/agent-credentials";
+import { LIVE_CREDENTIAL_CAP, TOTAL_CREDENTIAL_CAP, listAuthorizedBoards, pruneAgentCredentials } from "../src/agent-credentials";
 import { sha256Hex, type SessionUser } from "../src/auth";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
 
@@ -300,6 +300,22 @@ describe("agent credentials", () => {
     expect((await SELF.fetch(`${ORIGIN}/me/agent-credentials/${live!.id}`, { method: "DELETE", headers: { cookie } })).status).toBe(204);
     expect((await issue(cookie, body)).status).toBe(201);
     expect((await issue(cookie, body)).status).toBe(409);
+  });
+
+  it("refuses a credential past the total cap with a 409, counting the ended ones still kept", async () => {
+    const cookie = await signup(`credential-total-cap-${crypto.randomUUID()}@foxban.test`);
+    const boardId = await createBoard(cookie);
+    const { id } = await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>();
+    const now = Date.now();
+    await seedCredentials(id, TOTAL_CREDENTIAL_CAP - 2, { expiresAt: now + DAY, revokedAt: now - 1 });
+    await seedCredentials(id, 1, { expiresAt: now - 1 });
+    const body = { name: "Churned", boardIds: [boardId], scopes: ["boards:read"], currentPassword: PASSWORD };
+
+    expect((await issue(cookie, body)).status).toBe(201);
+    const refused = await issue(cookie, body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "AGENT_CREDENTIAL_CHURN_LIMIT" });
+    expect(await countNamed(cookie, "Churned")).toBe(1);
   });
 
   it("keeps a password-less account's GitHub confirmation when the cap refuses the credential", async () => {

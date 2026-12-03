@@ -17,6 +17,16 @@ test("parseEnvFile: multi-line double-quoted value and \\n escapes", () => {
   assert.deepEqual(env, { K: "-----BEGIN KEY-----\nab=c\n-----END KEY-----", N: "a\nb", AFTER: "1" });
 });
 
+test("parseEnvFile: a quote that never closes throws, naming the key and not the lines after it", () => {
+  const namesKeyOnly = (error) => /missing closing quote for APP_ORIGIN/.test(error.message) && !error.message.includes("secret123");
+  assert.throws(() => parseEnvFile('APP_ORIGIN="https://kb.example.com\nCLOUDFLARE_API_TOKEN=secret123\n'), namesKeyOnly);
+  assert.throws(() => parseEnvFile("APP_ORIGIN='https://kb.example.com\nCLOUDFLARE_API_TOKEN=secret123\n"), namesKeyOnly);
+  // A later quoted value must not close it.
+  assert.throws(() => parseEnvFile('APP_ORIGIN="https://kb.example.com\nCLOUDFLARE_API_TOKEN=secret123\nK="-----BEGIN KEY-----\nAB==\n-----END KEY-----"\n'), namesKeyOnly);
+  assert.deepEqual(parseEnvFile('K="-----BEGIN KEY-----\nAB==\nQ=\n-----END KEY-----"\n'), { K: "-----BEGIN KEY-----\nAB==\nQ=\n-----END KEY-----" });
+  assert.deepEqual(parseEnvFile('E=""\nS=\'\'\n'), { E: "", S: "" });
+});
+
 test("stripJsonc keeps // inside strings and drops comments", () => {
   const text = '{ // line\n "u": "https://x.test/a", /* block */ "n": 1 /* tail */ }';
   assert.deepEqual(JSON.parse(stripJsonc(text)), { u: "https://x.test/a", n: 1 });
@@ -62,6 +72,8 @@ test("buildConfig: defaults, custom domain, app origin", () => {
   // A value with no scheme stops the deploy rather than shipping a broken origin.
   assert.throws(() => buildConfig(base, { APP_ORIGIN: "kb.example.com" }, "id5"), /APP_ORIGIN must be a full URL like https:\/\/kb\.example\.com/);
   assert.throws(() => buildConfig(base, { MCP_API_ORIGIN: "kb.example.com:443" }, "id5"), /MCP_API_ORIGIN must be a full URL/);
+  // The bad value is not echoed: it may hold lines that followed it, a token among them.
+  assert.throws(() => buildConfig(base, { APP_ORIGIN: "kb.example.com\nCLOUDFLARE_API_TOKEN=secret123" }, "id5"), (error) => /APP_ORIGIN/.test(error.message) && !error.message.includes("secret123"));
 });
 
 test("parseSecretNames reads `wrangler secret list` output, ignoring log noise before the JSON", () => {

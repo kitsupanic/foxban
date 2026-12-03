@@ -5,6 +5,8 @@ import { isComposing } from "../lib/keyboard";
 export interface ColumnDeleteDialogProps {
   columnTitle: string;
   cardCount: number;
+  /** Set when the board's chosen workflow roles name this column; the server refuses its delete. */
+  workflowRole?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -12,6 +14,7 @@ export interface ColumnDeleteDialogProps {
 export function ColumnDeleteDialog({
   columnTitle,
   cardCount,
+  workflowRole,
   onCancel,
   onConfirm,
 }: ColumnDeleteDialogProps) {
@@ -51,7 +54,9 @@ export function ColumnDeleteDialog({
           {`Delete “${columnTitle}”?`}
         </h2>
         <p id={descriptionId} className="mt-2 text-sm text-muted-foreground">
-          {cardCount === 0
+          {workflowRole
+            ? `This is the board's ${workflowRole} column. Choose a replacement in Workflow settings before deleting it.`
+            : cardCount === 0
             ? "This empty column will be permanently deleted."
             : cardCount === 1
               ? "The column will be deleted. Its card will be kept in Archived cards for 90 days."
@@ -69,6 +74,7 @@ export function ColumnDeleteDialog({
           <Button
             type="button"
             variant="destructive"
+            disabled={workflowRole !== undefined}
             onClick={onConfirm}
           >
             Delete column
