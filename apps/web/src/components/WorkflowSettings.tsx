@@ -44,16 +44,17 @@ export function WorkflowSettings({ state, save, connected, onClose }: { state: B
   // A refused choice is dropped, so the fields show the roles there are now.
   useEffect(() => { if (save.failure === "rejected") setEdited(null); }, [save.failure]);
 
-  // Same Escape + focus-trap shell as the other board dialogs.
+  // Same Escape + focus-trap shell as the other board dialogs: nothing closes it while a save is unsettled, because
+  // closing discards the save and a refusal would then have nowhere to show.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isComposing(event)) { event.preventDefault(); onClose(); return; }
+      if (event.key === "Escape" && !isComposing(event)) { if (pending) return; event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab" || !panelRef.current) return;
       trapTab(event, panelRef.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [pending, onClose]);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -61,9 +62,9 @@ export function WorkflowSettings({ state, save, connected, onClose }: { state: B
   };
 
   return (
-    <div className="boards-dialog-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="boards-dialog-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !pending) onClose(); }}>
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="boards-dialog-panel">
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Close dialog" onClick={onClose} className="boards-dialog-close"><X aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Close dialog" disabled={pending} onClick={onClose} className="boards-dialog-close"><X aria-hidden="true" /></Button>
         <h2 id={titleId}>Workflow settings</h2>
         <p>Each subtask keeps its own status. Pick where new subtasks start and which column means done.</p>
         <form onSubmit={submit} className="boards-dialog-form">
@@ -80,9 +81,10 @@ export function WorkflowSettings({ state, save, connected, onClose }: { state: B
             </p>
           )}
           {save.error && <p role="alert" className="boards-dialog-error">{save.error}</p>}
+          {save.status === "uncertain" && <p role="status" className="boards-dialog-hint">Checking whether the change was saved…</p>}
           {!connected && <p role="status" className="boards-dialog-hint">Reconnecting… you can save once the board is live.</p>}
           <div className="boards-dialog-actions">
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={pending} onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!valid || !connected || pending}>Save workflow columns</Button>
           </div>
         </form>

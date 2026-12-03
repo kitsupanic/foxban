@@ -86,3 +86,16 @@ test("invitation list and revoke failures are announced and recoverable", async 
   await expect(revokeButton).toBeVisible();
   await expect(page.getByText(/expires/)).toBeVisible();
 });
+
+test("copying a workspace invitation says whether it worked", async ({ page }) => {
+  await signup(page, uniqueEmail("workspace-invite-copy"), "Workspace Owner");
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Create link" }).click();
+  await expect(page.getByRole("textbox", { name: "Workspace invitation link" })).toHaveValue(/#invite=/);
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error("denied")); });
+  await page.getByRole("button", { name: "Copy link" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Could not copy. Select the link and copy it manually.");
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.resolve(); });
+  await page.getByRole("button", { name: "Copy link" }).click();
+  await expect(page.getByText("Link copied.")).toBeVisible();
+});

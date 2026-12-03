@@ -297,7 +297,7 @@ function createServer(env: Env, authorization: string, base: string): McpServer 
     try {
       const principal = await currentPrincipal(env, authorization, "boards:read");
       const board = await authorizedBoard(env, principal, input.board);
-      return await callBoardDo(env, principal, board, "mcpTasks", { ...input, board: boardIdentity(board, base), query: input.query?.trim().toLowerCase() ?? "" });
+      return await callBoardDo(env, principal, board, "mcpTasks", { ...input, board: boardIdentity(board, base), query: input.query?.trim().toLowerCase().slice(0, 200) ?? "" });
     } catch (error) { return failure(error); }
   });
   register("get_task", "Read one task with paginated comments, checklist, and subtask context.", GetTaskInputSchema, GetTaskOutputSchema, async (input) => {

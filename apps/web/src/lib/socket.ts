@@ -425,7 +425,6 @@ export function useBoardSocket(
         const base = reconciler.getBaseState()!;
         // Check the tracked mutations no longer in flight (left by a disconnect or a timeout), each once
         for (const [mutationId, { msg: sentMsg, sentOver }] of Array.from(pendingSentMutationsRef.current.entries())) {
-          if (reconciler.isPending(mutationId)) continue;
           if (isCommentMessage(sentMsg) && mutationSubscribersRef.current.has(mutationId)) {
             void verifyComment(mutationId, sentMsg);
             continue;

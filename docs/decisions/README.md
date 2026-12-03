@@ -132,3 +132,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0122 — "Create pull request" links the pull request itself; a URL of any connected repo links; a column's cards are indexed](0122-audit-37-pull-request-linked-at-once-column-index.md) (amends 0064, 0110, 0113, 0121)
 - [0123 — IPv6 clients are counted by their /64; an unchanged comment edit is not sent; a change renders only its card](0123-audit-38-ipv6-clients-by-64-unchanged-comment-not-sent.md) (amends 0060, 0122)
 - [0124 — A blank timezone search picks nothing; a description is parsed only when it may hold the attachment's URL](0124-audit-39-blank-timezone-search-description-parsed-only-when-it-may-hold-the-url.md) (amends 0122, 0123)
+- [0125 — Workflow settings stay open while a save is unsettled; a copied invitation link says its result](0125-audit-40-workflow-settings-locked-while-saving-copy-link-says-its-result.md) (amends 0118, 0124)
