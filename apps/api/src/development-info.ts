@@ -301,6 +301,8 @@ export const BranchWriteSchema = z.strictObject({
   head: DevelopmentBranchSchema.pick({ sha: true, message: true, committedAt: true, url: true }).nullable(),
   observedAt: z.number().int().positive(),
   taskNumbers: z.array(z.number().int().min(1)).max(MAX_TASK_KEYS),
+  /** A member asked for this branch on these cards, so an earlier unlink of it no longer holds there. */
+  relink: z.boolean().optional(),
 });
 export type BranchWrite = z.infer<typeof BranchWriteSchema>;
 
@@ -315,7 +317,7 @@ type BranchWriteResult = {
  * settle on the newest read. Cards are told only when the shown commit or repo name changed.
  * Runs inside the caller's transaction.
  */
-export function writeBranch(sql: SqlStorage, { repositoryId, repository, name, head, observedAt, taskNumbers }: BranchWrite): BranchWriteResult {
+export function writeBranch(sql: SqlStorage, { repositoryId, repository, name, head, observedAt, taskNumbers, relink }: BranchWrite): BranchWriteResult {
   type Stored = DevelopmentBranch & { cardId: string; observedAt: number };
   const stored = new Map(
     sql
@@ -342,6 +344,15 @@ export function writeBranch(sql: SqlStorage, { repositoryId, repository, name, h
   const targets = new Set(stored.keys());
   if (taskNumbers.length > 0) {
     const placeholders = taskNumbers.map(() => "?").join(", ");
+    if (relink) {
+      sql.exec(
+        `DELETE FROM card_development_unlinks WHERE kind = 'branch' AND repository_id = ? AND ref = ?
+            AND card_id IN (SELECT id FROM cards WHERE archived_at IS NULL AND task_number IN (${placeholders}))`,
+        repositoryId,
+        name,
+        ...taskNumbers,
+      );
+    }
     // An unlink holds: a card whose member unlinked this branch (a 'branch' tombstone) is never linked by key again.
     const unlinked = unlinkedCardIds(sql, "branch", repositoryId, name);
     for (const { id } of sql

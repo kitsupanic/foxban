@@ -28,15 +28,12 @@ export function CardDevelopment({
   pullRequests,
   branches,
   link,
-  onEdit,
 }: {
   boardId: string;
   cardId: string;
   pullRequests: readonly DevelopmentPullRequest[];
   branches: readonly DevelopmentBranch[];
   link: PullRequestLinkController;
-  /** Called on every keystroke so the card modal can drop a stale discard strip. */
-  onEdit: () => void;
 }) {
   const queryClient = useQueryClient();
   const connected = useQuery(connectedReposQueryOptions(boardId)).data;
@@ -96,8 +93,7 @@ export function CardDevelopment({
       if (!response.ok) throw new Error(await refusalMessage(response, "Could not create the branch."));
       return (await response.json()) as { name: string; url: string };
     },
-    // The branch reaches the card through GitHub's own `create` event, like any other.
-    onSuccess: (branch) => setNotice({ kind: "info", text: `Created branch ${branch.name}. It shows here once GitHub reports it.`, href: branch.url }),
+    onSuccess: (branch) => setNotice({ kind: "info", text: `Branch ${branch.name} is linked to this card.`, href: branch.url }),
     onError: (err) => setNotice({ kind: "error", text: err.message }),
   });
 
@@ -272,10 +268,7 @@ export function CardDevelopment({
                 aria-invalid={link.error !== null}
                 aria-describedby={`pr-link-help-${cardId}`}
                 placeholder="https://github.com/owner/repo/pull/123 or #123"
-                onChange={(event) => {
-                  onEdit();
-                  link.change(event.target.value);
-                }}
+                onChange={(event) => link.change(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || isComposing(event)) return;
                   event.preventDefault();

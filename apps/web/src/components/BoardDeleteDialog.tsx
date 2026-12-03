@@ -74,7 +74,7 @@ export function BoardDeleteDialog({
           This permanently deletes every column, card, comment, attachment, and member connection on this board. This cannot be undone.
         </p>
         <label htmlFor={confirmationId} className="mt-4 block text-sm font-medium">
-          Type <span className="font-semibold">{boardName}</span> to confirm
+          Type <span className="font-semibold whitespace-pre-wrap">{boardName}</span> to confirm
         </label>
         <Input
           id={confirmationId}

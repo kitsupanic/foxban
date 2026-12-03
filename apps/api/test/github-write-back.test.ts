@@ -272,16 +272,22 @@ describe("creating the task branch from a card", () => {
     expect(await env.DB.prepare("SELECT full_name FROM github_repos WHERE repo_id = ?").bind(REPO_ID).first("full_name")).toBe(REPO_NAME);
   });
 
-  it("shows on the card once GitHub's create event arrives, with no link written by the route", async () => {
+  it("links the branch to the card, and again after a member unlinked it: an existing branch sends no create event", async () => {
     const board = await newBoard();
     const name = `${board.key.toLowerCase()}-${board.taskNumber}`;
+    const development = `/boards/${board.id}/cards/${board.cardId}/development`;
+    const branches = async () => (await (await get(development, board.owner.cookie)).json<{ branches: Array<{ name: string; repository: string; sha: string }> }>()).branches;
+
     await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+    expect(await branches()).toMatchObject([{ name, repository: REPO_NAME, sha: TRUNK_SHA }]);
 
-    const created = await deliver("create", { ref: name, ref_type: "branch", repository: repo(REPO_ID, REPO_NAME) });
-    expect(created.status).toBe(200);
+    expect((await request("DELETE", `${development}/branches/${REPO_ID}/${name}`, { headers: { cookie: board.owner.cookie } })).status).toBe(200);
+    // An event still respects the unlink; only asking for the branch lifts it.
+    await deliver("push", { ref: `refs/heads/${name}`, repository: repo(REPO_ID, REPO_NAME) });
+    expect(await branches()).toEqual([]);
 
-    const development = await get(`/boards/${board.id}/cards/${board.cardId}/development`, board.owner.cookie);
-    expect((await development.json<{ branches: Array<{ name: string; repository: string }> }>()).branches).toMatchObject([{ name, repository: REPO_NAME }]);
+    expect((await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID })).status).toBe(200);
+    expect(await branches()).toMatchObject([{ name, repository: REPO_NAME }]);
   });
 
   it("refuses a repo that is not connected, and writes nothing", async () => {

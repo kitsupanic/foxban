@@ -328,7 +328,7 @@ export function CardLabels({
                   <Input ref={labelSearchRef} autoFocus type="search" aria-label="Search labels" placeholder="Search labels…"
                     value={labelQuery} onChange={(event) => setLabelQuery(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && filteredLabels[0] && !isComposing(event)) { event.preventDefault(); toggleLabel(filteredLabels[0].id); }
+                      if (event.key === "Enter" && filteredLabels[0] && !isComposing(event)) { event.preventDefault(); if (!event.repeat) toggleLabel(filteredLabels[0].id); }
                     }} className="h-8 pl-7 text-base sm:text-sm" />
                 </div>
                 <div className="px-1 pb-1">

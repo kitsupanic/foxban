@@ -164,8 +164,8 @@ export function McpServerPage() {
     onSuccess: (url) => window.location.assign(url),
     onError: (error: Error) => setGithubError(error.message),
   });
-  // On success the page is leaving for GitHub: keep the button locked until it does.
-  const confirmingWithGitHub = confirmWithGitHub.isPending || confirmWithGitHub.isSuccess;
+  // Not locked past success: the trip to GitHub can be stopped, and the page stays.
+  const confirmingWithGitHub = confirmWithGitHub.isPending;
   const startToken = () => {
     setGithubError(null);
     if (!needsGitHub) return openDialog();
