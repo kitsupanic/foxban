@@ -17,7 +17,7 @@ node apps/api/scripts/mcp-client.mjs credentials list
 node apps/api/scripts/mcp-client.mjs credentials revoke '<credential-id>'
 ```
 
-Issuance returns the raw `foxban_mcp_…` token once. Store it in the harness secret store. List and revoke responses never expose it. Browser logout does not revoke agent credentials. Changing your password, setting your first one, or disconnecting GitHub revokes every one of them, so issue new ones afterwards; otherwise revoke them explicitly or let them expire.
+Issuance returns the raw `foxban_mcp_…` token once. Store it in the harness secret store. List and revoke responses never expose it. Browser logout does not revoke agent credentials. Changing your password, setting your first one, or disconnecting GitHub revokes every one of them, so issue new ones afterwards; otherwise revoke them explicitly or let them expire. You can hold at most 50 live credentials (past that, issuing answers 409 `AGENT_CREDENTIAL_LIMIT` until you revoke one) and at most 200 in all, counting revoked and expired ones for 30 days after they end (409 `AGENT_CREDENTIAL_CHURN_LIMIT`; revoking does not help, wait for old ones to be pruned).
 
 ## Connect
 

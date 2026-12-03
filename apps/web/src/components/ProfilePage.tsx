@@ -577,7 +577,7 @@ function PasswordSection({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setSuccess(settingFirst ? "Password set. Other sessions were signed out." : `Password updated. Other sessions were signed out${user.githubLogin ? " and GitHub was disconnected" : ""}.`);
+      setSuccess(settingFirst ? "Password set. Other sessions were signed out and your MCP tokens were revoked." : `Password updated. Other sessions were signed out${user.githubLogin ? ", your MCP tokens were revoked and GitHub was disconnected" : " and your MCP tokens were revoked"}.`);
       setError(null);
       onOpenChange(false);
       restoreFocusSoon(triggerRef.current);
@@ -802,7 +802,7 @@ function GitHubSection({
     onSuccess: (updatedUser) => {
       queryClient.setQueryData(meQuery.queryKey, updatedUser);
       void queryClient.invalidateQueries({ queryKey: ["board-members"] });
-      setSuccess("GitHub disconnected.");
+      setSuccess("GitHub disconnected. Other sessions were signed out and your MCP tokens were revoked.");
     },
     onError: () => {
       setSuccess(null);

@@ -653,7 +653,10 @@ export function applyMutation(
       const parent = filtered.find((c) => c.id === parentId);
       if (parent && parent.deleted) {
         const remainingReplies = filtered.some((c) => c.parentCommentId === parentId);
-        if (!remainingReplies) {
+        // Replies are never tombstones, so while fewer active comments are loaded than the card counts,
+        // an unloaded page may hold one of this thread's replies and the server keeps the parent for it.
+        const unloaded = filtered.filter((c) => c.cardId === msg.cardId && !c.deleted).length < (state.commentCounts[msg.cardId] ?? 0);
+        if (!remainingReplies && !unloaded) {
           return {
             ...state,
             comments: filtered.filter((c) => c.id !== parentId),

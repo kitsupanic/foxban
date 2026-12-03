@@ -30,6 +30,9 @@ const BODY_LIMIT = 16_384;
 /** The most live (not revoked, not expired) credentials one user holds at once; past it, issuing one is refused until one is revoked. */
 export const LIVE_CREDENTIAL_CAP = 50;
 const CREDENTIAL_LIMIT = { error: `at most ${LIVE_CREDENTIAL_CAP} agent credentials can be live at once; revoke one first`, code: "AGENT_CREDENTIAL_LIMIT" } as const;
+/** The most credentials one user has stored, ended ones still retained included, so issue-and-revoke cannot grow the table without bound. */
+export const TOTAL_CREDENTIAL_CAP = 200;
+const CREDENTIAL_CHURN_LIMIT = { error: "too many agent credentials were created recently; try again later", code: "AGENT_CREDENTIAL_CHURN_LIMIT" } as const;
 /** A revoked or expired credential stays listed (and refused) this long before the cron deletes it. */
 const ENDED_CREDENTIAL_RETENTION_MS = 30 * DAY_MS;
 /** The most ended credentials one cron pass deletes; a backlog drains over passes. */
@@ -169,19 +172,21 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
       // revoked the user's credentials in its own batch, and one written after that must not outlive it. A password change
       // on this very session keeps it, so the password verified above must still be the one stored. A password-less
       // account's GitHub confirmation is checked again here and spent with the insert: it is good for one credential.
-      // The live cap is counted in the same statement, so concurrent issues cannot pass it together.
+      // The live and total caps are counted in the same statement, so concurrent issues cannot pass them together.
       const insert = c.env.DB.prepare(
         `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?
           WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND (? = 1 OR github_reauth_until > ?))
             AND EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)
-            AND (SELECT COUNT(*) FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?`,
+            AND (SELECT COUNT(*) FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?
+            AND (SELECT COUNT(*) FROM agent_credentials WHERE user_id = ?) < ?`,
       ).bind(
         credential.id, user.id, credential.name, await sha256Hex(token),
         JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
         sessionHash, user.id, user.hasPassword ? 1 : 0, now,
         user.id, verifiedHash,
         user.id, now, LIVE_CREDENTIAL_CAP,
+        user.id, TOTAL_CREDENTIAL_CAP,
       );
       const [inserted] = await c.env.DB.batch(
         user.hasPassword
@@ -190,10 +195,14 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
           : [insert, c.env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ? AND EXISTS (SELECT 1 FROM agent_credentials WHERE id = ?)").bind(sessionHash, credential.id)],
       );
       if (inserted?.meta.changes !== 1) {
-        const live = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?")
-          .bind(user.id, now)
-          .first<{ n: number }>();
-        if ((live?.n ?? 0) >= LIVE_CREDENTIAL_CAP) return c.json(CREDENTIAL_LIMIT, 409);
+        const counts = await c.env.DB.prepare(
+          "SELECT COUNT(*) AS total, COUNT(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 END) AS live FROM agent_credentials WHERE user_id = ?",
+        )
+          .bind(now, user.id)
+          .first<{ total: number; live: number }>();
+        // Checked first: revoking frees no room under the total cap, so "revoke one" would be false here.
+        if ((counts?.total ?? 0) >= TOTAL_CREDENTIAL_CAP) return c.json(CREDENTIAL_CHURN_LIMIT, 409);
+        if ((counts?.live ?? 0) >= LIVE_CREDENTIAL_CAP) return c.json(CREDENTIAL_LIMIT, 409);
         return c.json({ error: "unauthorized" } as const, 401);
       }
       return c.json({ credential, token }, 201);

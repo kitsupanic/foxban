@@ -328,6 +328,32 @@ test.describe("column editing and drag placement", () => {
     await expect(headersAfterReload.nth(2)).toContainText("Third Col");
   });
 
+  test("a column the board's chosen workflow names cannot be deleted until it is replaced", async ({ page }) => {
+    await signup(page, uniqueEmail("column-role-delete"));
+    const key = await createBoard(page, `Role delete ${Date.now()}`);
+    await page.goto(`/board/${key}`);
+    await addColumn(page, "Todo"); await addColumn(page, "Work"); await addColumn(page, "Done");
+    await page.getByRole("button", { name: "Workflow settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Workflow settings", exact: true });
+    await settings.getByLabel("Completed status", { exact: true }).selectOption({ label: "Work" });
+    await settings.getByRole("button", { name: "Save workflow columns", exact: true }).click();
+    await expect(settings).toHaveCount(0);
+
+    const openDelete = async (title: string) => {
+      await columnByTitle(page, title).getByRole("button", { name: `Column actions for ${title}`, exact: true }).click();
+      await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      return page.getByRole("alertdialog");
+    };
+    const work = await openDelete("Work");
+    await expect(work).toContainText("This is the board's completed column. Choose a replacement in Workflow settings before deleting it.");
+    await expect(work.getByRole("button", { name: "Delete column", exact: true })).toBeDisabled();
+    await work.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    const done = await openDelete("Done");
+    await done.getByRole("button", { name: "Delete column", exact: true }).click();
+    await expect(page.locator("section header h2")).toHaveText(["Todo", "Work"]);
+  });
+
   test("column reordering follows the axis the row is laid out on", async ({ page }) => {
     // Above the 600px stacking breakpoint the columns still run left to right,
     // so the horizontal key reorders them and the vertical one does nothing.

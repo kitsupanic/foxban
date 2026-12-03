@@ -478,6 +478,33 @@ test("closing the column delete dialog does not steal focus from the search fiel
   await expect(doomedCard).toBeVisible();
 });
 
+test("a card deleted from its column restores there by default", async ({ page }) => {
+  await signup(page, uniqueEmail("boards-restore-home"));
+  const boardName = `Restore home ${Date.now()}`;
+  await createBoard(page, boardName);
+  await page.getByRole("link", { name: boardName }).click();
+  await addColumn(page, "Todo");
+  await addColumn(page, "Work");
+  await addCard(page, "Work", "Homebound");
+
+  await cardIn(columnByTitle(page, "Work"), "Homebound").click();
+  const modal = page.getByRole("dialog", { name: "Homebound", exact: true });
+  await modal.getByRole("button", { name: "Delete card" }).click();
+  await modal.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Archived cards", exact: true }).click();
+  const archiveDialog = page.getByRole("dialog", { name: "Archived cards", exact: true });
+  await expect(
+    archiveDialog.getByLabel("Restore Homebound to column", { exact: true }).locator("option:checked"),
+  ).toHaveText("Work");
+  await archiveDialog.getByRole("button", { name: "Restore Homebound", exact: true }).click();
+  await expect(archiveDialog.getByText("No archived cards.", { exact: true })).toBeVisible();
+  await archiveDialog.getByRole("button", { name: "Close archived cards", exact: true }).click();
+  await expect(cardIn(columnByTitle(page, "Work"), "Homebound")).toBeVisible();
+  await expect(cardIn(columnByTitle(page, "Todo"), "Homebound")).toHaveCount(0);
+});
+
 test("an archived card can be permanently deleted only after inline confirmation", async ({
   page,
 }) => {

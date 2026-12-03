@@ -5,7 +5,7 @@ import { usePresenceState } from "../lib/presence";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 
-export function formatRelativeTime(timestamp: number, now: number): string {
+function formatRelativeTime(timestamp: number, now: number): string {
   const diffMs = Math.max(0, now - timestamp);
   const diffSec = Math.floor(diffMs / 1000);
   const diffMin = Math.floor(diffSec / 60);
@@ -18,7 +18,7 @@ export function formatRelativeTime(timestamp: number, now: number): string {
   return `${diffDays}d ago`;
 }
 
-export function formatMemberTime(timezone: string | null, now: Date): string {
+function formatMemberTime(timezone: string | null, now: Date): string {
   if (!timezone) return "Local time unavailable";
   try {
     return new Intl.DateTimeFormat(undefined, {

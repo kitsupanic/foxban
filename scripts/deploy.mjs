@@ -19,7 +19,7 @@ const GENERATED = "wrangler.generated.jsonc";
 /**
  * KEY=VALUE lines; `#` comments (whole-line, or after a value and a space) and blanks ignored; one pair of surrounding quotes stripped.
  * A double-quoted value may span lines (a pasted PEM key), and `\n` inside double quotes
- * becomes a newline.
+ * becomes a newline. A quote that never closes throws.
  */
 export function parseEnvFile(text) {
   const out = {};
@@ -35,12 +35,16 @@ export function parseEnvFile(text) {
       // A `\"` inside double quotes does not close the value.
       const close = () => (quote === '"' ? value.slice(1).search(/(?<!\\)"/) + 1 : value.indexOf(quote, 1));
       let end = close();
-      while (end < 1 && quote === '"' && i + 1 < lines.length) {
+      // A next line that starts a setting means the quote was never closed: a later value's quote must not close
+      // it. Base64 padding (`AB==`) has nothing but `=` after its `=`, so a PEM line never looks like one.
+      while (end < 1 && quote === '"' && i + 1 < lines.length && !/^[A-Z_][A-Z0-9_]*=[^=\s]/.test(lines[i + 1])) {
         value += `\n${lines[++i].trimEnd()}`;
         end = close();
       }
+      // The value is never echoed: it may be a secret, or hold the lines after it.
+      if (end < 1) throw new Error(`.env.deploy: missing closing quote for ${line.slice(0, eq).trim()}`);
       // The value ends at its closing quote; a ` # comment` after it is not part of it.
-      if (end > 0) value = quote === '"' ? value.slice(1, end).replace(/\\n/g, "\n") : value.slice(1, end);
+      value = quote === '"' ? value.slice(1, end).replace(/\\n/g, "\n") : value.slice(1, end);
     } else {
       value = value.replace(/\s+#.*$/, "");
     }
@@ -91,7 +95,7 @@ function originOf(name, value) {
   try {
     url = new URL(value);
   } catch {}
-  if (url?.protocol !== "https:" && url?.protocol !== "http:") throw new Error(`${name} must be a full URL like https://kb.example.com, not "${value}"`);
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") throw new Error(`${name} must be a full URL like https://kb.example.com`);
   return url.origin;
 }
 
