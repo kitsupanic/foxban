@@ -182,8 +182,7 @@ test.describe("GitHub development info", () => {
     await expect(modal.getByLabel("Repository")).toHaveValue(String(REPO_ID));
     await expect(modal.getByRole("button", { name: "Create pull request" })).toBeDisabled();
     await modal.getByRole("button", { name: "Create branch" }).click();
-    // GitHub tells the Worker about the new branch, which is how it reaches the card.
-    await expect(modal.getByText(`Created branch ${branchName}.`)).toBeVisible();
+    await expect(modal.getByText(`Branch ${branchName} is linked to this card.`)).toBeVisible();
     const branches = modal.getByRole("list", { name: "Branches" });
     await expect(branches.getByText(branchName, { exact: true })).toBeVisible();
 

@@ -2,7 +2,7 @@ import type { BoardAccessMode, BoardCapabilities, BoardColor, BoardIcon, Workspa
 import { createMiddleware } from "hono/factory";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Context } from "hono";
-import { GITHUB_FETCH_TIMEOUT_MS } from "./github";
+import { GITHUB_FETCH_TIMEOUT_MS, GITHUB_LOGIN_RE } from "./github";
 import { boardClient } from "./board-client";
 import { base64Url, fromBase64, toBase64 } from "./base64url";
 import { REVOKE_SESSIONS_PATH, type SessionRevocation } from "./session-revocation";
@@ -306,9 +306,6 @@ export function mcpOrigin(env: Env, requestUrl: string): string {
 export function toAuthUser(env: Env, user: SessionUser): AuthUser {
   return { ...user, isAdmin: isAdminEmail(env, user.email) };
 }
-
-/** GitHub's join rule: alphanumeric with non-consecutive internal hyphens, max 39. */
-export const GITHUB_LOGIN_RE =/^[a-zA-Z\d](?:[a-zA-Z\d]|-(?=[a-zA-Z\d])){0,38}$/;
 
 /** A GitHub account as the sign-in code identifies it. */
 export type GitHubAccount = {

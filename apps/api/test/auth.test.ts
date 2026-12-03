@@ -1346,6 +1346,16 @@ describe("profile", () => {
     ]);
   });
 
+  it("links a company-managed account, whose login has an underscore", async () => {
+    const cookie = await signup("gh-managed@foxban.test", "Gh Managed");
+    await createGitHubApp(cookie);
+    github.accounts.managed = { id: 583232, login: "mona_acme" };
+
+    expect(await connectGitHub(cookie, "managed")).toBe("https://app.example/profile");
+
+    expect(await (await get("/me", cookie)).json()).toMatchObject({ githubLogin: "mona_acme" });
+  });
+
   it("writes nothing when GitHub refuses the code or answers with something unusable", async () => {
     const cookie = await signup("gh-bad@foxban.test", "Gh Bad");
     await createGitHubApp(cookie);

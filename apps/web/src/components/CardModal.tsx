@@ -493,6 +493,12 @@ export function CardModal({
     onCancelBlockedNavigation?.();
   };
 
+  // Nothing is left to discard (the comment was posted, say): the question goes with it. A blocked Back is
+  // left to BoardView, which lets it through now; resetting it here would race the close an accepted Save makes.
+  useEffect(() => {
+    if (!dirty) setPendingClose(null);
+  }, [dirty]);
+
   // A peer can delete the row while its confirmation is open. Do not leave an
   // invisible Escape rung behind after the live attachment disappears.
   useEffect(() => {
@@ -957,7 +963,6 @@ export function CardModal({
       navigate={navigate}
       onRequestMove={onRequestMove}
       requestClose={requestClose}
-      cancelPendingClose={cancelPendingClose}
     />
   );
   const attachmentsSection = (
@@ -1137,7 +1142,6 @@ export function CardModal({
               onChange={(event) => {
                 if (savePending || saveUncertain) return;
                 cardDraft.setTitle(event.target.value);
-                cancelPendingClose();
               }}
               onKeyDown={(event) => {
                 if (isComposing(event)) return;
@@ -1387,7 +1391,6 @@ export function CardModal({
             pullRequests={developmentPullRequests}
             branches={developmentBranches}
             link={pullRequestLink}
-            onEdit={cancelPendingClose}
           />
             </div>
           </details>
@@ -1528,6 +1531,8 @@ export function CardModal({
           role="dialog"
           aria-modal="true"
           aria-label={card.title}
+          // Typing in any field answers the discard question with "keep editing".
+          onInput={pendingClose ? cancelPendingClose : undefined}
           inert={transferDialogOpen || openAttachmentId !== undefined}
           className="card-detail-shell fixed inset-0 z-10 flex h-dvh flex-col bg-card text-card-foreground"
         >
@@ -1562,6 +1567,8 @@ export function CardModal({
           role="dialog"
           aria-modal="true"
           aria-label={card.title}
+          // Typing in any field answers the discard question with "keep editing".
+          onInput={pendingClose ? cancelPendingClose : undefined}
           inert={transferDialogOpen || openAttachmentId !== undefined}
           className="card-detail-shell flex h-dvh w-full max-w-6xl flex-col bg-card text-card-foreground shadow-dialog md:h-auto md:max-h-[calc(100dvh-4rem)] md:rounded-lg md:border md:border-border"
         >

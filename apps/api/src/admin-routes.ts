@@ -6,7 +6,6 @@ import {
   adminEmails,
   appOrigin,
   createInviteToken,
-  GITHUB_LOGIN_RE,
   hostCookie,
   INVITE_TTL_MS,
   requireAdmin,
@@ -24,7 +23,7 @@ import {
   replaceInstanceGitHubAppSecrets,
 } from "./github-app";
 import { takeFlowCookie } from "./auth-routes";
-import { GitHubApiError, createGitHubAppJwt, getAppOwner } from "./github";
+import { GITHUB_LOGIN_RE, GitHubApiError, createGitHubAppJwt, getAppOwner } from "./github";
 import { enqueueBackfill, listConnectedRepos, refreshConnectedRepos } from "./github-repos";
 
 const GITHUB_APP_MANIFEST_STATE_COOKIE = "github_app_manifest_state";

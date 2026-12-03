@@ -682,7 +682,7 @@ test("permanently deletes a board", async ({ page }) => {
   await dialog.getByRole("button", { name: "Delete board" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(boardLink).toHaveCount(0);
-  await expect(page.getByRole("status")).toHaveText("Board deleted.");
+  await expect(page.getByRole("status")).toHaveText(`“${boardName}” deleted.`);
   await expect(page.getByRole("button", { name: "New board" })).toBeFocused();
 
   // Reload keeps the row absent

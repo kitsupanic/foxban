@@ -78,6 +78,7 @@ import {
   InstallationTokenError,
   type GitHubPullRequestRef,
 } from "./github";
+import { writeBranch } from "./github-branches";
 import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
 import { agentCredentialsRouter, pruneAgentCredentials } from "./agent-credentials";
@@ -1452,7 +1453,7 @@ const app = new Hono<AppEnv>()
     const result = await boardClient(c.env, c.get("board").id).changeCardLink(c.get("user").id, c.req.param("cardId"), { unlinkBranch: { repositoryId, name: c.req.param("name") } });
     return answerLinkChange(c, result);
   })
-  // Write-back (ADR 0064): the task-key branch in a connected repo the card picks. The branch reaches the card through GitHub's `create` webhook, like any other.
+  // Write-back (ADR 0064): the task-key branch in a connected repo the card picks. The card links it at once: a branch that already exists sends no `create` webhook.
   .post("/boards/:id/cards/:cardId/development/create-branch", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
     // Mints an installation token and makes several GitHub calls: capped per member, like a manual link.
     if (!(await underAuthLimit(c, `github:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
@@ -1463,6 +1464,7 @@ const app = new Hono<AppEnv>()
     const branchName = `${board.key.toLowerCase()}-${cardContext.taskNumber}`;
 
     try {
+      const observedAt = Date.now();
       const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, prepared.repository.installationId, [prepared.repository.id]);
       const { repository, defaultBranch: defaultBranchName } = await liveRepository(c.env, token, prepared.repository);
       const defaultBranch = await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, defaultBranchName);
@@ -1471,8 +1473,9 @@ const app = new Hono<AppEnv>()
       const refusal = await checkGitHubWrite(c, cardContext, repository);
       if (refusal) return refusal;
 
-      const branch = await createBranchRef(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName, defaultBranch.sha);
-      return c.json({ name: branch.name, url: branch.url });
+      const branch = await createBranchRef(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName, defaultBranch);
+      await writeBranch(c.env, { id: repository.id, fullName: `${repository.owner}/${repository.name}` }, branchName, branch, observedAt, new Map([[board.id, [cardContext.taskNumber]]]), true);
+      return c.json({ name: branchName, url: branch.url });
     } catch (err) {
       // GitHub will not take this name (a ruleset, or `fox-5/x` already exists): its own words, not a "transient" error.
       if (err instanceof GitHubApiError && !(err instanceof InstallationTokenError) && err.status === 422) {

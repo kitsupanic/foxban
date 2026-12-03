@@ -610,8 +610,8 @@ function PasswordSection({
     onSuccess: (url) => window.location.assign(url),
     onError: (err: Error) => setError(err.message),
   });
-  // On success the page is leaving for GitHub: keep the button locked until it does.
-  const confirming = confirmWithGitHub.isPending || confirmWithGitHub.isSuccess;
+  // Not locked past success: the trip to GitHub can be stopped, and the page stays.
+  const confirming = confirmWithGitHub.isPending;
 
   useEffect(() => {
     if (open) firstInputRef.current?.focus();
@@ -828,8 +828,8 @@ function GitHubSection({
       setLinkError(err.message);
     },
   });
-  // On success the page is leaving for GitHub: keep the form locked until it does.
-  const linking = link.isPending || link.isSuccess;
+  // Not locked past success, as above.
+  const linking = link.isPending;
 
   useEffect(() => {
     if (open) firstInputRef.current?.focus();

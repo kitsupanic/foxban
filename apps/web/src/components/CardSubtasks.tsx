@@ -28,7 +28,6 @@ export function CardSubtasks({
   navigate,
   onRequestMove,
   requestClose,
-  cancelPendingClose,
 }: {
   subtasks: SubtaskComposer;
   card: Pick<Card, "id" | "taskType">;
@@ -44,7 +43,6 @@ export function CardSubtasks({
   onRequestMove: (id: string, columnId: string, trigger?: HTMLElement | null) => void;
   /** Parks an exit behind the discard strip while the modal has unsaved work (ADR 0020). */
   requestClose: (action: () => void) => void;
-  cancelPendingClose: () => void;
 }) {
   const { composer } = subtasks;
   // Without a starting and a completed column (fewer than two columns) there is
@@ -164,7 +162,6 @@ export function CardSubtasks({
               if (composer.pending) return;
               subtasks.setDraft(event.target.value);
               subtasks.clearError();
-              cancelPendingClose();
             }}
             onKeyDown={(event) => {
               // The modal's Escape listener sits on `window`; stopping here keeps

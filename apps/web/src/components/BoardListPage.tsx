@@ -61,16 +61,19 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
   });
 
   /** Drops everything the client holds about a board the server has deleted. */
-  const forgetDeletedBoard = (boardId: string, boardKey: string | undefined) => {
+  const forgetDeletedBoard = (boardId: string, boardKey: string | undefined, name: string | undefined) => {
     queryClient.setQueryData<Board[]>(["boards", workspaceId], (old) =>
       old ? old.filter((b) => b.id !== boardId) : [],
     );
     clearBoardAccessCaches(queryClient, { boardId, boardKey });
-    setDeletingBoard(null);
-    setDeleteError(null);
-    boardActionsTriggerRef.current = null;
-    setSuccess("Board deleted.");
-    restoreFocusSoon(newBoardButtonRef.current);
+    setSuccess(`${name ? `“${name}”` : "Board"} deleted.`);
+    // A deletion that finished late may find another board's dialog open: that one stays.
+    if (!deletingBoard || deletingBoard.id === boardId) {
+      setDeletingBoard(null);
+      setDeleteError(null);
+      boardActionsTriggerRef.current = null;
+      restoreFocusSoon(newBoardButtonRef.current);
+    }
     void Promise.all([queryClient.invalidateQueries({ queryKey: ["boards", workspaceId] }), queryClient.invalidateQueries({ queryKey: ["boards", "all"] }), queryClient.invalidateQueries({ queryKey: ["workspaces"] })]);
   };
 
@@ -105,7 +108,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
       setDeleteError(`“${attempt.context.name ?? "The board"}” was not deleted.`);
       return;
     }
-    forgetDeletedBoard(attempt.context.boardId ?? "", attempt.context.boardKey);
+    forgetDeletedBoard(attempt.context.boardId ?? "", attempt.context.boardKey, attempt.context.name);
   });
   const updateBoard = useMutation({
     mutationFn: async ({ id, changes }: { id: string; changes: BoardChanges }) => {

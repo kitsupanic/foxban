@@ -13,11 +13,6 @@ interface GitHubRepositoryRef {
   updatedAt: string;
 }
 
-interface GitHubBranchRef {
-  name: string;
-  url: string;
-}
-
 export interface GitHubPullRequestRef {
   number: number;
   url: string;
@@ -444,18 +439,15 @@ export async function listBranchNamesPage(apiBase: string, token: string, fullNa
   return data.flatMap((item) => (typeof item?.name === "string" ? [item.name] : []));
 }
 
-/**
- * Creates a git reference for a new branch pointing to baseSha.
- * Returns ref details or existing ref if conflict (422).
- */
+/** Creates a branch at `base`'s commit and returns its tip: the existing branch's own when the name is taken (422). */
 export async function createBranchRef(
   apiBase: string,
   token: string,
   owner: string,
   repo: string,
   branch: string,
-  sha: string,
-): Promise<GitHubBranchRef> {
+  base: GitHubBranchHead,
+): Promise<GitHubBranchHead> {
   const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`;
   try {
     await githubFetch(url, {
@@ -463,19 +455,16 @@ export async function createBranchRef(
       token,
       body: {
         ref: `refs/heads/${branch}`,
-        sha,
+        sha: base.sha,
       },
     });
 
-    return {
-      name: branch,
-      url: `https://github.com/${owner}/${repo}/tree/${branch}`,
-    };
+    return { ...base, url: `https://github.com/${owner}/${repo}/tree/${branch}` };
   } catch (err) {
     if (err instanceof GitHubApiError && err.status === 422) {
       // Already exists or race condition; re-fetch existing branch
       const existing = await getBranchHead(apiBase, token, `${owner}/${repo}`, branch);
-      if (existing) return { name: branch, url: existing.url };
+      if (existing) return existing;
     }
     throw err;
   }
@@ -569,8 +558,11 @@ interface PullRequestReference {
   repo: string | null;
 }
 
-/** GitHub owner/org: alphanumeric with single hyphens, 1–39 characters. */
-const GITHUB_OWNER_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+/**
+ * A GitHub user or organization name, 1–39 characters. Wider than GitHub's rule for new names: a company-managed account
+ * has an underscore (`mona_acme`), and some old names end in a hyphen or hold two in a row.
+ */
+export const GITHUB_LOGIN_RE = /^[a-zA-Z\d][a-zA-Z\d_-]{0,38}$/;
 /** GitHub repository: alphanumeric, hyphens, underscores and dots, 1–100 characters. */
 const GITHUB_REPO_PATTERN = /^[a-zA-Z0-9_.-]{1,100}$/;
 
@@ -614,7 +606,7 @@ export function parsePullRequestReference(input: string): PullRequestReference |
   if (segments.length !== 4) return null;
   const [owner, repo, kind, numberText] = segments;
   if (kind !== "pull") return null;
-  if (!GITHUB_OWNER_PATTERN.test(owner) || !GITHUB_REPO_PATTERN.test(repo)) return null;
+  if (!GITHUB_LOGIN_RE.test(owner) || !GITHUB_REPO_PATTERN.test(repo)) return null;
   if (repo === "." || repo === "..") return null;
   if (!/^\d+$/.test(numberText)) return null;
   const number = Number(numberText);

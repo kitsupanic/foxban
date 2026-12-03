@@ -92,6 +92,32 @@ test("audit 3: a server-rejected comment edit keeps the exact draft for correcti
   await expect(commentRow(page.getByRole("dialog"), "Corrected comment")).toBeVisible();
 });
 
+test("typing or posting a comment answers the discard question, and the card stays open", async ({ page }) => {
+  await boardWithCard(page, "discard-typing", "Discard typing");
+  await cardIn(columnByTitle(page, "Todo"), "Discard typing").click();
+  const dialog = page.getByRole("dialog");
+  const question = dialog.getByText("Discard unsaved changes?");
+  await dialog.getByRole("textbox", { name: "Add a comment", exact: true }).click();
+  const comment = dialog.getByRole("textbox", { name: "Comment", exact: true });
+  await comment.fill("First half");
+
+  await page.goBack();
+  await expect(question).toBeVisible();
+  await comment.press("End");
+  await comment.pressSequentially(", second half");
+  await expect(question).toHaveCount(0);
+  await expect(comment).toHaveValue("First half, second half");
+
+  // Posted with the question up: nothing is left to discard.
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(question).toBeVisible();
+  await dialog.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(commentRow(dialog, "First half, second half")).toBeVisible();
+  await commentSettled(dialog);
+  await expect(question).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+});
+
 for (const stored of [false, true]) {
   test(`audit 3: disconnected comment edit verifies ${stored ? "acceptance" : "absence and explicit retry"} without losing raw text`, async ({ page }) => {
     let disconnectNextEdit = true;
