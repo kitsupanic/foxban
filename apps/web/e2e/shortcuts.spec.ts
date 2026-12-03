@@ -385,6 +385,8 @@ test("an uncertain creation recovers through the connection Retry", async ({ pag
   // Blocked at the route, not with setOffline: the network-return restart would
   // otherwise retry on its own and the manual Retry would never be reached.
   let transportDown = false;
+  // From the creation on, the page hears nothing until the retry: a reconnect's snapshot would settle it within milliseconds.
+  let muted = false;
   let openSocket: WebSocketRoute | undefined;
   await page.routeWebSocket(/\/boards\/[^/]+\/ws(?:\?.*)?$/, (ws) => {
     if (transportDown) {
@@ -395,7 +397,8 @@ test("an uncertain creation recovers through the connection Retry", async ({ pag
     const server = ws.connectToServer();
     server.onMessage((message) => {
       const frame = JSON.parse(message.toString());
-      if (frame.type === "card.create") return;
+      if (frame.type === "card.create") muted = true;
+      if (muted) return;
       ws.send(message);
     });
     ws.onMessage((message) => server.send(message));
@@ -420,6 +423,7 @@ test("an uncertain creation recovers through the connection Retry", async ({ pag
   await expect(dialog.getByLabel("Title")).toBeDisabled();
 
   transportDown = false;
+  muted = false;
   await retry.click();
   await expect(dialog).toHaveCount(0, { timeout: 40_000 });
   await expect(cardIn(todo, "Recovered card")).toHaveCount(1);
@@ -486,15 +490,23 @@ test("a rejected card creation keeps the typed title and creates nothing", async
 test("a dropped echo settles the same creation on reconnect without duplicating it", async ({
   page,
 }) => {
-  // The server receives the creation and answers; only its echo is held back.
+  // The server receives the creation and answers; only its echo is held back. The reconnect's frames wait until the
+  // locked form was seen, since the snapshot settles it within milliseconds.
+  let created = false;
+  const locked = Promise.withResolvers<void>();
   await page.routeWebSocket(/\/boards\/[^/]+\/ws(?:\?.*)?$/, (ws) => {
+    const reconnect = created;
     const server = ws.connectToServer();
-    server.onMessage((message) => {
+    server.onMessage(async (message) => {
       const frame = JSON.parse(message.toString());
       if (frame.type === "card.create") return;
+      if (reconnect) await locked.promise;
       ws.send(message);
     });
-    ws.onMessage((message) => server.send(message));
+    ws.onMessage((message) => {
+      if (JSON.parse(message.toString()).type === "card.create") created = true;
+      server.send(message);
+    });
   });
 
   await openBoard(page, "creation-echo");
@@ -507,6 +519,7 @@ test("a dropped echo settles the same creation on reconnect without duplicating 
   // Nothing has confirmed the creation yet, so the form stays locked and says so.
   await expect(dialog.getByRole("alert")).toContainText("Checking whether creation completed");
   await expect(dialog.getByRole("button", { name: "Creating…" })).toBeDisabled();
+  locked.resolve();
 
   // The resync snapshot carries the card, so the attempt settles as accepted
   // exactly once and the dialog closes on its own.
@@ -518,9 +531,12 @@ test("a dropped echo settles the same creation on reconnect without duplicating 
 
 test("an absent snapshot unlocks an explicit retry that creates one card", async ({ page }) => {
   // The first creation never reaches the server, so the resync snapshot cannot
-  // carry it; the retry afterwards travels normally.
+  // carry it; the retry afterwards travels normally. The reconnect's frames wait
+  // until the locked form was seen, since the snapshot settles it within milliseconds.
   let dropped = false;
+  const locked = Promise.withResolvers<void>();
   await page.routeWebSocket(/\/boards\/[^/]+\/ws(?:\?.*)?$/, (ws) => {
+    const reconnect = dropped;
     const server = ws.connectToServer();
     ws.onMessage((message) => {
       const frame = JSON.parse(message.toString());
@@ -530,7 +546,10 @@ test("an absent snapshot unlocks an explicit retry that creates one card", async
       }
       server.send(message);
     });
-    server.onMessage((message) => ws.send(message));
+    server.onMessage(async (message) => {
+      if (reconnect) await locked.promise;
+      ws.send(message);
+    });
   });
 
   await openBoard(page, "creation-retry");
@@ -541,6 +560,7 @@ test("an absent snapshot unlocks an explicit retry that creates one card", async
   await dialog.getByRole("button", { name: "Create card" }).click();
 
   await expect(dialog.getByRole("alert")).toContainText("Checking whether creation completed");
+  locked.resolve();
   // The board reconnects, reads a snapshot without the card, and hands the draft back.
   await expect(dialog.getByRole("alert")).toContainText(
     "Creation was not confirmed. You can try again.",
