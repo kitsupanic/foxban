@@ -81,9 +81,11 @@ export async function boardRequestError(
   fallback: string,
   { showServerError = false } = {},
 ): Promise<Error> {
-  if (response.status === 409) return new Error("That board key is already in use.");
   const body: unknown = await response.json().catch(() => null);
-  const { issues, error } = (body && typeof body === "object" ? body : {}) as { issues?: unknown; error?: unknown };
+  const { issues, error, code } = (body && typeof body === "object" ? body : {}) as { issues?: unknown; error?: unknown; code?: unknown };
+  if (response.status === 409) {
+    return new Error(code === "access_change_conflict" ? "Access is changing. Try again in a moment." : "That board key is already in use.");
+  }
   const issueMessage = (list: unknown) => {
     const first: unknown = Array.isArray(list) ? list[0] : undefined;
     return first && typeof first === "object" && "message" in first && typeof first.message === "string" ? first.message : undefined;

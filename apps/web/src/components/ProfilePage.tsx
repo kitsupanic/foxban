@@ -1013,11 +1013,8 @@ function TimezonePicker({
     close();
   };
 
-  const onKeyDown = (event: {
-    key: string;
-    preventDefault: () => void;
-    stopPropagation: () => void;
-  }) => {
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       if (!open) return;
       event.stopPropagation();

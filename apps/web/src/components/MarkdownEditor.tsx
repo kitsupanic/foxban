@@ -798,6 +798,15 @@ function extractClipboardImageCandidate(
     }
   }
 
+  // Spreadsheets and word processors add a picture of the text they copy: the text is what was meant.
+  // An image copied from a web page has HTML too, but no text in it.
+  if (
+    clipboardData.getData("text/plain").trim() !== "" &&
+    new DOMParser().parseFromString(clipboardData.getData("text/html"), "text/html").body.textContent?.trim()
+  ) {
+    return null;
+  }
+
   // Priority 4 (or standard paste): first supported raster file
   const files = getClipboardFiles(clipboardData);
   const rasterFile = files.find((candidate) =>

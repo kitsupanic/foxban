@@ -1386,7 +1386,7 @@ export function CardModal({
             pullRequests={developmentPullRequests}
             branches={developmentBranches}
             link={pullRequestLink}
-            onEdit={() => setPendingClose(null)}
+            onEdit={cancelPendingClose}
           />
             </div>
           </details>

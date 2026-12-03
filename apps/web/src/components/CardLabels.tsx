@@ -111,12 +111,13 @@ export function useCardLabels(
     const name = labelNameDirtyRef.current && typed !== "" && typed !== baseline.name ? typed : undefined;
     const color =
       labelColorDirtyRef.current && editLabelColor !== baseline.color ? editLabelColor : undefined;
-    commands.updateLabel(label.id, { name, color });
+    // Not connected: the editor stays open with what was typed.
+    if (commands.updateLabel(label.id, { name, color }) === "not-sent") return;
     exitLabelEdit();
   };
 
   const deleteLabel = (labelId: string) => {
-    commands.deleteLabel(labelId);
+    if (commands.deleteLabel(labelId) === "not-sent") return;
     exitLabelEdit();
   };
 

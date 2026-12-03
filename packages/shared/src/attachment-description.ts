@@ -117,6 +117,8 @@ export function rewriteAttachmentUrls(
   const idSet = new Set(attachmentIds);
   const prefix = `/boards/${sourceBoardId}/attachments/`;
   const destPrefix = `/boards/${destinationBoardId}/attachments/`;
+  // Parsing is slow, and most texts hold no such URL. One can be spelled another way only with an entity or an escape.
+  if (!markdown.includes(prefix) && !/[&\\]/.test(markdown)) return markdown;
 
   const destinationOffsets = new Map<Nodes, { start: number; end: number }>();
 
