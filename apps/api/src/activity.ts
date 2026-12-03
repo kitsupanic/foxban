@@ -405,12 +405,14 @@ export function activityDrafts(sql: SqlStorage, message: ClientMessage): Activit
     case "comment.delete": {
       // A deleted comment is a tombstone: an edit or a second delete that lost to the first changes nothing and must not log.
       const comment = sql
-        .exec<{ cardId: string }>(
-          "SELECT card_id AS cardId FROM comments WHERE id = ? AND deleted = 0",
+        .exec<{ cardId: string; body: string }>(
+          "SELECT card_id AS cardId, body FROM comments WHERE id = ? AND deleted = 0",
           message.id,
         )
         .toArray()[0];
       if (!comment) return [];
+      // An edit that keeps the body (an unverified save's retry) changes nothing and must not log a second "edited".
+      if (message.type === "comment.update" && message.body === comment.body) return [];
       return [
         {
           cardId: comment.cardId,

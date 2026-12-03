@@ -31,7 +31,7 @@ const bundle = () =>
   }) as unknown as PreparedCardTransferBundle;
 
 type Step =
-  | "receipt" | "columns" | "prepare" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
+  | "receipt" | "columns" | "prepare" | "bounds" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
   | "sourceLinks" | "destinationLinks" | "writePullRequest" | "writeBranch";
 type Answer = Reply<any> | "throw" | boolean | object | null;
 const noLinks = { pullRequests: [], branches: [] };
@@ -58,6 +58,7 @@ function fakes(overrides: Partial<Record<Step, Answer>> = {}) {
     writePullRequest: (write) => (seen.writes.push(write), answer("writePullRequest", true)),
     writeBranch: (write) => (seen.writes.push(write), answer("writeBranch", true)),
     columnIds: () => answer("columns", ["col"]),
+    checkBounds: () => answer("bounds", r(204)),
     receipt: () => answer("receipt", r(404)),
     abort: () => answer("abort", r(200, { aborted: true, receipt: { ...receipt, taskNumber: -1 } })),
     stageAttachment: () => answer("stage", r(200)),
@@ -76,7 +77,7 @@ const compensationFailed = refused(500, "transfer compensation failed; retry req
 /** What finishing a committed operation calls: the source's late links (none here, so the destination is not read), then finalize. */
 const finishing: Step[] = ["sourceLinks", "finalize"];
 const lateBranch = { pullRequests: [], branches: [{ repositoryId: 9, repository: "o/r", name: "b", url: "https://x.example/b", sha: "a".repeat(40), message: "m", committedAt: 3 }] };
-const full: Step[] = ["receipt", "columns", "prepare", "stage", "copy", "import", ...finishing];
+const full: Step[] = ["receipt", "columns", "prepare", "bounds", "stage", "copy", "import", ...finishing];
 const compensated = (failedAt: Step, ...after: Step[]): Step[] => [...full.slice(0, full.indexOf(failedAt) + 1), "abort", ...after];
 
 describe("CardTransfer.run", () => {
@@ -136,6 +137,11 @@ describe("CardTransfer.run", () => {
       outcome: refused(409, "This card has too much history to move. Delete some comments first.", TRANSFER_TERMINAL_CODE),
       calls: ["receipt", "columns", "prepare", "abort", "release"],
     },
+
+    // Destination size bounds: a full board refuses before anything is staged or copied; an unreadable answer is left to import
+    { name: "destination full: refused before staging, fenced and released", inject: { bounds: r(409, { error: "The destination board is at its size limit. Delete archived tasks there first." }) }, outcome: refused(409, "The destination board is at its size limit. Delete archived tasks there first.", TRANSFER_TERMINAL_CODE), calls: [...compensated("bounds"), "release"] },
+    { name: "destination bounds unreadable: carries on", inject: { bounds: "throw" }, outcome: moved, calls: full },
+    { name: "destination bounds answer other than 409: carries on", inject: { bounds: r(500) }, outcome: moved, calls: full },
 
     // Import
     { name: "import: column gone", inject: { import: r(400, { error: "destination column not found" }) }, outcome: refused(400, "destination column not found", TRANSFER_TERMINAL_CODE), calls: [...compensated("import"), "release"] },

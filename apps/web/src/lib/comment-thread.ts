@@ -492,6 +492,9 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       if (!isPreviewableImageContentType(contentType)) {
         throw new Error("Choose a PNG, JPEG, GIF, or WebP image.");
       }
+      // One upload at a time, like uploadImageFor: a remounted editor's second paste must not let
+      // the first upload's finally clear the flag while the second is still in flight.
+      if (replyUploading) throw new Error("An image is still uploading. Paste again when it finishes.");
       replyUploading = true;
       changed();
       try {
@@ -503,11 +506,8 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         }
         const targetStillExists = capturedTargetId ? env.comments().some((c) => c.id === capturedTargetId) : false;
         if (!targetStillExists && capturedTargetId !== null) {
-          // Target was deleted by peer while upload was in flight.
-          // Form exact markdown embed using the current live reply draft.
-          const markup = `![${result.alt}](${result.url})`;
-          const finalOrphanText = replyDraft.trim() !== "" ? `${replyDraft}\n\n${markup}` : markup;
-          orphanedReply ??= { text: finalOrphanText };
+          // Target was deleted by peer while upload was in flight: the image joins the live reply draft.
+          orphanedReply ??= { text: appendImageEmbed(replyDraft, result) };
           replyingCommentId = null;
           replyingRootId = null;
           replyDraft = "";
@@ -602,7 +602,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
       const result = await uploadEditImage(file);
       if (targetId && !env.comments().some((c) => c.id === targetId && !c.deleted)) {
         // The deleted row unmounted its editor, so preserve its pending image here.
-        editDraft = `${editDraft}\n\n![${result.alt}](${result.url})`;
+        editDraft = appendImageEmbed(editDraft, result);
         changed();
       }
       return result;

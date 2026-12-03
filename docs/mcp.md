@@ -4,9 +4,9 @@ Foxban exposes an authenticated remote MCP endpoint at `/mcp`. It uses configure
 
 ## Issue and manage credentials
 
-Open **MCP server** (`/mcp-server`) while signed in. It issues, lists and revokes your credentials, and copies the token or a ready-made `mcpServers` / VS Code configuration. Issuing asks for your current password ([ADR 0090](decisions/0090-agent-credentials-need-password-and-no-op-access-changes.md)); an account that signs in only with GitHub and has no password is not asked.
+Open **MCP server** (`/mcp-server`) while signed in. It issues, lists and revokes your credentials, and copies the token or a ready-made `mcpServers` / VS Code configuration. Issuing asks for your current password ([ADR 0090](decisions/0090-agent-credentials-need-password-and-no-op-access-changes.md)); an account that signs in only with GitHub and has no password confirms with GitHub instead: the page sends you through GitHub again (`/auth/github/reauth?returnTo=mcp-server`), and one confirmation on that session issues one credential. Without it issuing answers 401 `GITHUB_REAUTH_REQUIRED`.
 
-For scripted setup, the repository helper does the same through your session cookie. The cookie is httpOnly, so `document.cookie` cannot read it; copy it from browser developer tooling. Issuing also needs your current password, which the helper sends as `currentPassword` from `FOXBAN_PASSWORD`; list and revoke do not. Keep cookies, passwords and tokens in environment variables, never command arguments, source, tickets, or logs. From the repository root:
+For scripted setup, the repository helper does the same through your session cookie. The cookie is httpOnly, so `document.cookie` cannot read it; copy it from browser developer tooling. Issuing also needs your current password, which the helper sends as `currentPassword` from `FOXBAN_PASSWORD`; list and revoke do not. An account with no password leaves `FOXBAN_PASSWORD` unset and first confirms with GitHub from the MCP server page in the browser the cookie came from; each confirmation issues one credential, and without one issuing answers 401 `GITHUB_REAUTH_REQUIRED`. Keep cookies, passwords and tokens in environment variables, never command arguments, source, tickets, or logs. From the repository root:
 
 ```bash
 export FOXBAN_ORIGIN='https://foxban.example.com'

@@ -478,6 +478,10 @@ export function toSessionUser(row: SessionUserRow): SessionUser {
 /** An unspent signup or workspace invite stops working this long after it was made, so a link that leaked long ago lets nobody in. */
 export const INVITE_TTL_MS = 7 * DAY_MS;
 
+/** An invite a signup may claim, bound as (token hash, oldest live created_at, admin emails JSON). */
+export const SPENDABLE_INVITE = `token_hash = ? AND used_at IS NULL AND created_at > ?
+  AND EXISTS (SELECT 1 FROM users creator WHERE creator.id = invites.created_by AND creator.email IN (SELECT value FROM json_each(?)))`;
+
 /**
  * Spends `invite` and inserts the user in one D1 batch, so a token is never spent without its user nor a
  * user created without a token: the UPDATE claims the token only while it is unspent and its creator is still
@@ -494,9 +498,7 @@ export async function createUserWithInvite(
   const tokenHash = await sha256Hex(invite);
   const [claim] = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE invites SET used_by = ?, used_at = ?
-        WHERE token_hash = ? AND used_at IS NULL AND created_at > ?
-          AND EXISTS (SELECT 1 FROM users creator WHERE creator.id = invites.created_by AND creator.email IN (SELECT value FROM json_each(?)))`,
+      `UPDATE invites SET used_by = ?, used_at = ? WHERE ${SPENDABLE_INVITE}`,
     ).bind(user.id, now, tokenHash, now - INVITE_TTL_MS, JSON.stringify(adminEmails(env))),
     env.DB.prepare(
       `INSERT INTO users (id, email, name, password_hash, created_at, github_login, github_user_id)

@@ -883,7 +883,7 @@ export function CardModal({
                 variant="outline"
                 size="xs"
                 onClick={cardDraft.retry}
-                disabled={archived || descriptionUploading || savePending || saveUncertain}
+                disabled={archived || attachmentDeletePending || descriptionUploading || savePending || saveUncertain}
                 className="h-6 px-2 text-xs font-semibold text-destructive hover:bg-destructive/10 pointer-coarse:min-h-11 pointer-coarse:px-3"
               >
                 {savePending ? "Retrying…" : "Retry unsent save"}

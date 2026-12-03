@@ -274,6 +274,22 @@ test("a retry re-diffs against the live card and drops a field a peer already sa
   expect(both.draft.getState().saveLane).toMatchObject({ pending: false, error: null, recovery: null });
 });
 
+test("a retry waits while an attachment deletion is in flight", () => {
+  // The server may yet strip the embed; resending now would write the deleted embed back.
+  const { fake, env, draft, last } = setup();
+  draft.setDescription("New notes [embed]");
+  draft.save();
+  fake.fire(last(), "rejected");
+  env.deletePending = true;
+  draft.retry();
+  expect(fake.sends).toHaveLength(1);
+  expect(draft.getState().saveLane).toMatchObject({ pending: false, recovery: { error: "Server rejected save." } });
+
+  env.deletePending = false;
+  draft.retry();
+  expect(fake.sends).toHaveLength(2);
+});
+
 test("a retry drops the embed of an attachment deleted since the first attempt", () => {
   // The first attempt carried the embed; a peer then deleted the attachment, and the server stripped it.
   const stripped = setup();

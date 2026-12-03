@@ -744,6 +744,9 @@ describe("an access change in flight, whatever its kind", () => {
         // The grant `board-member-remove` removes.
         const granted = await post(`/boards/${board.id}/members`, { userId: member.id, operationId: crypto.randomUUID() }, admin.cookie);
         expect(granted.status).toBe(200);
+        // The grant bumped the board's access version; a move sends the current one or is refused before it starts.
+        const row = await env.DB.prepare(`SELECT access_version AS v FROM boards WHERE id=?`).bind(board.id).first<{ v: number }>();
+        board = { ...board, accessVersion: row!.v };
       }
       const destination = kind === "board-move" ? await createWorkspace(admin, `In flight destination`) : undefined;
       return { setup: { workspace, destination, board } as Setup, people: { admin, member, candidate, token } };

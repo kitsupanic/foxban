@@ -124,3 +124,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0114 — The snapshot's comment counts and the row bounds read trigger-kept counts](0114-comment-and-row-counts-kept-by-triggers.md) (amends 0078, 0097, 0109)
 - [0115 — Board grants record their granter; a save on a card that left the board is not reported saved](0115-board-grants-traced-saves-on-removed-cards-refused.md) (amends 0066, 0093, 0098, 0099, 0113)
 - [0116 — An imported card gets its own frame; an invite revoke checks the row; GitHub and transfer routes are rate limited](0116-imported-card-frame-revoke-checked-github-limits.md) (amends 0038, 0064, 0097, 0113, 0115)
+- [0117 — A stale board move is refused before it starts; staged uploads count per uploader; a transfer checks the destination's bounds before copying](0117-audit-32-stale-move-refused-early-staged-uploads-per-uploader.md) (amends 0035, 0041, 0090, 0106, 0115, 0116)

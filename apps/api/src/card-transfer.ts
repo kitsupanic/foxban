@@ -34,6 +34,8 @@ export interface DestinationParticipant {
   receipt(): Promise<Reply<ErrorBody & { receipt?: CardTransferReceipt }>>;
   /** The board's column ids; null when the board was deleted. Throws when the board cannot answer. */
   columnIds(): Promise<string[] | null>;
+  /** 2xx when the board has room for this card (its size bounds, as import checks them); 409 with the refusal when not. */
+  checkBounds(bundle: PreparedCardTransferBundle): Promise<Reply<ErrorBody>>;
   /** Fence the operation: answers the committed receipt, or records an abort tombstone. */
   abort(): Promise<Reply<ErrorBody & { committed?: boolean; aborted?: boolean; receipt?: CardTransferReceipt }>>;
   stageAttachment(attachment: { id: string; contentType: string; size: number; objectKey: string }): Promise<Reply>;
@@ -236,6 +238,11 @@ export async function run(
   }
   const assigneeId = bundle.card.assigneeId !== null && destinationMembers.has(bundle.card.assigneeId) ? bundle.card.assigneeId : null;
 
+  // A full destination would only refuse at import, after every attachment was copied (and again on each retry): its
+  // size bounds are asked first, on the rewritten description. Any other answer is left to import, which checks again.
+  const bounds = await destination.checkBounds(bundle).catch(() => null);
+  if (bounds?.status === 409) return compensate({ kind: "refused", status: 409, error: bounds.body.error ?? "destination board is full" });
+
   // Stage every lease before any blob lands, so a copied blob is never unowned.
   const destinationKey = (id: string) => attachmentTransferObjectKey(ids.destinationBoardId, ids.transferId, id);
   for (const a of bundle.attachments) {
@@ -319,6 +326,13 @@ export function boardDestination(env: Env, ids: TransferIds, userId?: string): D
     columnIds: async () => (await client.transferOptions())?.map((column) => column.id) ?? null,
     receipt: () => board.receipt(operation),
     abort: () => board.abort(operation),
+    checkBounds: (bundle) =>
+      board.check({
+        description: bundle.card.description,
+        checklistItems: bundle.checklistItems.length,
+        attachments: bundle.attachments.length,
+        labels: bundle.labels.map(({ name, color }) => ({ name, color })),
+      }),
     stageAttachment: (attachment) => client.stageAttachment(userId, attachment),
     import: ({ destinationColumnId, assigneeId, bundle }) =>
       board.import(userId, { transferId: ids.transferId, sourceBoardId: ids.sourceBoardId, destinationColumnId, assigneeId, bundle }),

@@ -11,9 +11,11 @@ import {
   fetchGitHubUser,
   hashPassword,
   hostCookie,
+  INVITE_TTL_MS,
   isAdminEmail,
   NO_PASSWORD_HASH,
   rateLimitAuth,
+  SPENDABLE_INVITE,
   refuseWithoutCurrentPassword,
   requestSessionHash,
   requireAuth,
@@ -184,13 +186,20 @@ export const authRouter = new Hono<AppEnv>()
         .bind(email)
         .first<{ taken: number; released: number }>();
       const listed = user.isAdmin ? taken : null;
-      // A taken admin address answers as any address without an invite does, so the
-      // signup form does not say which listed admins already have an account. With an invite it hashes and runs the
-      // invite batch like a bad invite's refusal does, so the answer's timing does not say it either. The empty
-      // token's hash is no invite's, so that batch claims nothing and inserts nothing.
+      // A taken admin address answers as any taken address does, so the signup form does not say which addresses
+      // are listed admins: without an invite or with a bad one 403 invite-required, with a spendable invite 409
+      // already-registered (where another address's insert fails on the unique email and rolls its claim back). It
+      // hashes and reads the invite as the other path hashes and runs its batch, so the timing says nothing either,
+      // and the invite is only read, never claimed. A released address that has no account answers the same 409:
+      // a free address would be created (200), which a released one must not be, and 409 is an answer any address
+      // can give, where a 403 to a spendable invite would mark the address as special.
       if (listed?.taken || listed?.released) {
-        if (invite) await createUserWithInvite(c.env, "", { id: user.id, email, name, passwordHash: await hashPassword(password) }, now);
-        return c.json(INVITE_REQUIRED, 403);
+        if (!invite) return c.json(INVITE_REQUIRED, 403);
+        await hashPassword(password);
+        const spendable = await c.env.DB.prepare(`SELECT 1 FROM invites WHERE ${SPENDABLE_INVITE}`)
+          .bind(await sha256Hex(invite), now - INVITE_TTL_MS, JSON.stringify(adminEmails(c.env)))
+          .first();
+        return spendable ? c.json({ error: "email already registered" }, 409) : c.json(INVITE_REQUIRED, 403);
       }
       if (listed) {
         // ADMIN_EMAILS is the authorization; an invite passed anyway is ignored
