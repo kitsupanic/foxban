@@ -21,7 +21,7 @@ async function addComment(page: Page, text: string) {
   await expect(dialog.locator("[data-comment-id]").filter({ hasText: text })).toHaveCount(1);
 }
 
-test("peer archive releases the dirty editor navigation guard", async ({ page, context }) => {
+test("a peer archive keeps the dirty dialog and its text until the edit is discarded", async ({ page, context }) => {
   await openCard(page);
   const peer = await context.newPage();
   await peer.goto(page.url());
@@ -31,6 +31,10 @@ test("peer archive releases the dirty editor navigation guard", async ({ page, c
   const peerDialog = peer.getByRole("dialog");
   await peerDialog.getByRole("button", { name: "Delete card", exact: true }).click();
   await peerDialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByText(/changes here will not save/)).toBeVisible();
+  await expect(page.getByLabel("Card title", { exact: true })).toHaveValue("Unsaved title");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page).not.toHaveURL(/card=/);
   await page.getByRole("link", { name: "Profile", exact: true }).filter({ visible: true }).click();
