@@ -382,7 +382,6 @@ function insertCard(
     columnId: string;
     title: string;
     position: string;
-    subtaskDone?: boolean;
     taskType?: Card["taskType"];
     priority?: Card["priority"];
     assigneeId?: string | null;
@@ -392,14 +391,13 @@ function insertCard(
   const taskNumber = allocateTaskNumber(sql);
   sql.exec(
     `INSERT INTO cards(id, column_id, title, description, position, task_number,
-                       subtask_done, task_type, priority, assignee_id, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                       task_type, priority, assignee_id, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
     card.id,
     card.columnId,
     card.title,
     card.position,
     taskNumber,
-    card.subtaskDone ? 1 : 0,
     card.taskType ?? "task",
     card.priority ?? "medium",
     card.assigneeId ?? null,
@@ -922,7 +920,6 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
           columnId,
           title: message.title,
           position: message.position,
-          subtaskDone,
           taskType: "subtask",
         },
         now,

@@ -4,6 +4,6 @@ export function initials(name: string): string {
     .split(/\s+/)
     .filter((word) => word !== "")
     .slice(0, 2)
-    .map((word) => word.slice(0, 1).toUpperCase())
+    .map((word) => [...word][0]!.toUpperCase())
     .join("");
 }

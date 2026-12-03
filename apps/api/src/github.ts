@@ -13,12 +13,6 @@ interface GitHubRepositoryRef {
   updatedAt: string;
 }
 
-export interface GitHubPullRequestRef {
-  number: number;
-  url: string;
-  state: DevelopmentPullRequest["state"];
-}
-
 export class GitHubApiError extends Error {
   /** True when GitHub refused the request for quota reasons (403 with an exhausted limit, or 429). */
   readonly isRateLimited: boolean;
@@ -470,22 +464,19 @@ export async function createBranchRef(
   }
 }
 
-/** The pull request fields a link reads its state from, as both GitHub's event and its REST read carry them. */
-const PullRequestStateFieldsSchema = z.object({
+/** The pull request fields development info stores (github-development.ts), as GitHub's event and its REST answers carry them. */
+export const PullRequestFieldsSchema = z.object({
   number: z.number().int().positive(),
   state: z.enum(["open", "closed"]),
   draft: z.boolean().optional(),
   merged_at: z.string().nullish(),
-  html_url: z.string(),
-});
-
-/** The pull request fields development info stores (github-development.ts): the state fields, plus what it shows. */
-export const PullRequestFieldsSchema = PullRequestStateFieldsSchema.extend({
   title: z.string(),
   merged: z.boolean().optional(),
   html_url: z.url({ protocol: /^https?$/ }),
   updated_at: z.string().transform((text) => Date.parse(text)).pipe(z.number().int().positive()),
 });
+
+export type PullRequestFields = z.infer<typeof PullRequestFieldsSchema>;
 
 /**
  * Validates one pull request payload from GitHub. Only fields this feature acts
@@ -493,24 +484,19 @@ export const PullRequestFieldsSchema = PullRequestStateFieldsSchema.extend({
  * the payload's number. Its owner/repo are not compared with the request's: after a
  * rename GitHub redirects and answers with the new name.
  */
-function parsePullRequestPayload(raw: unknown): GitHubPullRequestRef {
-  const parsed = PullRequestStateFieldsSchema.safeParse(raw);
+function parsePullRequestPayload(raw: unknown): PullRequestFields {
+  const parsed = PullRequestFieldsSchema.safeParse(raw);
   if (!parsed.success) {
     throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
-  const { number, state, draft, merged_at: mergedAt, html_url: htmlUrl } = parsed.data;
+  const { number } = parsed.data;
 
-  const canonical = parsePullRequestReference(htmlUrl);
+  const canonical = parsePullRequestReference(parsed.data.html_url);
   if (!canonical || canonical.owner === null || canonical.repo === null || canonical.number !== number) {
     throw new GitHubApiError(502, "malformed pull request response from GitHub", raw);
   }
 
-  const url = `https://github.com/${canonical.owner}/${canonical.repo}/pull/${canonical.number}`;
-  return {
-    number,
-    url,
-    state: pullRequestState({ state, draft: draft === true, merged_at: typeof mergedAt === "string" ? mergedAt : null }),
-  };
+  return { ...parsed.data, html_url: `https://github.com/${canonical.owner}/${canonical.repo}/pull/${canonical.number}` };
 }
 
 /**
@@ -526,7 +512,7 @@ export async function getPullRequestForBranch(
   owner: string,
   repo: string,
   branch: string,
-): Promise<GitHubPullRequestRef | null> {
+): Promise<PullRequestFields | null> {
   const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open&sort=created&direction=desc&per_page=1`;
   const data = await githubFetch<unknown>(url, { token });
 
@@ -636,7 +622,7 @@ export async function createPullRequest(
   head: string,
   base: string,
   body: string,
-): Promise<GitHubPullRequestRef> {
+): Promise<PullRequestFields> {
   const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`;
   const data = await githubFetch<unknown>(url, {
     method: "POST",

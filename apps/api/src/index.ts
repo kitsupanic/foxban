@@ -52,7 +52,7 @@ import {
   loadInstanceGitHubApp,
 } from "./github-app";
 import { OPS_CEILING, drainBackfill } from "./github-backfill";
-import { readCardDevelopment, readPullRequest } from "./github-development";
+import { readCardDevelopment, readPullRequest, toDevelopmentPullRequest } from "./github-development";
 import { findConnectedRepo, listConnectedRepos, readLiveRepo } from "./github-repos";
 import { handleGitHubWebhook } from "./github-webhook";
 import {
@@ -76,7 +76,7 @@ import {
   parsePullRequestReference,
   GitHubApiError,
   InstallationTokenError,
-  type GitHubPullRequestRef,
+  type PullRequestFields,
 } from "./github";
 import { writeBranch } from "./github-branches";
 import { handleMcpRequest } from "./mcp";
@@ -463,7 +463,7 @@ async function openPullRequest(
   token: string,
   repository: { owner: string; name: string },
   pull: { title: string; head: string; base: string; body: string },
-): Promise<{ pr: GitHubPullRequestRef } | { status: 400 | 409; error: string }> {
+): Promise<{ pr: PullRequestFields } | { status: 400 | 409; error: string }> {
   try {
     return { pr: await createPullRequest(env.GITHUB_API_BASE, token, repository.owner, repository.name, pull.title, pull.head, pull.base, pull.body) };
   } catch (err) {
@@ -1401,8 +1401,8 @@ const app = new Hono<AppEnv>()
         return c.json({ code: "repository_required", error: "Pick the repository this pull request is in." } as const, 400);
       }
       // The picked repo is found by id: stored names go stale on a rename and are not unique, so a URL's name could
-      // land on another row. The live-name check below refuses a URL of another repo. Without a pick, the URL's name.
-      const repository =
+      // land on another row. Without a pick, the URL's name.
+      let repository =
         repositoryId !== undefined
           ? await findConnectedRepo(c.env, { id: repositoryId })
           : await findConnectedRepo(c.env, { fullName: `${reference.owner}/${reference.repo}` });
@@ -1419,7 +1419,16 @@ const app = new Hono<AppEnv>()
 
       let read: Awaited<ReturnType<typeof readPullRequest>>;
       try {
-        read = await readPullRequest(c.env, repository, reference.number, reference.owner !== null ? `${reference.owner}/${reference.repo}` : null);
+        const pastedName = reference.owner !== null ? `${reference.owner}/${reference.repo}` : null;
+        read = await readPullRequest(c.env, repository, reference.number, pastedName);
+        // The URL is not of the picked repo: it may name another connected one (the form always sends a pick). Its live name is checked too.
+        if (read === "wrong_repository" && pastedName !== null && repositoryId !== undefined) {
+          const named = await findConnectedRepo(c.env, { fullName: pastedName });
+          if (named && named.id !== repository.id) {
+            repository = named;
+            read = await readPullRequest(c.env, repository, reference.number, pastedName);
+          }
+        }
       } catch (err) {
         const failure = classifyPullRequestFailure(err);
         if (failure.retryAfterMs !== null) c.header("Retry-After", String(Math.ceil(failure.retryAfterMs / 1000)));
@@ -1485,6 +1494,7 @@ const app = new Hono<AppEnv>()
     }
   })
   // Write-back (ADR 0064): the pull request from the task branch, against the live default branch. The installation token makes foxban[bot] the author; the body names the member.
+  // The card links it at once: one that already exists sends no `opened` event, and after an unlink no event links it.
   .post("/boards/:id/cards/:cardId/development/create-pull-request", requireAuth, requireMember, requireRepositoryAccess, zValidator("json", RepositoryChoiceSchema), async (c) => {
     if (!(await underAuthLimit(c, `github:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const board = c.get("board");
@@ -1500,8 +1510,13 @@ const app = new Hono<AppEnv>()
       // The task branch unless the card links only others here (one someone named themselves, or from the board it moved from): then the latest of those.
       const linked = (await boardClient(c.env, board.id).cardDevelopment(c.req.param("cardId")))?.branches.filter((branch) => branch.repositoryId === repository.id) ?? [];
       const branchName = linked.some((branch) => branch.name === taskBranch) ? taskBranch : (linked[0]?.name ?? taskBranch);
+      const answerLinked = async (pr: PullRequestFields) => {
+        const pullRequest = toDevelopmentPullRequest({ id: repository.id, fullName: `${repository.owner}/${repository.name}` }, pr);
+        const result = await boardClient(c.env, board.id).changeCardLink(c.get("user").id, c.req.param("cardId"), { link: pullRequest });
+        return result.ok ? c.json({ number: pullRequest.number, url: pullRequest.url, state: pullRequest.state }) : answerLinkChange(c, result);
+      };
       const existing = await getPullRequestForBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName);
-      if (existing) return c.json({ number: existing.number, url: existing.url, state: existing.state });
+      if (existing) return await answerLinked(existing);
       if (!(await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, branchName))) {
         return c.json({ error: `branch ${branchName} does not exist` } as const, 409);
       }
@@ -1515,7 +1530,7 @@ const app = new Hono<AppEnv>()
 
       const opened = await openPullRequest(c.env, token, repository, { title: `${taskKey}: ${cardContext.title}`, head: branchName, base: defaultBranch, body });
       if ("error" in opened) return c.json({ error: opened.error } as const, opened.status);
-      return c.json({ number: opened.pr.number, url: opened.pr.url, state: opened.pr.state });
+      return await answerLinked(opened.pr);
     } catch (err) {
       return githubWriteFailure(c, err);
     }

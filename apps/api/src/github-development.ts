@@ -2,7 +2,7 @@ import { DEVELOPMENT_TEXT_MAX, type CardDevelopment, type DevelopmentPullRequest
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { PullRequestWrite } from "./development-info";
-import { GitHubApiError, InstallationTokenError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, pullRequestState } from "./github";
+import { GitHubApiError, InstallationTokenError, PullRequestFieldsSchema, createInstallationToken, getPullRequestPayload, pullRequestState, type PullRequestFields } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 import { routedBoardIds } from "./github-pr-routes";
 import { findConnectedRepo, readLiveRepo } from "./github-repos";
@@ -22,8 +22,8 @@ const PullRequestEventSchema = z.object({
   }),
 });
 
-/** A pull request in the shape development info stores, from the fields both GitHub's event and its REST read carry. */
-function toDevelopmentPullRequest(repo: { id: number; fullName: string }, pr: z.infer<typeof PullRequestFieldsSchema>): DevelopmentPullRequest {
+/** A pull request in the shape development info stores, from the fields GitHub's event and its REST answers carry. */
+export function toDevelopmentPullRequest(repo: { id: number; fullName: string }, pr: PullRequestFields): DevelopmentPullRequest {
   return {
     repositoryId: repo.id,
     repository: repo.fullName,

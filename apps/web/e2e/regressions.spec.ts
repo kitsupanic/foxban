@@ -1118,6 +1118,7 @@ test.describe("editor, draft and layout regressions", () => {
     await dialog.getByRole("button", { name: "Edit title", exact: true }).click();
     await dialog.getByLabel("Card title").fill("Dirty Title");
 
+    const cardUrl = user.page.url();
     // Try browser back (POP)
     await user.page.goBack();
     // Discard prompt should appear
@@ -1126,6 +1127,16 @@ test.describe("editor, draft and layout regressions", () => {
     // Keep editing dismisses prompt and stays on card
     await dialog.getByRole("button", { name: "Keep editing" }).click();
     await expect(dialog.getByText("Discard unsaved changes?")).toHaveCount(0);
+    await expect(dialog.getByLabel("Card title")).toHaveValue("Dirty Title");
+    await expect(user.page).toHaveURL(cardUrl);
+
+    // Back pressed twice is two blocked steps: staying on the card makes up both, so the URL still names it.
+    await user.page.evaluate(() => history.back());
+    await expect(dialog.getByText("Discard unsaved changes?")).toBeVisible();
+    await user.page.evaluate(() => history.back());
+    await expect.poll(() => new URL(user.page.url()).pathname).not.toBe(new URL(cardUrl).pathname);
+    await dialog.getByRole("button", { name: "Keep editing" }).click();
+    await expect(user.page).toHaveURL(cardUrl);
     await expect(dialog.getByLabel("Card title")).toHaveValue("Dirty Title");
 
     // Typing in title input also resets blocker

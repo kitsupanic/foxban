@@ -7,7 +7,7 @@ import {
   APP_UPDATE_PROMPT_ACTIVE_ATTR,
   fetchCurrentBuildId,
 } from "../lib/app-update";
-import { trapTab } from "../lib/focus";
+import { restoreFocusSoon, trapTab } from "../lib/focus";
 import { isComposing } from "../lib/keyboard";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
@@ -110,6 +110,7 @@ export function AppUpdatePrompt() {
 
     document.documentElement.setAttribute(APP_UPDATE_PROMPT_ACTIVE_ATTR, "true");
 
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const restore = inertElements(Array.from(document.body.children).filter(
       (child): child is HTMLElement => child instanceof HTMLElement && child !== portalHost,
     ));
@@ -119,6 +120,7 @@ export function AppUpdatePrompt() {
 
     return () => {
       restore();
+      restoreFocusSoon(focused);
       document.documentElement.removeAttribute(APP_UPDATE_PROMPT_ACTIVE_ATTR);
     };
   }, [isOpen, portalHost]);

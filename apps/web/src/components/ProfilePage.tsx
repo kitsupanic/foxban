@@ -1091,6 +1091,8 @@ function TimezonePicker({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !isComposing(event)) {
                 event.preventDefault();
+                // The held Enter that opened the list picks nothing.
+                if (event.repeat) return;
                 const first = automaticMatches ? "automatic" : matches[0];
                 if (first) pick(first);
               }

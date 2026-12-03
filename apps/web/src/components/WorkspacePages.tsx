@@ -31,7 +31,7 @@ import { WorkspaceAddMemberDialog } from "./WorkspaceAddMemberDialog";
 import { AppShell } from "./AppShell";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { isComposing } from "../lib/keyboard";
+import { useEscape } from "../lib/keyboard";
 
 function canManage(role: WorkspaceRole | null): boolean {
   return role === "admin";
@@ -49,6 +49,10 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
       await navigate({ to: "/w/$workspaceId", params: { workspaceId: workspace.id } });
     },
   });
+  useEscape(onClose, !mutation.isPending);
+  // Read while rendering, before the name field takes focus: the button that opened the dialog gets it back.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  useEffect(() => () => restoreFocusSoon(opener), [opener]);
   return <div className="boards-dialog-overlay"><div role="dialog" aria-modal="true" aria-labelledby="create-workspace-title" className="boards-dialog-panel">
     <h2 id="create-workspace-title">Create workspace</h2><p>Group boards and people in a shared space.</p>
     <form className="boards-dialog-form" onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending && name.trim()) mutation.mutate(); }}>
@@ -258,6 +262,7 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
     setChangeError(null);
     setRemoving(null);
   };
+  useEscape(closeRemoveDialog, removing !== null);
   // The shell holds the page inert behind the dialog, so the dialog itself must
   // carry the error and the way to continue this member's unresolved attempt.
   const removingAttempt = removing
@@ -279,7 +284,7 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
         onRetry={retryAttempt}
         onClose={closeAddDialog}
       />}
-      {removing && <div className="boards-dialog-overlay"><div role="dialog" aria-modal="true" aria-labelledby="remove-member-title" className="boards-dialog-panel">{removing.userId === me?.id ? <><h2 id="remove-member-title">Leave workspace?</h2><p>You will lose access to this workspace and its Workspace boards. Boards you were added to stay open to you as a guest.</p></> : <><h2 id="remove-member-title">Remove workspace member?</h2><p>Explicit board grants remain, so this person may continue as a guest.</p></>}{changeError && <p role="alert">{changeError}</p>}{removingAttempt && <Button type="button" variant="outline" disabled={change.isPending || addMember.isPending} onClick={() => retryAttempt(removingAttempt)}>{`Retry change for ${removingAttempt.context.name || "this member"}`}</Button>}<div className="boards-dialog-actions"><Button variant="outline" disabled={change.isPending} onClick={closeRemoveDialog}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => { setChangeError(null); change.mutate(removing); }}>{removing.userId === me?.id ? "Leave workspace" : "Remove member"}</Button></div></div></div>}
+      {removing && <div className="boards-dialog-overlay"><div role="dialog" aria-modal="true" aria-labelledby="remove-member-title" className="boards-dialog-panel">{removing.userId === me?.id ? <><h2 id="remove-member-title">Leave workspace?</h2><p>You will lose access to this workspace and its Workspace boards. Boards you were added to stay open to you as a guest.</p></> : <><h2 id="remove-member-title">Remove workspace member?</h2><p>Explicit board grants remain, so this person may continue as a guest.</p></>}{changeError && <p role="alert">{changeError}</p>}{removingAttempt && <Button type="button" variant="outline" disabled={change.isPending || addMember.isPending} onClick={() => retryAttempt(removingAttempt)}>{`Retry change for ${removingAttempt.context.name || "this member"}`}</Button>}<div className="boards-dialog-actions"><Button autoFocus variant="outline" disabled={change.isPending} onClick={closeRemoveDialog}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => { setChangeError(null); change.mutate(removing); }}>{removing.userId === me?.id ? "Leave workspace" : "Remove member"}</Button></div></div></div>}
     </>}
   >
     <div ref={pageHeadingRef} tabIndex={-1} className="boards-heading"><div><h1>Members</h1><p>People with access to {workspace.data?.name ?? "this workspace"}.</p></div>{manageable && <Button ref={addTriggerRef} type="button" onClick={openAddDialog}><UserPlus aria-hidden="true" />Add member</Button>}</div>
@@ -359,11 +364,7 @@ function DeleteWorkspaceDialog({ workspaceName, isPending, error, onCancel, onCo
   const descriptionId = useId();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => { cancelRef.current?.focus(); }, []);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key !== "Escape" || isComposing(event) || isPending) return; event.preventDefault(); event.stopPropagation(); onCancel(); };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isPending, onCancel]);
+  useEscape(onCancel, !isPending);
   return <div className="boards-dialog-overlay"><div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} className="boards-dialog-panel">
     <h2 id={titleId} className="[overflow-wrap:anywhere]">{`Delete “${workspaceName}”?`}</h2>
     <p id={descriptionId}>This removes the workspace, its members and its invitation links. This cannot be undone.</p>

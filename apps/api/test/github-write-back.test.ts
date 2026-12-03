@@ -46,6 +46,8 @@ function resetRemote() {
 
 const pullPayload = (pull: RemotePull) => ({
   number: pull.number,
+  title: pull.title,
+  updated_at: "2026-11-12T10:00:00Z",
   state: pull.merged ? "closed" : "open",
   draft: pull.draft,
   merged_at: pull.merged ? "2026-11-10T10:00:00Z" : null,
@@ -171,6 +173,11 @@ async function newBoard(title = "Fix the login"): Promise<TestBoard> {
 
 const branchPath = (board: TestBoard) => `/boards/${board.id}/cards/${board.cardId}/development/create-branch`;
 const pullRequestPath = (board: TestBoard) => `/boards/${board.id}/cards/${board.cardId}/development/create-pull-request`;
+
+async function pullRequestsOn(board: TestBoard) {
+  const development = await get(`/boards/${board.id}/cards/${board.cardId}/development`, board.owner.cookie);
+  return (await development.json<{ pullRequests: Array<{ number: number; title: string; repository: string }> }>()).pullRequests;
+}
 
 /** Makes the repos connected, the way the owner installing the App does. */
 async function connect(...repos: Array<[number, string]>) {
@@ -397,16 +404,15 @@ describe("creating a pull request from a card", () => {
     ]);
   });
 
-  it("shows on the card once GitHub's pull_request event arrives", async () => {
+  it("shows on the card at once, and once only when GitHub's pull_request event arrives", async () => {
     const board = await newBoard("Fix the login");
     pushTaskBranch(board);
     await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+    expect(await pullRequestsOn(board)).toMatchObject([{ number: 1, repository: REPO_NAME, state: "open" }]);
 
     const delivered = await deliver("pull_request", pullRequestEvent(remote.pulls[0]!));
     expect(delivered.status).toBe(200);
-
-    const development = await get(`/boards/${board.id}/cards/${board.cardId}/development`, board.owner.cookie);
-    expect((await development.json<{ pullRequests: Array<{ number: number; repository: string }> }>()).pullRequests).toMatchObject([{ number: 1, repository: REPO_NAME }]);
+    expect(await pullRequestsOn(board)).toMatchObject([{ number: 1, repository: REPO_NAME }]);
   });
 
   it("keeps a display name from mentioning people or breaking the line on GitHub", async () => {
@@ -470,6 +476,14 @@ describe("creating a pull request from a card", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ number: 7 });
     expect(remote.writes).toEqual([]);
+    expect(await pullRequestsOn(board)).toMatchObject([{ number: 7, title: "Earlier" }]);
+
+    // It sends no `opened` event, and an unlink holds against every later one: the button links it again.
+    const unlinked = await request("DELETE", `/boards/${board.id}/cards/${board.cardId}/development/pull-requests/${REPO_ID}/7`, { headers: { cookie: board.owner.cookie } });
+    expect(unlinked.status).toBe(200);
+    expect(await pullRequestsOn(board)).toEqual([]);
+    expect((await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID })).status).toBe(200);
+    expect(await pullRequestsOn(board)).toMatchObject([{ number: 7 }]);
   });
 
   it("opens a new pull request when the branch's only one was merged", async () => {
