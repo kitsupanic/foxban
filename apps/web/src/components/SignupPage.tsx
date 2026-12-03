@@ -49,7 +49,9 @@ export function SignupPage({
                 ? "This signup needs a valid invite link. Ask an admin for a new one."
                 : response.status === 400
                   ? "Check your name, email and password, then try again."
-                  : "Could not create the account — check the fields and try again.",
+                  : response.status === 429
+                    ? "Too many attempts. Try again later."
+                    : "Could not create the account — check the fields and try again.",
           );
       }
       return await response.json();

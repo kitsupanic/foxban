@@ -479,6 +479,15 @@ export function useBoardSocket(
       if (changesBoard && outcome.cacheState) {
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), outcome.cacheState);
       }
+      // A reply to a comment on a page not loaded yet has no thread to show in; a reread brings the parent with it.
+      // A read already running starts over by itself (its generation moved above), and cancelling it would leave a waiting `verifyComment` unanswered.
+      if (
+        msg.type === "comment.create" &&
+        msg.parentCommentId !== null &&
+        !reconcilerRef.current.getBaseState()?.comments.some((comment) => comment.id === msg.parentCommentId)
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ["card-comments", boardId, msg.cardId] }, { cancelRefetch: false });
+      }
       for (const id of ackedIds) {
         const timer = pendingTimersRef.current.get(id);
         if (timer !== undefined) {

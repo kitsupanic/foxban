@@ -3188,6 +3188,12 @@ describe("board metadata editing", () => {
       expect(badKeyRes.status).toBe(400);
     }
 
+    // A field left out keeps its stored value: a colour edit must not undo a peer's rename.
+    const colorOnly = await patch(`/boards/${targetBoardId}`, { color: "rose" }, owner);
+    expect(colorOnly.status).toBe(200);
+    expect(await colorOnly.json()).toMatchObject({ name: "Original Target Board", key: "TARGET1", color: "rose" });
+    expect((await patch(`/boards/${targetBoardId}`, { color: "amber" }, owner)).status).toBe(200);
+
     // 6. Duplicate normalized key returns exact 409 and leaves BOTH original fields unchanged
     // Existing board has key "EXISTING1". Try to update targetBoardId with "existing1" and lowercase/spaced variations
     const dupPatch = await patch(

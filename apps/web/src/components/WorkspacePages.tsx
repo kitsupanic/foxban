@@ -306,9 +306,15 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
   // What the form last took from the server: while it still holds exactly that, newer data replaces it.
   const seeded = useRef<{ name: string; access: "workspace" | "restricted" } | null>(null);
+  const nameChanged = name.trim() !== seeded.current?.name;
+  const accessChanged = access !== seeded.current?.access;
   const save = useMutation({
-    mutationFn: () => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "PATCH", { name: name.trim(), defaultBoardAccess: access }),
-    onSuccess: async () => { seeded.current = { name: name.trim(), access }; setName(name.trim()); await Promise.all([queryClient.invalidateQueries({ queryKey: ["workspaces"] }), queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] })]); },
+    // Only what was changed here: an untouched field must not undo a peer's change to it.
+    mutationFn: () => workspaceRequest<{ workspace: WorkspaceSummary }>(`/workspaces/${encodeURIComponent(workspaceId)}`, "PATCH", {
+      ...(nameChanged ? { name: name.trim() } : {}),
+      ...(accessChanged ? { defaultBoardAccess: access } : {}),
+    }),
+    onSuccess: async ({ workspace: saved }) => { seeded.current = { name: saved.name, access: saved.defaultBoardAccess }; setName(saved.name); setAccess(saved.defaultBoardAccess); await Promise.all([queryClient.invalidateQueries({ queryKey: ["workspaces"] }), queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] })]); },
   });
   const remove = useMutation({
     mutationFn: () => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "DELETE"),
@@ -334,11 +340,15 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
     setAccess(data.defaultBoardAccess);
   }, [workspace.data]);
   return <AppShell breadcrumb="Settings" workspace={workspace.data} overlayOpen={deleting} overlays={deleting && <DeleteWorkspaceDialog workspaceName={workspace.data?.name ?? "this workspace"} isPending={remove.isPending} error={remove.error?.message ?? null} onCancel={closeDelete} onConfirm={() => { if (!remove.isPending) remove.mutate(); }} />}><div className="boards-heading"><div><h1>Workspace settings</h1><p>Changes to default access affect future boards only.</p></div></div>
-    <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim()) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{workspaceErrorText(save.error.message)}</p>}<Button type="submit" disabled={save.isPending || !name.trim()}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
+    <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim() && (nameChanged || accessChanged)) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{workspaceErrorText(save.error.message)}</p>}<Button type="submit" disabled={save.isPending || !name.trim() || !(nameChanged || accessChanged)}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
     <WorkspaceInvites workspaceId={workspaceId} enabled={canManage(workspace.data?.role ?? null)} />
     {canManage(workspace.data?.role ?? null) && <section className="mt-12 max-w-[680px] border-t border-border pt-7" aria-labelledby="delete-workspace-heading"><h2 id="delete-workspace-heading" className="text-lg font-semibold">Delete workspace</h2><p className="mb-4 mt-2 text-xs text-muted-foreground">A workspace can be deleted once it has no boards. Its members and invitation links are removed with it. This cannot be undone.</p><Button ref={deleteTrigger} type="button" variant="destructive" onClick={() => { remove.reset(); setDeleting(true); }}>Delete workspace</Button></section>}
   </AppShell>;
 }
+
+/** A join refused for now (another change is running, too many requests) or for this account (already a member): the link itself still works. */
+const leavesInviteUsable = (error: unknown): error is AccessRequestError =>
+  error instanceof AccessRequestError && (error.status === 409 || error.status === 429);
 
 const workspaceErrorText = (error: string) =>
   error === "access change conflict" ? "A change to this workspace's access is still being applied. Try again in a moment." : error;
@@ -442,13 +452,16 @@ export function JoinWorkspacePage({ workspaceId }: { workspaceId: string }) {
             operationId: attempt.operationId,
           }),
       ),
-    onError: () => {
+    onError: (error) => {
       // A refusal releases the retained attempt, which is what makes this
       // invitation unusable. A transport failure keeps it: the outcome is simply
       // unknown, so the page must not claim the link is bad.
-      if (!readAccessAttempt(acceptScopeKey)) setUnavailable(true);
+      if (!readAccessAttempt(acceptScopeKey) && !leavesInviteUsable(error)) setUnavailable(true);
     },
   });
+  const refusal = leavesInviteUsable(accept.error)
+    ? accept.error.status === 429 ? "Too many attempts. Try again later." : workspaceErrorText(accept.error.message)
+    : null;
   if (!user) return <div className="join-workspace"><h1>Join a workspace</h1><p>Sign in or create an eligible account to accept this invitation.</p><div><a className="workspace-auth-link" href={`/login#workspaceInvite=${encodeURIComponent(continuation)}`}>Sign in</a><a className="workspace-auth-link" href={`/signup#workspaceInvite=${encodeURIComponent(continuation)}`}>Create account</a></div></div>;
-  return <div className="join-workspace"><h1>{inspect ? `Join ${inspect.workspaceName}` : "Workspace invitation"}</h1>{unavailable || !tokenRef.current ? <><p role="alert">This workspace invitation is unavailable.</p><p>Ask a workspace manager for a fresh link.</p></> : inspect ? <>{pendingAccept ? <p role="status">The invitation is still being accepted. This is not finished until the server confirms it.</p> : <p>You will join as {inspect.role}.</p>}<Button disabled={accept.isPending || pendingAccept !== undefined} onClick={() => accept.mutate()}>{accept.isPending || pendingAccept ? "Joining…" : "Join workspace"}</Button>{(tracking.unreachable || tracking.statusUnavailable) && <Button variant="outline" disabled={accept.isPending} onClick={() => accept.mutate()}>Retry join</Button>}{tracking.statusUnavailable && <Button variant="outline" onClick={tracking.checkStatus}>Check status</Button>}</> : inspectFailed ? <><p role="alert">Could not check this invitation.</p><Button variant="outline" onClick={() => setInspectAttempt((attempt) => attempt + 1)}>Check invitation</Button></> : <p>Checking invitation…</p>}</div>;
+  return <div className="join-workspace"><h1>{inspect ? `Join ${inspect.workspaceName}` : "Workspace invitation"}</h1>{unavailable || !tokenRef.current ? <><p role="alert">This workspace invitation is unavailable.</p><p>Ask a workspace manager for a fresh link.</p></> : inspect ? <>{pendingAccept ? <p role="status">The invitation is still being accepted. This is not finished until the server confirms it.</p> : <p>You will join as {inspect.role}.</p>}{refusal && <p role="alert">{refusal}</p>}<Button disabled={accept.isPending || pendingAccept !== undefined} onClick={() => accept.mutate()}>{accept.isPending || pendingAccept ? "Joining…" : "Join workspace"}</Button>{(tracking.unreachable || tracking.statusUnavailable) && <Button variant="outline" disabled={accept.isPending} onClick={() => accept.mutate()}>Retry join</Button>}{tracking.statusUnavailable && <Button variant="outline" onClick={tracking.checkStatus}>Check status</Button>}</> : inspectFailed ? <><p role="alert">Could not check this invitation.</p><Button variant="outline" onClick={() => setInspectAttempt((attempt) => attempt + 1)}>Check invitation</Button></> : <p>Checking invitation…</p>}</div>;
 }

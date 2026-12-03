@@ -268,6 +268,11 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     if (editPendingId() === null) editOp.discard();
   };
 
+  /** Text whose thread is gone, offered as a new comment; joined to what is already kept. */
+  const keepOrphan = (text: string) => {
+    if (text.trim() !== "") orphanedReply = { text: orphanedReply ? `${orphanedReply.text}\n\n${text}` : text };
+  };
+
   const cancelComposer = (force = false) => {
     if (!force && (composerUploading || commentLane.pending)) return;
     ++commentGeneration;
@@ -275,6 +280,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     draft = "";
     composing = false;
     commentInvalid = null;
+    clearCommentError();
     changed();
   };
 
@@ -286,6 +292,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     replyingCommentId = null;
     replyingRootId = null;
     replyInvalid = null;
+    clearReplyError();
     changed();
     if (targetId) env.onReplyClosed(targetId);
   };
@@ -396,6 +403,8 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         replyingCommentId = target.id;
         replyingRootId = rootId;
         replyDraft = "";
+        replyInvalid = null;
+        clearReplyError();
         changed();
       };
       if (replyingCommentId !== null && (replyDraft.trim() !== "" || replyUploading)) {
@@ -443,11 +452,18 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
     /**
      * Reconciles the reply composer with the live comments: re-anchors it to a surviving thread
      * root, keeps ownership while an image uploads, otherwise closes it, or parks the exit behind
-     * the discard strip when it holds text.
+     * the discard strip when it holds text. A failed reply whose thread is gone has nowhere to show
+     * its Retry and Discard, so its text is kept as the orphaned reply too.
      */
     reconcile() {
-      if (replyingCommentId === null) return;
       const comments = env.comments();
+      const failed = replyLane.pending ? null : replyLane.recovery;
+      if (failed && !comments.some((c) => c.id === failed.parentCommentId)) {
+        // The composer may still hold the same text: it is kept once, below.
+        if (replyingRootId !== failed.parentCommentId || replyDraft !== failed.rawDraft) keepOrphan(failed.rawDraft);
+        replyOp.discard();
+      }
+      if (replyingCommentId === null) return;
       const target = comments.find((c) => c.id === replyingCommentId);
       if (target) {
         // The target still exists. Ensure root comment tracking is synced.
@@ -476,10 +492,13 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         return;
       }
 
+      // A reply already sent is answered first: the server refuses it, and the failure lands here again.
+      if (replyLane.pending) return;
+
       // Neither the target comment nor any thread root survives, so the composer has
       // nowhere to render. Typed text is kept as an orphaned reply (offered as a new
       // comment), the same as when the target vanishes during an image upload.
-      if (replyDraft.trim() !== "") orphanedReply ??= { text: replyDraft };
+      keepOrphan(replyDraft);
       replyingCommentId = null;
       replyingRootId = null;
       replyDraft = "";
@@ -507,7 +526,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         const targetStillExists = capturedTargetId ? env.comments().some((c) => c.id === capturedTargetId) : false;
         if (!targetStillExists && capturedTargetId !== null) {
           // Target was deleted by peer while upload was in flight: the image joins the live reply draft.
-          orphanedReply ??= { text: appendImageEmbed(replyDraft, result) };
+          keepOrphan(appendImageEmbed(replyDraft, result));
           replyingCommentId = null;
           replyingRootId = null;
           replyDraft = "";
@@ -519,7 +538,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         const targetStillExists = targetId ? env.comments().some((c) => c.id === targetId) : true;
         if (!targetStillExists && capturedTargetId !== null) {
           if (replyDraft.trim() !== "") {
-            orphanedReply ??= { text: replyDraft };
+            keepOrphan(replyDraft);
             replyingCommentId = null;
             replyingRootId = null;
             replyDraft = "";
@@ -649,7 +668,7 @@ export function useCommentThread(
   const state = useSyncExternalStore(core.subscribe, core.getState, core.getState);
   useEffect(() => {
     core.reconcile();
-  }, [core, live.comments, state.replyingCommentId, state.replyingRootId, state.replyDraft]);
+  }, [core, live.comments, state.replyingCommentId, state.replyingRootId, state.replyDraft, state.reply]);
   const { getState, subscribe, reconcile, ...actions } = core;
   // `state` is as of this render; `current` reads the live state for callbacks that outlive it.
   return { ...state, ...actions, replyButtonRefs, current: getState };

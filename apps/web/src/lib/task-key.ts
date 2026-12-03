@@ -38,10 +38,9 @@ export function relationCardMatches<T extends { id: string; taskNumber: number; 
   input: string,
 ): T[] {
   const trimmed = input.trim();
+  // No candidates are shown for a blank search, so Enter must not find one.
+  if (!trimmed) return [];
   const eligible = cards.filter((c) => c.id !== currentCardId);
-  if (!trimmed) {
-    return eligible.slice(0, 8);
-  }
 
   let matchedByIdentifier: T | undefined;
 

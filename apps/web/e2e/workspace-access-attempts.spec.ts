@@ -60,6 +60,25 @@ test("an immediate join answer lands from its own response, never from a poll", 
   expect(accepted).toEqual([{ operationId: expect.any(String), token: INVITE_TOKEN }]);
 });
 
+test("a join refused for now says why and keeps the Join button", async ({ page }) => {
+  await signup(page, uniqueEmail("join-refused"), "Join Refused");
+  const workspaceId = (await personalWorkspaceRoute(page)).slice("/w/".length);
+  const answers = [
+    { status: 409, json: { error: "access change conflict", code: "access_change_conflict" } },
+    { status: 429, json: { error: "too many requests" } },
+    { status: 400, json: { error: "invite unavailable" } },
+  ];
+  await page.route("**/invites/accept", (route) => route.fulfill(answers.shift()!));
+  await openJoinPage(page, workspaceId);
+  const join = page.getByRole("button", { name: "Join workspace" });
+  await join.click();
+  await expect(page.getByRole("alert")).toContainText("still being applied");
+  await join.click();
+  await expect(page.getByRole("alert")).toHaveText("Too many attempts. Try again later.");
+  await join.click();
+  await expect(page.getByText("This workspace invitation is unavailable.")).toBeVisible();
+});
+
 test("a failed invitation check is not reported as an unusable link", async ({ page }) => {
   await signup(page, uniqueEmail("join-inspect"), "Join Inspect");
   const workspaceId = (await personalWorkspaceRoute(page)).slice("/w/".length);

@@ -94,9 +94,10 @@ const BoardCreateSchema = z.strictObject({
   workspaceId: z.string().min(1).max(64),
   accessMode: BoardAccessModeSchema.optional(),
 });
+/** Only what the user changed: a field left out keeps what a peer may have just saved. */
 const BoardUpdateSchema = z.strictObject({
-  name: z.string().trim().min(1).max(200),
-  key: BoardKeySchema,
+  name: z.string().trim().min(1).max(200).optional(),
+  key: BoardKeySchema.optional(),
   icon: BoardIconSchema.optional(),
   color: BoardColorSchema.optional(),
 });
@@ -897,21 +898,21 @@ const app = new Hono<AppEnv>()
     }
     if (!existing.capabilities.canManageBoard) return c.json({ error: "forbidden" } as const, 403);
 
-    const nextIcon = icon ?? existing.icon;
-    const nextColor = color ?? existing.color;
+    let written: Pick<BoardRow, "name" | "key" | "icon" | "color">;
     const operator = isAdminEmail(c.env,user.email) ? 1 : 0;
     try {
       // The capability is part of the write. The route's read happened before this
       // request could be paused, so only a predicate evaluated with the write can
       // stop a demoted or moved actor from committing metadata it no longer owns.
-      const { meta } = await c.env.DB.prepare(
-        `UPDATE boards SET name = ?, board_key = ?, icon = ?, color = ?
+      const row = await c.env.DB.prepare(
+        `UPDATE boards SET name = COALESCE(?, name), board_key = COALESCE(?, board_key), icon = COALESCE(?, icon), color = COALESCE(?, color)
           WHERE id = ? AND pending_access_operation_id IS NULL
-            AND ${boardManageSql("boards", "?", `${operator}=1`)}`,
+            AND ${boardManageSql("boards", "?", `${operator}=1`)}
+          RETURNING name, board_key AS key, icon, color`,
       )
-        .bind(name, key, nextIcon, nextColor, boardId, user.id, user.id, user.id)
-        .run();
-      if (meta.changes !== 1) {
+        .bind(name ?? null, key ?? null, icon ?? null, color ?? null, boardId, user.id, user.id, user.id)
+        .first<typeof written>();
+      if (!row) {
         const current = await findAccessibleBoard(c.env, user, boardId);
         if (!current) {
           if (!(await boardExists(c.env, boardId))) return c.json({ error: "board not found" } as const, 404);
@@ -920,6 +921,7 @@ const app = new Hono<AppEnv>()
         if (!current.capabilities.canManageBoard) return c.json({ error: "forbidden" } as const, 403);
         return c.json(ACCESS_CONFLICT, 409);
       }
+      written = row;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const isUniqueConstraint =
@@ -937,11 +939,8 @@ const app = new Hono<AppEnv>()
 
     const updated: BoardRow = {
       id: existing.id,
-      name,
-      key,
+      ...written,
       ownerId: existing.ownerId,
-      icon: nextIcon,
-      color: nextColor,
       workspaceId: existing.workspaceId,
       workspaceName: existing.workspaceName,
       accessMode: existing.accessMode,
@@ -1475,6 +1474,10 @@ const app = new Hono<AppEnv>()
       const branch = await createBranchRef(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName, defaultBranch.sha);
       return c.json({ name: branch.name, url: branch.url });
     } catch (err) {
+      // GitHub will not take this name (a ruleset, or `fox-5/x` already exists): its own words, not a "transient" error.
+      if (err instanceof GitHubApiError && !(err instanceof InstallationTokenError) && err.status === 422) {
+        return c.json({ error: err.message.slice(0, 200) } as const, 409);
+      }
       return githubWriteFailure(c, err);
     }
   })
@@ -1485,12 +1488,15 @@ const app = new Hono<AppEnv>()
     const prepared = await prepareInstanceWrite(c, c.req.param("cardId"), c.req.valid("json").repositoryId);
     if ("refusal" in prepared) return prepared.refusal;
     const { app, cardContext } = prepared;
-    const branchName = `${board.key.toLowerCase()}-${cardContext.taskNumber}`;
+    const taskBranch = `${board.key.toLowerCase()}-${cardContext.taskNumber}`;
     const taskKey = `${board.key}-${cardContext.taskNumber}`;
 
     try {
       const token = await createInstallationToken(c.env.GITHUB_API_BASE, app.appId, app.privateKey, prepared.repository.installationId, [prepared.repository.id]);
       const { repository, defaultBranch } = await liveRepository(c.env, token, prepared.repository);
+      // The task branch unless the card links only others here (one someone named themselves, or from the board it moved from): then the latest of those.
+      const linked = (await boardClient(c.env, board.id).cardDevelopment(c.req.param("cardId")))?.branches.filter((branch) => branch.repositoryId === repository.id) ?? [];
+      const branchName = linked.some((branch) => branch.name === taskBranch) ? taskBranch : (linked[0]?.name ?? taskBranch);
       const existing = await getPullRequestForBranch(c.env.GITHUB_API_BASE, token, repository.owner, repository.name, branchName);
       if (existing) return c.json({ number: existing.number, url: existing.url, state: existing.state });
       if (!(await getBranchHead(c.env.GITHUB_API_BASE, token, `${repository.owner}/${repository.name}`, branchName))) {

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { BoardColor, BoardIcon } from "@foxban/shared";
 import { Plus } from "lucide-react";
 import { api } from "../lib/api";
 import {
@@ -26,7 +25,7 @@ import { BoardAddMemberDialog } from "./BoardAddMemberDialog";
 import { BoardCreateDialog } from "./BoardCreateDialog";
 import { BoardMoveDialog } from "./BoardMoveDialog";
 import { BoardDeleteDialog } from "./BoardDeleteDialog";
-import { BoardEditDialog } from "./BoardEditDialog";
+import { BoardEditDialog, type BoardChanges } from "./BoardEditDialog";
 import { Button, buttonVariants } from "./ui/button";
 
 export function BoardListPage({ workspaceId }: { workspaceId: string }) {
@@ -102,30 +101,15 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
   const deleteTracking = useAccessAttemptOutcomes(deletePrefix, (attempt) => {
     clearAccessAttempt(attempt.scopeKey, attempt.operationId);
     if (attempt.state === "aborted") {
-      setDeletingBoard(null);
-      setDeleteError("The board was not deleted.");
+      // Shown in the delete dialog while one is open, on the page otherwise; named, as that dialog may be another board's.
+      setDeleteError(`“${attempt.context.name ?? "The board"}” was not deleted.`);
       return;
     }
     forgetDeletedBoard(attempt.context.boardId ?? "", attempt.context.boardKey);
   });
   const updateBoard = useMutation({
-    mutationFn: async ({
-      id,
-      name: nextName,
-      key: nextKey,
-      icon,
-      color,
-    }: {
-      id: string;
-      name: string;
-      key: string;
-      icon: BoardIcon;
-      color: BoardColor;
-    }) => {
-      const response = await api.boards[":id"].$patch({
-        param: { id },
-        json: { name: nextName, key: nextKey, icon, color },
-      });
+    mutationFn: async ({ id, changes }: { id: string; changes: BoardChanges }) => {
+      const response = await api.boards[":id"].$patch({ param: { id }, json: changes });
       if (!response.ok) throw await boardRequestError(response, "Could not update the board. Try again.");
       return (await response.json()) as Board;
     },
@@ -162,9 +146,9 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
     restoreFocusSoon(trigger);
   };
 
-  const handleSaveEdit = (nextName: string, nextKey: string, icon: BoardIcon, color: BoardColor) => {
+  const handleSaveEdit = (changes: BoardChanges) => {
     if (!editingBoard || updateBoard.isPending) return;
-    updateBoard.mutate({ id: editingBoard.id, name: nextName, key: nextKey, icon, color });
+    updateBoard.mutate({ id: editingBoard.id, changes });
   };
 
   useEffect(() => {
@@ -242,6 +226,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
       </div>
       <div className="boards-section-heading"><strong>All boards</strong>{boards.isSuccess && <span>{boards.data.length}</span>}</div>
       {success && <p role="status" className="boards-page-success">{success}</p>}
+      {deleteError && !deletingBoard && <p role="alert">{deleteError}</p>}
       {boards.isPending ? <p role="status" className="boards-list-state">loading boards…</p> : boards.isError ? <div className="boards-list-state"><p role="alert">Could not load boards in this workspace.</p><Button type="button" variant="outline" size="xs" onClick={() => void boards.refetch()}>Try again</Button></div> : boards.data.length > 0 ? (
         <ul className="boards-list" aria-label="Available boards">{boards.data.map((board) => <BoardRow key={board.id} board={board} actions={<BoardActions board={board} deleting={pendingDeleteIds.has(board.id)} onRequestMove={(target) => setMovingBoard(target)} onRequestAddMember={handleRequestAddMember} onRequestEdit={handleRequestEdit} onRequestDelete={handleRequestDelete} />} />)}</ul>
       ) : <div className="boards-empty"><strong>No boards yet.</strong><p>{workspace.data?.access === "member" ? "Use New board to create the first project." : "No boards are shared with you here."}</p></div>}

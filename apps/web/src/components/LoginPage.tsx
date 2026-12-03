@@ -39,7 +39,11 @@ export function LoginPage({
       const response = await api.auth.login.$post({ json: { email, password } });
       if (!response.ok) {
         throw new Error(
-          response.status === 401 ? "Incorrect email or password." : "Could not sign in.",
+          response.status === 401
+            ? "Incorrect email or password."
+            : response.status === 429
+              ? "Too many attempts. Try again later."
+              : "Could not sign in.",
         );
       }
       return await response.json();

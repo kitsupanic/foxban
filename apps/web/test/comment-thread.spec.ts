@@ -954,3 +954,75 @@ test("an image whose edit editor unmounted mid-upload lands in the edit draft on
   closed.appendEditImage(UPLOADED);
   expect(closed.getState().editingCommentId).toBeNull();
 });
+
+// Audit 35: the failed reply's Retry and Discard render under its thread's root, so without the root nobody could clear it.
+test("a reply refused because its thread was deleted becomes the orphaned reply and leaves nothing hidden", () => {
+  const root = comment("c1", "Root");
+  const other = comment("c2", "Other");
+  const { fake, env, thread, last } = setup([root, other]);
+  thread.startReply(root);
+  thread.setReplyDraft("Agreed");
+  thread.submitReply("c1");
+  env.comments = [other];
+  // The answer decides: until it lands the composer keeps the text.
+  thread.reconcile();
+  expect(thread.getState()).toMatchObject({ replyDraft: "Agreed", orphanedReply: null, reply: { pending: true } });
+
+  fake.fire(last(), "rejected", "Reply target is unavailable.");
+  thread.reconcile();
+  expect(thread.getState()).toMatchObject({ replyingCommentId: null, orphanedReply: { text: "Agreed" }, reply: { pending: false, recovery: null } });
+
+  thread.discardOrphanedReply();
+  expect(thread.getState()).toMatchObject({ hasWork: false, keepsCardOpen: false });
+  thread.startReply(other);
+  thread.setReplyDraft("Next");
+  thread.submitReply("c2");
+  expect(fake.sends).toHaveLength(2);
+});
+
+test("a failed reply whose thread is deleted later keeps its text beside a newer draft", () => {
+  const root = comment("c1", "Root");
+  const { fake, env, thread, last } = setup([root]);
+  thread.startReply(root);
+  thread.setReplyDraft("First");
+  thread.submitReply("c1");
+  fake.fire(last(), "rejected");
+  thread.setReplyDraft("Second");
+  env.comments = [];
+  thread.reconcile();
+  expect(thread.getState()).toMatchObject({ orphanedReply: { text: "First\n\nSecond" }, reply: { recovery: null } });
+});
+
+test("a failed reply and an image uploading into a newer draft both survive their thread's deletion", async () => {
+  const root = comment("c1", "Root");
+  const { fake, env, thread, last } = setup([root]);
+  thread.startReply(root);
+  thread.setReplyDraft("First");
+  thread.submitReply("c1");
+  fake.fire(last(), "rejected");
+  thread.setReplyDraft("Second");
+  const upload = thread.uploadReplyImage(png());
+  env.comments = [];
+  thread.reconcile();
+  env.uploads[0].resolve(UPLOADED);
+  await upload;
+  expect(thread.getState().orphanedReply).toEqual({ text: `First\n\nSecond\n\n${EMBED}` });
+});
+
+test("Cancel takes a not-connected error with it", () => {
+  const root = comment("c1", "Root");
+  const { fake, thread, compose } = setup([root]);
+  fake.state.connected = false;
+  compose("Hello");
+  thread.submitComment();
+  expect(thread.getState().composer.error).not.toBeNull();
+  thread.cancelComposer();
+  expect(thread.getState().composer.error).toBeNull();
+
+  thread.startReply(root);
+  thread.setReplyDraft("Agreed");
+  thread.submitReply("c1");
+  expect(thread.getState().reply.error).not.toBeNull();
+  thread.cancelReplyComposer();
+  expect(thread.getState().reply.error).toBeNull();
+});

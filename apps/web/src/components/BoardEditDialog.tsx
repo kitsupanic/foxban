@@ -5,12 +5,15 @@ import { Input } from "./ui/input";
 import { BoardAppearanceFields } from "./BoardAppearanceFields";
 import { isComposing } from "../lib/keyboard";
 
+export type BoardChanges = { name?: string; key?: string; icon?: BoardIcon; color?: BoardColor };
+
 export interface BoardEditDialogProps {
   board: { id: string; name: string; key: string; ownerId: string; icon: BoardIcon; color: BoardColor };
   isPending: boolean;
   error: string | null;
   onCancel: () => void;
-  onSave: (name: string, key: string, icon: BoardIcon, color: BoardColor) => void;
+  /** Only the fields that differ from `board`: an untouched one must not undo a peer's change to it. */
+  onSave: (changes: BoardChanges) => void;
 }
 
 export function BoardEditDialog({
@@ -62,19 +65,20 @@ export function BoardEditDialog({
 
   const trimmedName = name.trim();
   const normalizedKey = key.trim().toUpperCase();
-  const isUnchanged =
-    trimmedName === board.name.trim() &&
-    normalizedKey === board.key.trim().toUpperCase() &&
-    icon === board.icon &&
-    color === board.color;
-  const isSaveDisabled = isPending || !trimmedName || !normalizedKey || isUnchanged;
+  const changes: BoardChanges = {
+    ...(trimmedName !== board.name.trim() ? { name: trimmedName } : {}),
+    ...(normalizedKey !== board.key.trim().toUpperCase() ? { key: normalizedKey } : {}),
+    ...(icon !== board.icon ? { icon } : {}),
+    ...(color !== board.color ? { color } : {}),
+  };
+  const isSaveDisabled = isPending || !trimmedName || !normalizedKey || Object.keys(changes).length === 0;
 
   const handleSubmit = (event?: React.SyntheticEvent) => {
     if (event) {
       event.preventDefault();
     }
     if (isSaveDisabled) return;
-    onSave(trimmedName, normalizedKey, icon, color);
+    onSave(changes);
   };
 
   return (
