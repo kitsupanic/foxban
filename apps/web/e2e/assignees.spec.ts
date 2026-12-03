@@ -346,6 +346,11 @@ test("Enter in the create dialog's member search picks or does nothing, and neve
   await trigger.click();
   const search = dialog.getByLabel("Search members");
 
+  // A blank search matches everyone, so Enter must not pick the first one.
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(trigger).not.toContainText("Enter User");
+
   await search.fill("nobody at all");
   await search.press("Enter");
   await expect(search).toBeFocused();

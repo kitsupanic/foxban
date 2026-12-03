@@ -130,6 +130,8 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
   let editingCommentId: string | null = null;
   let editDraft = "";
   let editBaseline = "";
+  /** This editor sent a save, so the stored text may no longer be the baseline. */
+  let editSent = false;
   // The edit a save refused as too long: its error shows until the draft or the edited comment is another.
   let editInvalid: { id: string; draft: string } | null = null;
 
@@ -581,6 +583,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         editingCommentId = target.id;
         editDraft = target.body;
         editBaseline = target.body;
+        editSent = false;
         clearEditError();
         changed();
       };
@@ -606,7 +609,13 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
         return;
       }
       editInvalid = null;
+      // Nothing was changed: sending it would undo an edit its author made elsewhere meanwhile, and mark it "(edited)".
+      if (!editSent && body === editBaseline.trim()) {
+        cancelCommentEdit();
+        return;
+      }
       editOp.start({ id: editingCommentId, body });
+      if (editOp.getState().failure !== "not-connected") editSent = true;
     },
     cancelCommentEdit,
     /** The deleted comment's preserved edit becomes the composer's draft. */

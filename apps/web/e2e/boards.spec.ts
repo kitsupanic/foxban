@@ -525,6 +525,8 @@ test("an archived card can be permanently deleted only after inline confirmation
   await expect(confirmation).toContainText(
     "Permanently delete this card and everything on it? This cannot be undone.",
   );
+  // The pressed button is gone, so the question takes the keyboard.
+  await expect(confirmation.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   await expect(purgeTrigger).toBeFocused();

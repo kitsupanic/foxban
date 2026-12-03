@@ -1,5 +1,5 @@
 import { Ellipsis, Inbox, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { Card, Column, SubtaskHierarchy } from "@foxban/shared";
@@ -84,7 +84,9 @@ export function ColumnView({
     const child = index.cardsById.get(id);
     return child?.columnId === column.id && (visibleCards === null || visibleCards.has(id) || localContext.has(id)) ? collectIds(child) : [];
   }) : [])];
-  const renderedIds = cards.flatMap(collectIds);
+  const currentIds = cards.flatMap(collectIds);
+  // The same ids keep the same array: a new one changes the sortable context, which re-renders every card past its memo.
+  const renderedIds = useMemo(() => currentIds, [currentIds.join()]);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   // The title the edit started from: a draft still equal to it must not undo a peer's rename.
   const titleBaselineRef = useRef("");

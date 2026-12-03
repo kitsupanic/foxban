@@ -281,6 +281,8 @@ export function CardArchiveDialog({
                               Delete permanently
                             </Button>
                             <Button
+                              // The pressed button is gone, and focus with it.
+                              autoFocus
                               type="button"
                               variant="outline"
                               size="sm"

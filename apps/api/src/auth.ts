@@ -852,9 +852,22 @@ const LOOPBACK_IPS: Record<string, true> = {
  * only make the dev loop and the e2e suite fail, for no security gain.
  */
 export const rateLimitAuth = createMiddleware<AppEnv>(async (c, next) => {
-  if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return c.json({ error: "too many requests" } as const, 429);
+  if (!(await underIpLimit(c))) return c.json({ error: "too many requests" } as const, 429);
   await next();
 });
+
+/**
+ * One more attempt from the request's address. An IPv6 address counts as its /64: one connection usually has a whole
+ * /64 to pick from, so counting full addresses would let a single machine pass every per-IP limit.
+ */
+export function underIpLimit(c: Context<AppEnv>): Promise<boolean> {
+  const ip = c.req.header("CF-Connecting-IP");
+  // IPv4, plain or mapped into IPv6, is one client as it is.
+  if (!ip?.includes(":") || ip.includes(".")) return underAuthLimit(c, ip);
+  const [left = [], right = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
+  const zeros = new Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0");
+  return underAuthLimit(c, `${[...left, ...zeros, ...right].slice(0, 4).join(":")}::/64`);
+}
 
 /**
  * Caps password attempts on one account across every IP (`ACCOUNT_RATE_LIMITER`, higher than the

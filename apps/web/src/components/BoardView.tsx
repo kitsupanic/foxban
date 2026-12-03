@@ -82,6 +82,11 @@ import { isComposing } from "../lib/keyboard";
 // imports this file, and the reverse import would close the cycle.
 const boardRouteApi = getRouteApi("/board/$boardKey");
 
+/** A mouse drag starts after 4px, so a click stays a click. */
+const MOUSE_SENSOR_OPTIONS = { activationConstraint: { distance: 4 } };
+/** A touch drag starts after a hold, so a quick swipe scrolls. */
+const TOUCH_SENSOR_OPTIONS = { activationConstraint: { delay: 250, tolerance: 5 } };
+
 const MEMBER_RAIL_STORAGE_KEY = "foxban-member-rail-visible";
 
 function readStoredMemberRailVisible(): boolean {
@@ -184,12 +189,15 @@ export function BoardView({
     memberList.map((member) => [member.id, member]),
   );
 
+  // Columns stack below 600px, the axis their sorting and keyboard reordering follow.
+  const [stackedColumns, setStackedColumns] = useState<boolean>(() =>
+    typeof window === "undefined" ? false : window.matchMedia("(max-width: 600px)").matches,
+  );
+  // Sensor options keep their identity: a new object changes the drag context, which re-renders every card past its memo.
   const sensors = useSensors(
-    // Mouse sensor uses activation distance constraint
-    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
-    // Touch sensor uses delay and tolerance so quick swipes scroll without lifting
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
-    useSensor(KeyboardSensor, {
+    useSensor(MouseSensor, MOUSE_SENSOR_OPTIONS),
+    useSensor(TouchSensor, TOUCH_SENSOR_OPTIONS),
+    useSensor(KeyboardSensor, useMemo(() => ({
       coordinateGetter: (event, args) => {
         const activeId = args.active;
         const context = args.context;
@@ -277,7 +285,7 @@ export function BoardView({
         }
         return sortableKeyboardCoordinates(event, args);
       },
-    }),
+    }), [stackedColumns])),
   );
   const {
     card: cardParam,
@@ -335,10 +343,6 @@ export function BoardView({
   // the control is one button, and this only decides which it drives.
   const [wideViewport, setWideViewport] = useState<boolean>(() =>
     typeof window === "undefined" ? true : window.matchMedia("(min-width: 768px)").matches,
-  );
-  // Columns stack below 600px, the axis their sorting and keyboard reordering follow.
-  const [stackedColumns, setStackedColumns] = useState<boolean>(() =>
-    typeof window === "undefined" ? false : window.matchMedia("(max-width: 600px)").matches,
   );
   const filterDialogTriggerRef = useRef<HTMLButtonElement | null>(null);
   const filterDialogCloseBtnRef = useRef<HTMLButtonElement | null>(null);

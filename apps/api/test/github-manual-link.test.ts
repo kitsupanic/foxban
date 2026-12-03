@@ -255,6 +255,27 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ repositoryId: REPO_ID, number: 9 })]);
   });
 
+  // The form preselects a repo, and the App may have lost that one while its row is still listed.
+  it("links a URL of a readable repo though GitHub refuses the picked one", async () => {
+    const board = await newBoard();
+    await connect(203, `${OWNER}/lost`);
+    await connect();
+    pulls.set(9, { title: "In the URL's repo" });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const refused = url.endsWith("/access_tokens") && String(init?.body).includes("203");
+      return refused ? Response.json({ message: "Unprocessable Entity" }, { status: 422 }) : inner(input, init);
+    }) as typeof fetch;
+
+    expect((await link(board, 0, { pullRequest: `https://github.com/${REPO_NAME}/pull/9`, repositoryId: 203 })).status).toBe(200);
+    expect(await pullRequestsOn(board)).toEqual([expect.objectContaining({ repositoryId: REPO_ID, number: 9 })]);
+
+    // A URL of the refused repo itself still says why.
+    const lost = await link(board, 0, { pullRequest: `https://github.com/${OWNER}/lost/pull/9`, repositoryId: 203 });
+    expect([lost.status, (await lost.json<{ code: string }>()).code]).toEqual([409, "github_access"]);
+  });
+
   it("is repeatable: the same link twice leaves one row", async () => {
     const board = await newBoard();
     await connect();

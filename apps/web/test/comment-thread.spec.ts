@@ -633,6 +633,38 @@ test("saving an edit sends the trimmed text, and acceptance closes the editor on
   expect(thread.getState()).toMatchObject({ editingCommentId: null, editHasWork: false, hasWork: false });
 });
 
+test("saving an edit that changed nothing closes the editor and sends nothing, so a newer edit is not undone", () => {
+  const mine = comment("c1", "Original");
+  const { fake, env, thread, last } = setup([mine]);
+  thread.startEdit(mine);
+  // The author changed it on another device while this editor was open.
+  env.comments = [comment("c1", "Newer")];
+  thread.setEditDraft("Original ");
+  thread.saveCommentEdit();
+  expect(fake.sends).toHaveLength(0);
+  expect(thread.getState()).toMatchObject({ editingCommentId: null, hasWork: false });
+
+  // A save that never left changes nothing either.
+  thread.startEdit(mine);
+  fake.state.connected = false;
+  thread.setEditDraft("Edited");
+  thread.saveCommentEdit();
+  fake.state.connected = true;
+  thread.setEditDraft("Original");
+  thread.saveCommentEdit();
+  expect(fake.sends).toHaveLength(0);
+
+  // After a save from this editor, its first text is a real change again.
+  thread.startEdit(mine);
+  thread.setEditDraft("Edited");
+  thread.saveCommentEdit();
+  thread.setEditDraft("Original");
+  fake.state.board = boardWith({ id: "c1", deleted: false });
+  fake.fire(last(), "accepted");
+  thread.saveCommentEdit();
+  expect(fake.sends.map((sent) => (sent as { body: string }).body)).toEqual(["Edited", "Original"]);
+});
+
 test("a refused edit keeps its draft with the server's text, and Cancel clears the failure", () => {
   const mine = comment("c1", "Original");
   const { fake, thread, last } = setup([mine]);

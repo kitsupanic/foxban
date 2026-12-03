@@ -1799,6 +1799,24 @@ describe("profile", () => {
     expect((await attempt("someone-else@foxban.test", "203.0.113.99")).status).toBe(401);
   });
 
+  it("counts an IPv6 client by its /64, so changing address inside it does not pass the per-IP limit", { timeout: 45_000 }, async () => {
+    await startInFreshRateWindow();
+    const attempt = (n: number, ip: string) =>
+      SELF.fetch(`${ORIGIN}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+        body: JSON.stringify({ email: `ipv6-${n}@foxban.test`, password: "wrong-password" }),
+      });
+    // One /64, written in full and shortened. Each try names another account, so only the per-IP limit can refuse.
+    for (let n = 0; n < 30; n++) {
+      const ip = n % 2 === 0 ? `2001:db8:0:7::${n + 1}` : `2001:db8:0:7:a:b:c:${n + 1}`;
+      expect((await attempt(n, ip)).status).toBe(401);
+    }
+    expect((await attempt(30, "2001:db8:0:7:ffff::1")).status).toBe(429);
+    // The next /64 is another client.
+    expect((await attempt(31, "2001:db8:0:8::1")).status).toBe(401);
+  });
+
   it("enforces rate limits on email and password changes while requireAuth takes precedence", { timeout: 60_000 }, async () => {
     await startInFreshRateWindow(25_000);
     const admin = await signup("admin-rate@foxban.test", "Admin Rate");

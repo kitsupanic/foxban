@@ -43,7 +43,7 @@ const CardDevelopmentReadSchema = CardDevelopmentSchema.extend({
 export type McpRoute = "mcpBoard" | "mcpTasks" | "mcpTask" | "mcpCommand";
 
 /**
- * A read the board answered 503: its access is changing (or could not be confirmed), so the caller retries.
+ * A read or development write the board answered 503: its access is changing (or could not be confirmed), so the caller retries.
  * The Worker's error handler answers it as that retry, with the board's body, instead of a 500.
  */
 export class BoardRetryError extends Error {
@@ -94,6 +94,7 @@ export function boardClient(env: Env, boardId: string) {
     const response = await call(name, { body: write });
     // A board deleted since its pointer was written has nothing to update.
     if (response.status === 410) return false;
+    if (response.status === 503) throw await readFailure(response, "a development write");
     if (!response.ok) throw new Error(`board ${boardId} refused a development write to ${routePath(name)}: ${response.status}`);
     return (await response.json<{ changed: boolean }>()).changed;
   }

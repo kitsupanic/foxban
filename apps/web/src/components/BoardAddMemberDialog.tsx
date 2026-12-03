@@ -50,6 +50,8 @@ export function BoardAddMemberDialog({
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string | null>(null);
   const [pendingFocusSearch, setPendingFocusSearch] = useState(false);
+  // Someone else was typed or picked after the last add was sent: that add landing must not close the dialog.
+  const nextEntryRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listboxRef = useRef<HTMLUListElement | null>(null);
@@ -102,6 +104,7 @@ export function BoardAddMemberDialog({
   const pendingRemove = useAccessAttempts(removePrefix).find((attempt) => attempt.state === "pending");
 
   const addMember = useMutation({
+    onMutate: () => { nextEntryRef.current = false; },
     mutationFn: (candidate: MemberCandidate) =>
       requestAccessChange(
         accessScope("board-member-add", board.id, candidate.id),
@@ -123,7 +126,9 @@ export function BoardAddMemberDialog({
       setActionError("The server refused to add that member. Try again.");
       return;
     }
-    onSuccess({ id: attempt.context.userId ?? "", name: attempt.context.name ?? "Member" });
+    const name = attempt.context.name ?? "Member";
+    if (nextEntryRef.current) setLiveAnnouncement(`Added ${name} to the board.`);
+    else onSuccess({ id: attempt.context.userId ?? "", name });
     void refreshMembership();
   });
   const removeMember = useMutation({
@@ -330,6 +335,7 @@ export function BoardAddMemberDialog({
   const handleSelect = (candidate: MemberCandidate) => {
     if (isBusy) return;
     setActionError(null);
+    if (candidate.id !== selectedId) nextEntryRef.current = true;
     setSelectedId(candidate.id);
   };
 
@@ -384,6 +390,7 @@ export function BoardAddMemberDialog({
               value={query}
               onChange={(e) => {
                 setActionError(null);
+                nextEntryRef.current = true;
                 setQuery(e.target.value);
               }}
               onKeyDown={handleSearchKeyDown}

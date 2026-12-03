@@ -71,6 +71,8 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
   const members = useQuery({ ...workspaceMembersQuery(workspaceId), enabled: workspace.data?.access === "member" });
   const [removing, setRemoving] = useState<{ userId: string; name: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  // The add dialog holds an entry made after the last add was sent: that add landing must not close it.
+  const nextEntryRef = useRef(false);
   const [changeError, setChangeError] = useState<string | null>(null);
   // Both dialogs are handed to the shell as overlays, and closing one returns focus
   // to the control that opened it. The add trigger also outlives the removal one:
@@ -132,7 +134,7 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
     }
     // Only a committed add closes the dialog — and only a committed outcome is
     // ever announced as one.
-    setAdding(false);
+    if (!nextEntryRef.current) setAdding(false);
     setChangeError(null);
     setAddedNotice(`Added ${attempt.context.name ?? "member"} to the workspace.`);
     void refreshMembers();
@@ -247,6 +249,7 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
     setChangeError(null);
     setAddedNotice(null);
     returnTrigger.current = null;
+    nextEntryRef.current = false;
     setAdding(true);
   };
   const closeAddDialog = () => {
@@ -280,7 +283,8 @@ export function WorkspaceMembersPage({ workspaceId }: { workspaceId: string }) {
         error={changeError}
         pending={pendingAdds}
         statusUnavailable={addTracking.unreachable || addTracking.statusUnavailable}
-        onAdd={(member) => { setChangeError(null); setAddedNotice(null); addMember.mutate(member); }}
+        onEntry={() => { nextEntryRef.current = true; }}
+        onAdd={(member) => { nextEntryRef.current = false; setChangeError(null); setAddedNotice(null); addMember.mutate(member); }}
         onRetry={retryAttempt}
         onClose={closeAddDialog}
       />}
