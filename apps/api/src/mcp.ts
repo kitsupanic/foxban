@@ -162,6 +162,23 @@ function failure(error: unknown): McpToolResult {
   return { ok: false, error: { code: "internal_error", message: "Unexpected failure; retry mutations with the same operationKey.", retryable: true } };
 }
 
+/**
+ * The schema as the SDK reads it, with its JSON Schema converted once per isolate: the SDK converts every tool's again for
+ * each request, which alone took a cold `tools/list` past the free plan's 10 ms of CPU (ADR 0120).
+ */
+const convertedSchemas = new Map<z.ZodType, z.ZodType>();
+function converted(schema: z.ZodType, io: "input" | "output"): z.ZodType {
+  let wrapped = convertedSchemas.get(schema);
+  if (!wrapped) {
+    const standard = schema["~standard"];
+    const json = standard.jsonSchema[io]({ target: "draft-2020-12" });
+    // The SDK reads only `~standard`, and asks an input schema for "input" and an output schema for "output".
+    wrapped = { "~standard": { ...standard, jsonSchema: { input: () => json, output: () => json } } } as unknown as z.ZodType;
+    convertedSchemas.set(schema, wrapped);
+  }
+  return wrapped;
+}
+
 function createServer(env: Env, authorization: string, base: string): McpServer {
   const server = new McpServer(
     { name: "foxban", version: "1.0.0" },
@@ -187,7 +204,7 @@ function createServer(env: Env, authorization: string, base: string): McpServer 
   ) => {
     registerToolBridge(
       name,
-      { description, inputSchema, outputSchema },
+      { description, inputSchema: converted(inputSchema, "input"), outputSchema: converted(outputSchema, "output") },
       async (input) => toolResponse(await callback(inputSchema.parse(input))),
     );
   };
@@ -316,6 +333,9 @@ function createServer(env: Env, authorization: string, base: string): McpServer 
   register("unassign_label", "Remove one task's association with a label by the cardLabelId get_task reported. This removes that association only; the board-wide definition and every other card using it stay.", UnassignLabelInputSchema, UnassignLabelOutputSchema, async (input) => write("tasks:write", input, { operation: "unassign_label", operationKey: input.operationKey, task: input.task, cardLabelId: input.cardLabelId }));
   return server;
 }
+
+// Converts every tool's schemas while the isolate starts, not on its first request. Registering reads no argument.
+createServer({} as Env, "", "");
 
 export async function handleMcpRequest(request: Request, env: Env): Promise<Response> {
   if (!originAllowed(request, env) || !hostAllowed(request, env)) return forbiddenHttp();

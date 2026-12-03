@@ -508,7 +508,8 @@ export function CardModal({
     const onKeyDown = (event: KeyboardEvent) => {
       if (isComposing(event)) return;
       if (event.key === "Escape") {
-        if (transferDialogOpen) return;
+        // One press, one rung: a held key would raise the discard strip and answer it before it could be read.
+        if (transferDialogOpen || event.repeat) return;
         if (openAttachmentId !== undefined) {
           onCloseAttachment();
           return;

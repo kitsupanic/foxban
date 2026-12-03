@@ -79,7 +79,7 @@ async function mount() {
   });
   await wait(5);
   const board = () => queryClient.getQueryData<BoardState>(boardQueryKey(boardId));
-  return { socket, board, unmount: () => act(() => root.unmount()) };
+  return { socket, board, queryClient, boardId, unmount: () => act(() => root.unmount()) };
 }
 
 test("a board that never syncs is not changing access, and stops at Could not connect", async () => {
@@ -165,5 +165,25 @@ test("a late accepted echo is in the cache when its outcome arrives", async () =
   await act(async () => second.receive(create));
   expect(seen.at(-2)).toEqual(["verified-retry", false]);
   expect(seen.at(-1)).toEqual(["accepted", true]);
+  await unmount();
+});
+
+// Audit 35: the thread it belongs to is not loaded, so without a reread the reply is counted and never shown.
+test("a live reply to a comment that is not loaded rereads the card's comments", async () => {
+  const { queryClient, boardId, unmount } = await mount();
+  const ws = FakeSocket.last!;
+  await act(async () => {
+    ws.open();
+    ws.receive(snapshot);
+  });
+  const key = ["card-comments", boardId, "c1"];
+  queryClient.setQueryData(key, { hasMore: true });
+  const reply = (id: string, parentCommentId: string | null) =>
+    ({ type: "comment.create", mutationId: crypto.randomUUID(), id, cardId: "c1", authorId: "u1", parentCommentId, body: "hi", createdAt: 2 }) as const;
+  await act(async () => ws.receive(reply("root", null)));
+  await act(async () => ws.receive(reply("loaded", "root")));
+  expect(queryClient.getQueryState(key)!.isInvalidated).toBe(false);
+  await act(async () => ws.receive(reply("orphan", "older-root")));
+  expect(queryClient.getQueryState(key)!.isInvalidated).toBe(true);
   await unmount();
 });

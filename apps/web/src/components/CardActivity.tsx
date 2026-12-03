@@ -579,7 +579,7 @@ export function CardActivity({
             {activitySortOrder === "desc" && olderControl}
           </div>
         )}
-        {replyingCommentId !== null && !comments.some((c) => c.id === replyingCommentId) && replyUploading && (
+        {replyingCommentId !== null && !comments.some((c) => c.id === replyingCommentId) && (replyUploading || replyPending) && (
           <div className="pl-7">
             {renderReplyComposer(replyingCommentId)}
           </div>

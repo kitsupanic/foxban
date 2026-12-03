@@ -160,8 +160,8 @@ export function placementFor(sql: SqlStorage, parentId: string, done: boolean): 
 /**
  * Boards written before this validation can hold anything; new subtask links may
  * not. Endpoints must be live cards, the parent no subtask, the child may claim
- * only one parent — including a retained link to an archived one — the pair cannot
- * repeat, and walking up from the new parent must never reach the child. Every
+ * only one parent — including a retained link to an archived one — and the child
+ * may not be a parent itself, which also rules out every cycle. Every
  * structural refusal is the same error, so the client reads it as "this link is
  * impossible", not as a specific guess.
  */
@@ -183,30 +183,6 @@ export function checkSubtaskLink(sql: SqlStorage, sourceCardId: string, targetCa
         WHERE kind = 'subtask'`,
     )
     .toArray();
-  // Reachability across EVERY stored parent edge: a legacy board may hold
-  // several edges into the same child, and keeping only one of them would
-  // accept a cycle that runs through a discarded edge. The visited set keeps
-  // a malformed cycle from spinning the walk.
-  const parentsByChild = new Map<string, string[]>();
-  for (const row of stored) {
-    const parents = parentsByChild.get(row.targetCardId) ?? [];
-    parents.push(row.sourceCardId);
-    parentsByChild.set(row.targetCardId, parents);
-  }
-  const visited = new Set<string>();
-  const pending = [sourceCardId];
-  let reachesChild = false;
-  while (pending.length > 0) {
-    const node = pending.pop()!;
-    if (node === targetCardId) {
-      reachesChild = true;
-      break;
-    }
-    if (visited.has(node)) continue;
-    visited.add(node);
-    for (const parent of parentsByChild.get(node) ?? []) pending.push(parent);
-  }
-
   const invalid =
     !source ||
     !target ||
@@ -215,11 +191,6 @@ export function checkSubtaskLink(sql: SqlStorage, sourceCardId: string, targetCa
     source.taskType === "subtask" ||
     stored.some((row) => row.sourceCardId === targetCardId) ||
     sourceCardId === targetCardId ||
-    stored.some(
-      (row) =>
-        row.targetCardId === targetCardId ||
-        (row.sourceCardId === sourceCardId && row.targetCardId === targetCardId),
-    ) ||
-    reachesChild;
+    stored.some((row) => row.targetCardId === targetCardId);
   if (invalid) throw new Error("Invalid subtask hierarchy.");
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Card } from "@foxban/shared";
-import { cardForTaskKey, taskKey } from "../src/lib/task-key";
+import { cardForTaskKey, relationCardMatches, taskKey } from "../src/lib/task-key";
 
 function makeCard(id: string, taskNumber: number): Card {
   return {
@@ -61,4 +61,11 @@ test.describe("taskKey formatting and cardForTaskKey resolution", () => {
     expect(cardForTaskKey(cards, "", "FB5-1")).toBeUndefined();
     expect(cardForTaskKey(cards, "FB5", "")).toBeUndefined();
   });
+});
+
+test("a blank card search matches nothing, so Enter links nothing", () => {
+  const cards = [makeCard("a", 1), makeCard("b", 2)];
+  expect(relationCardMatches(cards, "a", "FOX", "")).toEqual([]);
+  expect(relationCardMatches(cards, "a", "FOX", "  ")).toEqual([]);
+  expect(relationCardMatches(cards, "a", "FOX", "card b").map((card) => card.id)).toEqual(["b"]);
 });

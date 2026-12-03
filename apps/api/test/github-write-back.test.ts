@@ -35,11 +35,13 @@ const remote = {
   ahead: new Set<string>(),
   pulls: [] as RemotePull[],
   writes: [] as RemoteWrite[],
+  /** Why the repo refuses every new branch, as a ruleset does. */
+  refusedRefs: null as string | null,
   onRead: null as null | (() => Promise<void>),
 };
 
 function resetRemote() {
-  Object.assign(remote, { defaultBranch: "trunk", branches: new Map([["trunk", TRUNK_SHA]]), ahead: new Set<string>(), pulls: [], writes: [], onRead: null });
+  Object.assign(remote, { defaultBranch: "trunk", branches: new Map([["trunk", TRUNK_SHA]]), ahead: new Set<string>(), pulls: [], writes: [], refusedRefs: null, onRead: null });
 }
 
 const pullPayload = (pull: RemotePull) => ({
@@ -74,6 +76,7 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
   }
   if (method === "POST" && rest === "/git/refs") {
     const name = String(body.ref).replace(/^refs\/heads\//, "");
+    if (remote.refusedRefs) return json({ message: remote.refusedRefs }, 422);
     if (remote.branches.has(name)) return json({ message: "Reference already exists" }, 422);
     remote.branches.set(name, String(body.sha));
     return json({ ref: body.ref }, 201);
@@ -312,6 +315,16 @@ describe("creating the task branch from a card", () => {
     expect((await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID })).status).toBe(503);
   });
 
+  it("passes on GitHub's own words when it will not take the branch name", async () => {
+    const board = await newBoard();
+    remote.refusedRefs = "Repository rule violations found";
+
+    const response = await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+    expect(response.status).toBe(409);
+    expect((await response.json<{ error: string }>()).error).toContain("Repository rule violations found");
+  });
+
   it("answers with the branch that is already there when the card has one", async () => {
     const board = await newBoard();
     const name = `${board.key.toLowerCase()}-${board.taskNumber}`;
@@ -411,6 +424,24 @@ describe("creating a pull request from a card", () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: `Push at least one commit to ${name} before creating a pull request.` });
+  });
+
+  it("uses the branch the card links when it is not named from the task key, and the task branch once there is one", async () => {
+    const board = await newBoard();
+    const own = `feat/${board.key}-${board.taskNumber}-login`;
+    const link = async (name: string) => {
+      remote.branches.set(name, EXISTING_SHA);
+      remote.ahead.add(name);
+      expect((await deliver("create", { ref: name, ref_type: "branch", repository: repo(REPO_ID, REPO_NAME) })).status).toBe(200);
+    };
+    await link(own);
+    expect((await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID })).status).toBe(200);
+    expect(remote.pulls.map((pull) => pull.head)).toEqual([own]);
+
+    const task = `${board.key.toLowerCase()}-${board.taskNumber}`;
+    await link(task);
+    expect((await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID })).status).toBe(200);
+    expect(remote.pulls.map((pull) => pull.head)).toEqual([own, task]);
   });
 
   it("asks for the branch first when the card has none", async () => {
