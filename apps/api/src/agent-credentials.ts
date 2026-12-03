@@ -15,7 +15,7 @@ import {
   boardOpenSql,
   isAdminEmail,
   toSessionUser,
-  refuseWithoutCurrentPassword,
+  requireCurrentPassword,
   type AppEnv,
   type RawBoardRecord,
   type SessionUser,
@@ -149,8 +149,8 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
     async (c) => {
       const input = c.req.valid("json");
       const user = c.get("user");
-      const refused = await refuseWithoutCurrentPassword(c, user, input.currentPassword);
-      if (refused) return refused;
+      const verifiedHash = await requireCurrentPassword(c, user, input.currentPassword);
+      if (typeof verifiedHash !== "string") return verifiedHash;
       const sessionHash = await requestSessionHash(c);
       const unconfirmed = await refuseWithoutGitHubReauth(c, user, sessionHash);
       if (unconfirmed) return unconfirmed;
@@ -166,18 +166,21 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
         expiresAt: now + input.expiresInDays * DAY_MS, revokedAt: null,
       };
       // Only while this session still exists: a password change or GitHub disconnect that deleted it since requireAuth
-      // revoked the user's credentials in its own batch, and one written after that must not outlive it. A password-less
+      // revoked the user's credentials in its own batch, and one written after that must not outlive it. A password change
+      // on this very session keeps it, so the password verified above must still be the one stored. A password-less
       // account's GitHub confirmation is checked again here and spent with the insert: it is good for one credential.
       // The live cap is counted in the same statement, so concurrent issues cannot pass it together.
       const insert = c.env.DB.prepare(
         `INSERT INTO agent_credentials(id, user_id, name, token_hash, board_ids_json, scopes_json, created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?
           WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND (? = 1 OR github_reauth_until > ?))
+            AND EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)
             AND (SELECT COUNT(*) FROM agent_credentials WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?`,
       ).bind(
         credential.id, user.id, credential.name, await sha256Hex(token),
         JSON.stringify(credential.boardIds), JSON.stringify(credential.scopes), credential.createdAt, credential.expiresAt,
         sessionHash, user.id, user.hasPassword ? 1 : 0, now,
+        user.id, verifiedHash,
         user.id, now, LIVE_CREDENTIAL_CAP,
       );
       const [inserted] = await c.env.DB.batch(

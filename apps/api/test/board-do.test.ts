@@ -3651,7 +3651,7 @@ describe("BoardDO card details", () => {
     expect(invalid.status).toBe(400);
   });
 
-  it("schedules an alarm for an MCP receipt's expiry, and the alarm prunes it and does not loop", async () => {
+  it("schedules an alarm for an hour past an MCP receipt's expiry, and the alarm prunes it and does not loop", async () => {
     const board = "board-receipt-alarm";
     await snapshotOf(await connect(board));
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
@@ -3660,8 +3660,9 @@ describe("BoardDO card details", () => {
     expect((await mcpCommand(board, { operation: "create_label", name: "bug", color: "red" })).ok).toBe(true);
     const day = 24 * 60 * 60 * 1000;
     const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-    expect(alarm).toBeGreaterThanOrEqual(before + day);
-    expect(alarm).toBeLessThanOrEqual(Date.now() + day);
+    const hour = 60 * 60 * 1000;
+    expect(alarm).toBeGreaterThanOrEqual(before + day + hour);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + day + hour);
 
     // Age the receipt past retention and run the alarm: it prunes the receipt and leaves nothing scheduled.
     const after = await runInDurableObject(stub, async (instance, state) => {
@@ -3701,7 +3702,7 @@ describe("BoardDO card details", () => {
       };
     });
     expect(kept).toEqual(["recent"]);
-    expect(alarm).toBe(recentAt + day);
+    expect(alarm).toBe(recentAt + day + hour);
   });
 
   it("defaults the priority to medium and carries a card.prioritize in the snapshot", async () => {

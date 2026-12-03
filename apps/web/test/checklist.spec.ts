@@ -195,8 +195,10 @@ test("hasWork is true for a typed add draft, a changed edit, a deleted edit and 
   checklist.setEditText("Buy milk");
   expect(checklist.hasWork()).toBe(false);
 
-  // A peer's change to the item arrives with the props, not as a notification.
+  // A peer's change to an item whose edit changed nothing is not work.
   env.items = [item("item-1", "Buy goat milk")];
+  expect(checklist.hasWork()).toBe(false);
+  checklist.setEditText("Buy oat milk");
   expect(checklist.hasWork()).toBe(true);
   expect(checklist.getState().hasWork).toBe(true);
   env.items = [];
@@ -212,6 +214,27 @@ test("hasWork is true for a typed add draft, a changed edit, a deleted edit and 
   fake.state.board = boardWith((fake.sends[0] as { id: string }).id);
   fake.fire(last(), "accepted");
   expect(checklist.hasWork()).toBe(false);
+});
+
+test("an edit that changed nothing closes without undoing a peer's change, and a refused one can still be sent", () => {
+  const milk = item("item-1", "Buy milk");
+  const renamed = item("item-1", "Buy goat milk");
+  const { fake, env, checklist, last } = setup([milk]);
+  checklist.startEdit(milk);
+  env.items = [renamed];
+  checklist.commitEdit(renamed);
+  expect(fake.sends).toEqual([]);
+  expect(checklist.getState()).toMatchObject({ editingId: null, hasWork: false });
+
+  env.items = [milk];
+  checklist.startEdit(milk);
+  checklist.setEditText("Buy oat milk");
+  checklist.commitEdit(milk);
+  env.items = [renamed];
+  fake.fire(last(), "rejected");
+  expect(checklist.hasWork()).toBe(true);
+  checklist.commitEdit(renamed);
+  expect(fake.sends).toHaveLength(2);
 });
 
 test("getState keeps its identity until something changes, and subscribers hear each change", () => {

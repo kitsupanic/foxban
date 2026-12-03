@@ -252,6 +252,29 @@ test.describe("column editing and drag placement", () => {
     await expect(newRenameTrigger).toBeFocused();
   });
 
+  test("leaving an untouched column rename keeps the name a peer gave it meanwhile", async ({ page }) => {
+    await signup(page, uniqueEmail("col-rename-peer"), "Column User");
+    const boardKey = await createBoard(page, `Rename Peer ${Date.now()}`);
+    await page.goto(`/board/${boardKey}`);
+    await addColumn(page, "Before");
+    const peer = await page.context().newPage();
+    await peer.goto(`/board/${boardKey}`);
+
+    await page.getByRole("button", { name: "Rename column Before", exact: true }).click();
+    await expect(page.locator("section header input")).toBeFocused();
+    await peer.getByRole("button", { name: "Rename column Before", exact: true }).click();
+    await peer.keyboard.type("After");
+    await peer.keyboard.press("Enter");
+    await expect(page.locator('section[data-column-title="After"]')).toBeVisible();
+
+    await page.getByLabel("Search cards").click();
+    await expect(page.getByRole("button", { name: "Rename column After", exact: true })).toBeVisible();
+    // A rename back would have reached the peer before this one.
+    await addColumn(page, "Last");
+    await expect(columnByTitle(peer, "Last")).toBeVisible();
+    await expect(columnByTitle(peer, "After")).toBeVisible();
+  });
+
   test("column reordering with dedicated drag handle, keyboard sensor Left/Right, live sync and reload persistence", async ({
     page,
   }) => {

@@ -89,6 +89,16 @@ test("a snapshot proves an attachment gone, and a re-create clears that evidence
   expect(attachments.getView().descriptionFor("card-1", original)).toBe(original);
 });
 
+test("a card moved away and back by import gets its image embeds back", () => {
+  const attachments = createBoardAttachments(boardId);
+  attachments.events.snapshot?.(snapshot(board().attachments));
+  attachments.events.snapshot?.(snapshot([]));
+  expect(attachments.getView().descriptionFor("card-1", original)).toBe(cleaned);
+
+  attachments.events.message?.({ type: "card.imported", attachments: board().attachments } as unknown as ServerMessage, false);
+  expect(attachments.getView().descriptionFor("card-1", original)).toBe(original);
+});
+
 test("a transport close does not drop delete evidence; only the reconnect snapshot does", () => {
   const attachments = createBoardAttachments(boardId);
   sendDelete(attachments);

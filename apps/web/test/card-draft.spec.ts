@@ -362,6 +362,20 @@ test("a description edit matching a peer's save is no longer unsaved", () => {
   expect(draft.getState().descriptionHasChanges).toBe(true);
 });
 
+test("a refused save leaves the text in the editor, though the card showed it optimistically", () => {
+  const { fake, env, draft, last } = setup();
+  const before = env.card;
+  draft.setTitle("New title");
+  draft.setDescription("New notes");
+  draft.save();
+  env.card = { ...env.card, title: "New title", description: "New notes" };
+  draft.followCard();
+  fake.fire(last(), "rejected", "Refused.");
+  env.card = before;
+  draft.followCard();
+  expect(draft.getState()).toMatchObject({ title: "New title", titleHasChanges: true, description: "New notes", descriptionHasChanges: true });
+});
+
 test("a late acceptance updates the baselines for exactly the fields its attempt carried", () => {
   // Attempt 1 carries both fields and fails as unverified; a peer then saves the same title, so the
   // retry carries only the description.

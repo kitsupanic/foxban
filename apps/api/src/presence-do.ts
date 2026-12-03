@@ -26,12 +26,15 @@ type SocketAttachment = {
  * row is no consent to be watched (ADR 0086). Everyone else on the instance stays hidden, as ADR 0072 keeps
  * member pickers from listing the instance.
  */
-/** Each pair of a viewer in `?1` (a JSON array of ids) and a person they may see, per the rule above. */
-const VISIBLE_TO_VIEWERS_SQL = `WITH open_boards AS (SELECT v.value AS viewer, b.id, b.owner_id, b.access_mode, b.workspace_id
+/** Each pair of a viewer in `?1` (a JSON array of ids) and a person they may see, per the rule above. A workspace's members are read once per viewer, not once per board. */
+export const VISIBLE_TO_VIEWERS_SQL = `WITH open_boards AS (SELECT v.value AS viewer, b.id, b.owner_id, b.access_mode, b.workspace_id
     FROM json_each(?1) v JOIN boards b ON ${boardOpenSql("b", "v.value")})
   SELECT viewer, owner_id AS id FROM open_boards
-  UNION SELECT ob.viewer, wm.user_id FROM open_boards ob JOIN workspace_members wm ON wm.workspace_id = ob.workspace_id
-    WHERE ob.access_mode = 'workspace' OR EXISTS (SELECT 1 FROM board_members bm WHERE bm.board_id = ob.id AND bm.user_id = wm.user_id)`;
+  UNION SELECT ws.viewer, wm.user_id FROM (SELECT DISTINCT viewer, workspace_id FROM open_boards WHERE access_mode = 'workspace') ws
+    JOIN workspace_members wm ON wm.workspace_id = ws.workspace_id
+  UNION SELECT ob.viewer, bm.user_id FROM open_boards ob JOIN board_members bm ON bm.board_id = ob.id
+    JOIN workspace_members wm ON wm.workspace_id = ob.workspace_id AND wm.user_id = bm.user_id
+    WHERE ob.access_mode = 'restricted'`;
 
 /** The mirror image of `VISIBLE_TO_VIEWERS_SQL`: each pair of a subject in `?2` and a viewer among `?1` (JSON arrays of ids) who can open a board that shows the subject, as its owner or as a workspace member on it. */
 const VIEWERS_OF_SUBJECTS_SQL = `SELECT s.value AS subject, v.value AS id FROM json_each(?2) s, json_each(?1) v

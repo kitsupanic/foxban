@@ -86,6 +86,12 @@ export function ColumnView({
   }) : [])];
   const renderedIds = cards.flatMap(collectIds);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  // The title the edit started from: a draft still equal to it must not undo a peer's rename.
+  const titleBaselineRef = useRef("");
+  const startTitleEdit = () => {
+    titleBaselineRef.current = column.title;
+    setTitleDraft(column.title);
+  };
   const titleInputRef = useRef<HTMLInputElement>(null);
   const renameButtonRef = useRef<HTMLButtonElement>(null);
   const addCardButtonRef = useRef<HTMLButtonElement>(null);
@@ -143,7 +149,7 @@ export function ColumnView({
       return;
     }
     const title = titleDraft?.trim();
-    if (!title || title === column.title) {
+    if (!title || title === column.title || title === titleBaselineRef.current) {
       closeTitleEditor(true);
       return;
     }
@@ -189,7 +195,7 @@ export function ColumnView({
                 size="xs"
                 aria-label={`Rename column ${column.title}`}
                 title="Click or press Enter to rename"
-                onClick={() => setTitleDraft(column.title)}
+                onClick={startTitleEdit}
                 className="board-column-rename"
               >
                 <span className="truncate">{column.title}</span>
@@ -204,7 +210,7 @@ export function ColumnView({
               onBlur={() => {
                 // On blur, commit if non-empty and changed; otherwise cancel
                 const title = titleDraft?.trim();
-                if (title && title !== column.title) {
+                if (title && title !== column.title && title !== titleBaselineRef.current) {
                   commitTitle();
                 } else {
                   closeTitleEditor(false);
@@ -249,7 +255,7 @@ export function ColumnView({
           {canManageColumns && titleDraft === null && (
             <ColumnActionsMenu
               columnTitle={column.title}
-              onRename={() => setTitleDraft(column.title)}
+              onRename={startTitleEdit}
               onDelete={onRequestDelete}
             />
           )}

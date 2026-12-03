@@ -333,3 +333,29 @@ test("contributors sidebar section displays Created by and Assigned during this 
   await ada.page.context().close();
   await bo.page.context().close();
 });
+
+test("Enter in the create dialog's member search picks or does nothing, and never submits the card", async ({ browser }) => {
+  const { page } = await newUser(browser, "assignee-enter", "Enter User");
+  const boardKey = await createBoard(page, `Assignee enter ${Date.now()}`);
+  await page.goto(`/board/${boardKey}`);
+  await addColumn(page, "Todo");
+  await page.getByRole("button", { name: "New card", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create a card" });
+  await dialog.getByLabel("Title", { exact: true }).fill("Not yet");
+  const trigger = dialog.getByRole("button", { name: "Assignee" });
+  await trigger.click();
+  const search = dialog.getByLabel("Search members");
+
+  await search.fill("nobody at all");
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(dialog).toBeVisible();
+
+  await search.fill("Enter User");
+  await search.press("Enter");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(trigger).toContainText("Enter User");
+  await expect(cardIn(columnByTitle(page, "Todo"), "Not yet")).toHaveCount(0);
+  await page.context().close();
+});

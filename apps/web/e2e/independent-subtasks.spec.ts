@@ -62,3 +62,36 @@ for (const mobile of [false, true]) {
     await peer.close();
   });
 }
+
+test("workflow settings changed by someone else since they were chosen are refused, then show the current roles", async ({ page, context }) => {
+  const key = await createBoard(page, `Workflow stale ${Date.now()}`);
+  await page.goto(`/board/${key}`);
+  await addColumn(page, "Todo"); await addColumn(page, "Work"); await addColumn(page, "Done");
+  const peer = await context.newPage();
+  await peer.goto(`/board/${key}`);
+  const open = async (target: typeof page) => {
+    await target.getByRole("button", { name: "Workflow settings", exact: true }).click();
+    return target.getByRole("dialog", { name: "Workflow settings", exact: true });
+  };
+  const done = (dialog: Awaited<ReturnType<typeof open>>) => dialog.getByLabel("Completed status", { exact: true });
+  const starting = (dialog: Awaited<ReturnType<typeof open>>) => dialog.getByLabel("Starting status", { exact: true });
+  const save = (dialog: Awaited<ReturnType<typeof open>>) => dialog.getByRole("button", { name: "Save workflow columns", exact: true }).click();
+
+  const mine = await open(page);
+  await starting(mine).selectOption({ label: "Work" });
+  const theirs = await open(peer);
+  await done(theirs).selectOption({ label: "Work" });
+  await save(theirs);
+  await expect(theirs).toHaveCount(0);
+
+  await save(mine);
+  await expect(mine.getByRole("alert")).toHaveText("Workflow changed. Review the configuration again.");
+  await expect(starting(mine).locator("option:checked")).toHaveText("Todo");
+  await expect(done(mine).locator("option:checked")).toHaveText("Work");
+
+  await done(mine).selectOption({ label: "Done" });
+  await expect(mine.getByRole("alert")).toHaveCount(0);
+  await save(mine);
+  await expect(mine).toHaveCount(0);
+  await expect(done(await open(peer)).locator("option:checked")).toHaveText("Done");
+});

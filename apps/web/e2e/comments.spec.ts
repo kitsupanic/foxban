@@ -851,7 +851,7 @@ test("cancelling a failed inline comment upload clears feedback without replacin
   await expect(dialog).toBeVisible();
 
   releaseUpload();
-  await expect(root.getByRole("alert")).toHaveText("Could not upload the attachment.");
+  await expect(root.getByRole("alert")).toHaveText("The board is busy. Try again in a moment.");
   await expect(cancel).toBeEnabled();
   await cancel.click();
   await expect(root.getByRole("alert")).toHaveCount(0);

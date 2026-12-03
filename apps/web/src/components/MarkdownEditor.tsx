@@ -89,8 +89,9 @@ export function MarkdownEditor({
   const activeRef = useRef(active);
   activeRef.current = active;
   const prevActiveRef = useRef(active);
+  // As the textarea holds it: its selection offsets count a stored "\r\n" (MCP clients write them) as one character.
   const latestValueRef = useRef(value);
-  latestValueRef.current = value;
+  latestValueRef.current = value.replace(/\r\n?/g, "\n");
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const pendingUploadSelectionRef = useRef<{

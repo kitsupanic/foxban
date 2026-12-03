@@ -116,3 +116,27 @@ test("a member can leave a workspace, and it disappears for them", async ({ brow
   for (const person of [creator, member]) await person.page.context().close();
   await ops.context().close();
 });
+
+test("a member made admin while away from the workspace gets into its settings", async ({ browser }) => {
+  const ops = await operator(browser);
+  const creator = await newPlainUser(browser, ops, "promote-creator", `Promote Creator ${Date.now()}`);
+  const member = await newPlainUser(browser, ops, "promote-member", `Promote Member ${Date.now()}`);
+  const workspaceId = await createWorkspace(creator, `Promotion ${Date.now()}`);
+  await addMember(creator, workspaceId, member);
+
+  // The workspace is read as a member, then left without reloading the page.
+  await openMembers(member.page, workspaceId);
+  await member.page.getByRole("link", { name: "Profile", exact: true }).first().click();
+  await expect(member.page).toHaveURL("/profile");
+  await openMembers(creator.page, workspaceId);
+  await roleSelect(creator.page, member).selectOption("admin");
+  await expect(roleSelect(creator.page, member)).toHaveValue("admin");
+
+  // An in-app navigation: the cached workspace still says member.
+  await member.page.evaluate((id) => window.history.pushState({}, "", `/w/${id}/settings`), workspaceId);
+  await expect(member.page.getByLabel("Workspace name")).toBeVisible();
+  await expect(member.page).toHaveURL(`/w/${workspaceId}/settings`);
+
+  for (const person of [creator, member]) await person.page.context().close();
+  await ops.context().close();
+});

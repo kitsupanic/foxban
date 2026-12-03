@@ -60,7 +60,7 @@ for (const pending of [false, true]) {
     stale = true;
     await page.evaluate(() => window.dispatchEvent(new Event("foxban:update-check")));
     const update = page.getByRole("dialog", { name: "Foxban updated", exact: true });
-    await expect(update.getByRole("button", { name: "Refresh Foxban" })).toBeFocused();
+    await expect(update).toBeFocused();
     await expect(update.getByRole("button", { name: "Refresh Foxban" })).toBeInViewport();
     await expect.poll(() => update.evaluate((dialog) => {
       const box = dialog.getBoundingClientRect();

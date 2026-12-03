@@ -45,6 +45,8 @@ export function createChecklist(scope: AuthoredScope, env: ChecklistEnv) {
   let newItem = "";
   let editingId: string | null = null;
   let editText = "";
+  // The text the edit started from: a draft still equal to it must not undo a peer's change.
+  let editBaseline = "";
   let adding = false;
   // Validation errors are local; everything else comes from the add / edit operations.
   const invalid: Record<Lane, string | null> = { add: null, edit: null };
@@ -98,9 +100,10 @@ export function createChecklist(scope: AuthoredScope, env: ChecklistEnv) {
     return { pending: pending(lane), uncertain: status === "uncertain", error: invalid[lane] ?? error };
   };
 
+  const editChanged = () => editText !== editBaseline && editText !== env.items().find((item) => item.id === editingId)?.text;
   const hasWork = () =>
     newItem !== "" ||
-    (editingId !== null && (editedItemDeleted() || editText !== env.items().find((item) => item.id === editingId)?.text)) ||
+    (editingId !== null && (editedItemDeleted() || editChanged())) ||
     pending("add") ||
     pending("edit");
 
@@ -171,6 +174,7 @@ export function createChecklist(scope: AuthoredScope, env: ChecklistEnv) {
       clearError("edit");
       editingId = item.id;
       editText = item.text;
+      editBaseline = item.text;
       changed();
     },
     setEditText(value: string) {
@@ -188,7 +192,8 @@ export function createChecklist(scope: AuthoredScope, env: ChecklistEnv) {
     /** Blur or Enter: an unchanged text just closes the editor, anything else is sent. */
     commitEdit(item: ChecklistItem) {
       if (pending("edit")) return;
-      if (editText.trim() === item.text) {
+      const text = editText.trim();
+      if (text === item.text || text === editBaseline) {
         closeEdit();
         return;
       }

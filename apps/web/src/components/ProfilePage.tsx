@@ -1093,6 +1093,7 @@ function TimezonePicker({
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !isComposing(event)) {
+                event.preventDefault();
                 const first = automaticMatches ? "automatic" : matches[0];
                 if (first) pick(first);
               }

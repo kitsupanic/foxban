@@ -398,10 +398,10 @@ function parsePayload(op: OperationRow): Record<string, unknown> | null {
 }
 
 /**
- * Asks `participants` through `ask`, `PARTICIPANT_CONCURRENCY` at a time, and records each chunk's
- * acknowledgements in one write that sets `column` on their journal rows (a workspace change has a
- * row per board, so a write per board would be one D1 write each). Returns the acknowledged ones,
- * and whether every participant acknowledged.
+ * Asks `participants` through `ask` (which answers false rather than throw), `PARTICIPANT_CONCURRENCY` at a
+ * time, and records every acknowledgement in one write after the last answer, setting `column` on their journal
+ * rows: a workspace change has a row per board, and the free plan allows 50 D1 queries per invocation. Returns
+ * the acknowledged ones, and whether every participant acknowledged.
  */
 async function acknowledgeParticipants(
   env: Env,
@@ -411,19 +411,17 @@ async function acknowledgeParticipants(
   ask: (participant: ParticipantRow) => Promise<boolean>,
 ): Promise<{ complete: boolean; acknowledged: ParticipantRow[] }> {
   const acknowledged: ParticipantRow[] = [];
-  for (let index = 0; index < participants.length; index += PARTICIPANT_CONCURRENCY) {
-    const chunk = participants.slice(index, index + PARTICIPANT_CONCURRENCY);
-    const answers = await Promise.all(chunk.map((participant) => ask(participant)));
-    const answered = chunk.filter((_, at) => answers[at]);
-    if (answered.length === 0) continue;
+  await mapChunks(participants, PARTICIPANT_CONCURRENCY, async (participant) => {
+    if (await ask(participant)) acknowledged.push(participant);
+  });
+  if (acknowledged.length > 0) {
     // The column is one of two literals, never input; the ids go as one JSON bind.
     await env.DB.prepare(
       `UPDATE access_change_boards SET ${column}=1
         WHERE operation_id=? AND board_id IN (SELECT value FROM json_each(?))`,
     )
-      .bind(operationId, JSON.stringify(answered.map((participant) => participant.boardId)))
+      .bind(operationId, JSON.stringify(acknowledged.map((participant) => participant.boardId)))
       .run();
-    acknowledged.push(...answered);
   }
   return { complete: acknowledged.length === participants.length, acknowledged };
 }
@@ -1657,7 +1655,8 @@ async function reserveOperation(
   try {
     await env.DB.batch(statements);
   } catch {
-    throw new AccessChangeConflict();
+    // A refusal, a commit whose response was lost, or a concurrent request with this id that reserved first:
+    // the journal row the caller reads next tells which (ADR 0118).
   }
 }
 
@@ -1707,20 +1706,19 @@ export async function runAccessChange(
   const payload = parsed.data as Record<string, unknown>;
   const payloadJson = stableStringify(payload);
   const payloadHash = await sha256Hex(payloadJson);
-  const existing = await readOperation(env, input.operationId);
-  if (existing) {
-    if (
-      existing.actorId !== actor.id ||
-      existing.kind !== input.kind ||
-      existing.payloadHash !== payloadHash
-    )
-      throw new AccessChangeConflict();
-    return driveOperation(env, existing, Budget.foreground());
+  let operation = await readOperation(env, input.operationId);
+  if (!operation) {
+    await reserveOperation(env, actor, input, payload, payloadJson, payloadHash);
+    operation = await readOperation(env, input.operationId);
   }
-  await reserveOperation(env, actor, input, payload, payloadJson, payloadHash);
-  const reserved = await readOperation(env, input.operationId);
-  if (!reserved) throw new AccessChangeConflict();
-  return driveOperation(env, reserved, Budget.foreground());
+  if (
+    !operation ||
+    operation.actorId !== actor.id ||
+    operation.kind !== input.kind ||
+    operation.payloadHash !== payloadHash
+  )
+    throw new AccessChangeConflict();
+  return driveOperation(env, operation, Budget.foreground());
 }
 
 export const OperationIdSchema = z.string().uuid();

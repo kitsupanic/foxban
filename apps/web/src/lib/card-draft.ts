@@ -232,9 +232,11 @@ export function createCardDraft(scope: AuthoredScope, env: CardDraftEnv, seed: {
       let moved = false;
       // An edit reverted exactly to its baseline, or matching what the card now holds (a peer saved
       // the same text), is no edit. Exact, not trimmed: "Fix bug " is mid-typing. The next keystroke
-      // marks the field dirty again.
-      if (title === titleBaseline || title === card.title) titleDirty = false;
-      if (effective() === descriptionBaseline || effective() === card.description) descriptionDirty = false;
+      // marks the field dirty again. While a save is in flight the card shows that save optimistically,
+      // so a match proves nothing: a refusal would roll the text back under the user.
+      const unsettled = lane.pendingId !== null || lane.uncertain;
+      if (title === titleBaseline || (!unsettled && title === card.title)) titleDirty = false;
+      if (effective() === descriptionBaseline || (!unsettled && effective() === card.description)) descriptionDirty = false;
       if (!titleDirty) {
         if (card.title !== title) {
           title = card.title;
