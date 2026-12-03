@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { isAccessChangePending } from "../src/lib/access-attempt";
-import { loadBoardMetaByKey, rekeyTaskKey, type Board } from "../src/lib/boards";
+import { boardRequestError, loadBoardMetaByKey, rekeyTaskKey, type Board } from "../src/lib/boards";
 
 // Service-free: the board route's metadata read, with a scripted fetch.
 const board = { id: "board-1", key: "ABD", name: "Board" } as Board;
@@ -49,4 +49,10 @@ test("an open card's task key moves with a renamed board key", () => {
   expect(rekeyTaskKey("OLDER-3", "OLD", "NEW")).toBe("OLDER-3");
   expect(rekeyTaskKey("OTHER-12", "OLD", "NEW")).toBe("OTHER-12");
   expect(rekeyTaskKey("OLD-12", "OLD", "OLD2")).toBe("OLD2-12");
+});
+
+test("a 409 for an access change in progress is not called a taken key", async () => {
+  const message = async (body: unknown) => (await boardRequestError(json(409, body), "fallback")).message;
+  expect(await message({ error: "access change conflict", code: "access_change_conflict" })).toBe("Access is changing. Try again in a moment.");
+  expect(await message({ error: "board key already exists" })).toBe("That board key is already in use.");
 });

@@ -139,3 +139,31 @@ test("a 4010 close rolls an unconfirmed card move back in the cache", async () =
   expect(board()!.cards.find((c) => c.id === "c1")!.columnId).toBe("col-a");
   await unmount();
 });
+
+// Audit 34: a late echo's row is in no optimistic state, so its outcome must not be read from the cache before the echo is written.
+test("a late accepted echo is in the cache when its outcome arrives", async () => {
+  const { socket, board, unmount } = await mount();
+  const first = FakeSocket.last!;
+  await act(async () => {
+    first.open();
+    first.receive(snapshot);
+  });
+  const create = { type: "checklist.create", mutationId: crypto.randomUUID(), id: "i1", cardId: "c1", text: "late", position: "a0" } as const;
+  const seen: [string, boolean][] = [];
+  await act(async () => {
+    socket.current!.subscribeMutation(create.mutationId, ({ status }) => seen.push([status, board()!.checklistItems.some((item) => item.id === "i1")]));
+    expect(socket.current!.sendMutation(create)).toBe(true);
+  });
+  await act(async () => first.onclose?.({ code: 1006 }));
+  await wait(550);
+  const second = FakeSocket.last!;
+  expect(second).not.toBe(first);
+  await act(async () => {
+    second.open();
+    second.receive(snapshot);
+  });
+  await act(async () => second.receive(create));
+  expect(seen.at(-2)).toEqual(["verified-retry", false]);
+  expect(seen.at(-1)).toEqual(["accepted", true]);
+  await unmount();
+});

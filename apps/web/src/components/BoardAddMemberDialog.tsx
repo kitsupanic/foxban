@@ -308,13 +308,14 @@ export function BoardAddMemberDialog({
   };
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       const firstOption = listboxRef.current?.querySelector<HTMLElement>('[role="option"]');
       firstOption?.focus();
       return;
     }
-    if (event.key === "Enter" && !isComposing(event)) {
+    if (event.key === "Enter") {
       event.preventDefault();
       if (confirmingRemoveMemberId !== null) return;
       if (selectedCandidate) {

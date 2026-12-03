@@ -7653,6 +7653,9 @@ describe("BoardDO internal card transfer endpoints", () => {
       size: 3,
     });
     await awaitBroadcast(client, "prep-att");
+    // The board rewrites the moved texts' attachment URLs to the destination's (ADR 0119).
+    client.send({ type: "card.update", mutationId: "prep-desc", id: "card-1", description: `![shot](/boards/${board}/attachments/${attachmentId})` });
+    await awaitBroadcast(client, "prep-desc");
 
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
@@ -7687,7 +7690,7 @@ describe("BoardDO internal card transfer endpoints", () => {
 
     expect(bundle.card.id).toBe("card-1");
     expect(bundle.card.title).toBe("Card 1");
-    expect(bundle.card.description).toBe("A full description");
+    expect(bundle.card.description).toBe(`![shot](/boards/${destBoard}/attachments/${attachmentId})`);
     expect(bundle.card.priority).toBe("high");
     expect(bundle.card.taskType).toBe("epic");
     expect(bundle.card.dueDate).toBe("2026-12-31");

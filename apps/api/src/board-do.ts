@@ -6,6 +6,7 @@ import {
   Identifier,
   REALTIME_PROTOCOL_VERSION,
   buildSubtaskHierarchy,
+  rewriteAttachmentUrls,
   type Activity,
   type ArchivedCard,
   type Attachment,
@@ -2174,6 +2175,12 @@ export class BoardDO extends DurableObject<Env> {
           { status: bundle.status },
         );
       }
+      // Here, not in the Worker: parsing a long description takes longer than the free plan's 10 ms of CPU per request (ADR 0119).
+      const { card: movedCard, comments: movedComments, attachments: movedAttachments } = bundle.bundle;
+      const attachmentIds = movedAttachments.map((attachment) => attachment.id);
+      const rewrite = (text: string) => rewriteAttachmentUrls(text, boardId, destinationBoardId, attachmentIds);
+      movedCard.description = rewrite(movedCard.description);
+      for (const comment of movedComments) comment.body = rewrite(comment.body);
       return Response.json({ bundle: bundle.bundle });
     } catch (err) {
       return Response.json(

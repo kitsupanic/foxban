@@ -174,12 +174,12 @@ describe("CardTransfer.run", () => {
     expect(f.calls).toEqual(calls);
   });
 
-  it("rewrites attachment URLs to the destination and keeps a member assignee", async () => {
+  it("imports the prepared texts unchanged and keeps a member assignee", async () => {
     const f = fakes();
     await run(ids, f.source, f.destination, "col", new Set(["u-member"]));
     expect(f.seen.importInput?.assigneeId).toBe("u-member");
     expect(f.seen.importInput?.destinationColumnId).toBe("col");
-    expect(f.seen.importInput?.bundle.card.description).toBe("![shot](/boards/dst/attachments/a1)");
+    expect(f.seen.importInput?.bundle.card.description).toBe(bundle().card.description);
   });
 
   it("links the destination card to what a webhook linked to the source card after prepare", async () => {

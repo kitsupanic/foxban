@@ -1,4 +1,4 @@
-import { TRANSFER_TERMINAL_CODE, rewriteAttachmentUrls, type CardDevelopment } from "@foxban/shared";
+import { TRANSFER_TERMINAL_CODE, type CardDevelopment } from "@foxban/shared";
 import { attachmentTransferObjectKey } from "./attachment-lifecycle";
 import type { CardTransferReceipt, PreparedCardTransferBundle } from "./board-api";
 import { BoardRetryError, boardClient, type Reply } from "./board-client";
@@ -230,12 +230,6 @@ export async function run(
     return compensate({ kind: "refused", status: 409, error: "This card has too much history to move. Delete some comments first." });
   }
 
-  const attachmentIds = bundle.attachments.map((a) => a.id);
-  if (attachmentIds.length > 0) {
-    const rewrite = (text: string) => rewriteAttachmentUrls(text, ids.sourceBoardId, ids.destinationBoardId, attachmentIds);
-    bundle.card.description = rewrite(bundle.card.description);
-    for (const comment of bundle.comments) comment.body = rewrite(comment.body);
-  }
   const assigneeId = bundle.card.assigneeId !== null && destinationMembers.has(bundle.card.assigneeId) ? bundle.card.assigneeId : null;
 
   // A full destination would only refuse at import, after every attachment was copied (and again on each retry): its

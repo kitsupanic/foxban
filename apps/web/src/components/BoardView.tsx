@@ -685,6 +685,8 @@ export function BoardView({
         card: taskKey(meta.key, card.taskNumber),
         attachment: undefined,
       }),
+      // The card already asked about its unsaved text; the blocker still sees it as dirty until the next render.
+      ignoreBlocker: true,
       resetScroll: false,
     });
   };
@@ -1232,6 +1234,8 @@ export function BoardView({
         interactionBlocked,
       } = shortcuts.current;
       if (interactionBlocked) return;
+      // Dialogs the board does not own: "Create workspace", the update prompt.
+      if (document.querySelector('[aria-modal="true"]')) return;
       // A keyboard drag owns the keyboard: board shortcuts must not fire mid-lift.
       if (dragActive.current) return;
 

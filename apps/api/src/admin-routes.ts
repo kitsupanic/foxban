@@ -120,8 +120,9 @@ export const adminRouter = new Hono<AppEnv>()
       }
       if (!(await replaceInstanceGitHubAppSecrets(c.env, secrets))) return c.json({ error: "no GitHub App" }, 404);
       // Every delivery between the secret changing on GitHub and here failed its signature, and GitHub does not retry
-      // them: a backfill of every connected repo reads back what those deliveries carried.
-      if (secrets.webhookSecret !== undefined) await enqueueBackfill(c.env, (await listConnectedRepos(c.env)).map((repo) => repo.id));
+      // them. While the private key was dead, branch events could not be read and their queued repairs ran out of attempts.
+      // A backfill of every connected repo reads back both.
+      if (secrets.webhookSecret !== undefined || secrets.privateKey !== undefined) await enqueueBackfill(c.env, (await listConnectedRepos(c.env)).map((repo) => repo.id));
       return c.json({ ok: true });
     },
   )

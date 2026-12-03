@@ -473,6 +473,12 @@ export function useBoardSocket(
       ) {
         ackedIds.add(msg.mutationId);
       }
+      // Written before the outcomes below, which look their row up in it (a late echo's is in no optimistic state).
+      // These two never change board state; skipping the write spares every card a re-render.
+      const changesBoard = msg.type !== "activity.recorded" && msg.type !== "github.invalidated";
+      if (changesBoard && outcome.cacheState) {
+        queryClient.setQueryData<BoardState>(boardQueryKey(boardId), outcome.cacheState);
+      }
       for (const id of ackedIds) {
         const timer = pendingTimersRef.current.get(id);
         if (timer !== undefined) {
@@ -481,11 +487,6 @@ export function useBoardSocket(
         }
         eventsRef.current?.resolved?.(id);
         notifyMutation(id, "accepted");
-      }
-      // These two never change board state; skipping the write spares every card a re-render.
-      const changesBoard = msg.type !== "activity.recorded" && msg.type !== "github.invalidated";
-      if (changesBoard && outcome.cacheState) {
-        queryClient.setQueryData<BoardState>(boardQueryKey(boardId), outcome.cacheState);
       }
     };
 

@@ -114,7 +114,7 @@ const enqueueStatement = (env: Env, repoIds: number[]) =>
 /**
  * Re-reads the connected repos from GitHub and makes the table match: what GitHub
  * lists is added, what it no longer lists is dropped. This heals missed webhooks,
- * since GitHub does not retry them, so a repo that is new here is queued for backfill
+ * since GitHub does not retry them, so a repo that is new here (or reinstalled) is queued for backfill
  * as its missed `installation` event would have done (the two-minute backfill cron drains it).
  * Only the App owner's active installations count; the others are returned as `ignoredAccounts`
  * so the Admin page can say why their repos are missing.
@@ -138,7 +138,9 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
     const isOwner = (installation: { account: string }) => installation.account.toLowerCase() === owner.toLowerCase();
     const installations = active.filter(isOwner);
     const ignoredAccounts = active.filter((installation) => !isOwner(installation)).map((installation) => installation.account);
-    const known = new Set((await listConnectedRepos(env)).map((repo) => repo.id));
+    // A repo stored under another installation was reinstalled: events since then were dropped, so it is read again too.
+    const { results: stored } = await env.DB.prepare("SELECT repo_id AS id, installation_id AS installationId FROM github_repos").all<{ id: number; installationId: number }>();
+    const installationOf = new Map(stored.map((repo) => [repo.id, repo.installationId]));
     const kept: number[] = [];
     for (const { id } of installations) {
       const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, id);
@@ -146,7 +148,7 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
       truncated ||= reposTruncated;
       // shortcut: a "removed" webhook landing between the list above and this upsert is undone (a removal leaves no row to
       // compare against); the window is one GitHub list call and the next re-read drops the repo. Keep a removal tombstone if that ever bites.
-      await connectRepos(env, id, repos, repos.filter((repo) => !known.has(repo.id)).map((repo) => repo.id));
+      await connectRepos(env, id, repos, repos.filter((repo) => installationOf.get(repo.id) !== id).map((repo) => repo.id));
       kept.push(...repos.map((repo) => repo.id));
     }
     if (truncated) {
