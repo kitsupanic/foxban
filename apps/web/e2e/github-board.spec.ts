@@ -171,7 +171,7 @@ test.describe("GitHub development info", () => {
 
     await field.fill("https://github.com/stranger/elsewhere/pull/1");
     await modal.getByRole("button", { name: "Link pull request" }).last().click();
-    await expect(modal.getByRole("alert")).toContainText("not connected");
+    await expect(modal.getByRole("alert")).toContainText("targets another repository");
   });
 
   test("a card creates its branch and then its pull request in the repository it picks", async ({ page, request }) => {

@@ -1272,7 +1272,7 @@ test("Add member dialog allows searching workspace members, displays candidate d
   await user1Page.goto(`/board/${boardKey}`);
   await expect(user1Page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
   await expect(user1Page.getByRole("button", { name: "Archived cards", exact: true })).toBeVisible();
-  // 9. Delayed candidates route assertion: reopening dialog shows loading state and cached rows are not selectable while refetching
+  // 9. Delayed candidates route assertion: reopening the dialog keeps the known list up while it refetches (ADR 0112)
   await ownerPage.route("**/boards/*/membership-candidates", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 300);
@@ -1280,19 +1280,20 @@ test("Add member dialog allows searching workspace members, displays candidate d
     await route.continue();
   });
 
+  const refetched = ownerPage.waitForResponse((response) => response.url().endsWith("/membership-candidates"));
   await settingsBtn.click();
   await boardRow.getByRole("menuitem", { name: "Add member" }).click();
   await expect(dialog).toBeVisible();
-  // While fetching, Loading users... is displayed and no options are rendered/selectable
-  await expect(dialog.getByText("Loading users…")).toBeVisible();
-  await expect(dialog.getByRole("option")).toHaveCount(0);
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  await expect(dialog.getByText("Loading users…")).toHaveCount(0);
 
-  // Once refetch completes, Zoe is absent from candidate options and present in Already added
+  // Zoe is absent from candidate options and present in Already added
   await expect(listbox.getByRole("option").filter({ hasText: user2Email })).toBeVisible();
   await expect(listbox.getByRole("option").filter({ hasText: user1Email })).toHaveCount(0);
   const zoeMemberItem = alreadyAddedList.getByRole("listitem").filter({ hasText: user1Email });
   await expect(zoeMemberItem).toBeVisible();
   await expect(zoeMemberItem.getByText(user1UniqueName)).toBeVisible();
+  await refetched;
   await ownerPage.unroute("**/boards/*/membership-candidates");
 
   // 10. Removal lifecycle: owner protection, confirmation, cancel/escape focus, and removal

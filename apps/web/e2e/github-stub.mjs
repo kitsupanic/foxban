@@ -8,9 +8,9 @@
 // when the Worker creates a branch or a pull request).
 import { createHmac, createVerify, generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.GITHUB_STUB_PORT ?? 8788);
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
@@ -26,11 +26,12 @@ const WEBHOOK_SECRET = "stub-webhook-secret";
 
 /**
  * GitHub hands out PKCS#1 ("BEGIN RSA PRIVATE KEY"); the Worker wraps it before signing App JWTs.
- * The pair is kept in the temp directory: a dev Worker's D1 outlives this process, and the App it
- * stored must still verify after a restart. Shards share it, which is harmless (a stub's key).
+ * The pair is kept beside the dev Worker's D1 (`.wrangler`, not committed), which outlives this process: the
+ * App stored there must still verify after a restart. Shards share it, which is harmless (a stub's key).
  */
 function loadAppKey() {
-  const file = join(tmpdir(), "foxban-github-stub-key.json");
+  const directory = fileURLToPath(new URL("../../../.wrangler", import.meta.url));
+  const file = join(directory, "foxban-github-stub-key.json");
   try {
     return JSON.parse(readFileSync(file, "utf8"));
   } catch {
@@ -40,6 +41,7 @@ function loadAppKey() {
       privateKeyEncoding: { type: "pkcs1", format: "pem" },
     });
     try {
+      mkdirSync(directory, { recursive: true });
       writeFileSync(file, JSON.stringify(pair), { flag: "wx", mode: 0o600 });
     } catch {
       /* another shard wrote it first: read theirs below */
@@ -91,6 +93,7 @@ function addRepository({ owner, name, id, defaultBranch = "main" }) {
     private: false,
     html_url: `https://github.com/${owner}/${name}`,
     default_branch: defaultBranch,
+    updated_at: new Date().toISOString(),
   });
   branches.set(`${repositoryKey(owner, name)}/${defaultBranch}`, {
     name: defaultBranch,
@@ -162,9 +165,9 @@ function pullRequestEvent(pr, action) {
   };
 }
 
-/** Sends a webhook to the Worker, signed the way GitHub signs it. Resolves with the Worker's status. */
+/** Sends a webhook to the Worker, signed the way GitHub signs it, and naming the installation as every App delivery does. Resolves with the Worker's status. */
 async function deliver(event, payload, secret = WEBHOOK_SECRET) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify({ installation: { id: INSTALLATION_ID }, ...payload });
   const response = await fetch(`${API_ORIGIN}/webhooks/github`, {
     method: "POST",
     headers: {
@@ -365,10 +368,10 @@ createServer(async (req, res) => {
     return json(res, 201, pullRequestPayload(pr));
   }
 
-  // GET /repos/{owner}/{repo}: repository metadata
-  const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/);
+  // GET /repositories/{id}: repository metadata, read by id so a renamed repo is found
+  const repoMatch = url.pathname.match(/^\/repositories\/(\d+)$/);
   if (repoMatch && req.method === "GET") {
-    const existing = repositories.get(repositoryKey(repoMatch[1], repoMatch[2]));
+    const existing = [...repositories.values()].find((repository) => repository.id === Number(repoMatch[1]));
     return existing ? json(res, 200, existing) : json(res, 404, { message: "Not Found" });
   }
 
