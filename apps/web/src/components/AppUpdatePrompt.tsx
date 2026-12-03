@@ -18,7 +18,6 @@ export function AppUpdatePrompt() {
   const [portalHost, setPortalHost] = useState<HTMLDivElement | null>(null);
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
   const inFlightControllerRef = useRef<AbortController | null>(null);
   const unmountedRef = useRef(false);
 
@@ -115,7 +114,8 @@ export function AppUpdatePrompt() {
       (child): child is HTMLElement => child instanceof HTMLElement && child !== portalHost,
     ));
 
-    refreshButtonRef.current?.focus();
+    // The panel, not Refresh: a Space or Enter typed as the prompt opens must not reload the page.
+    dialogRef.current?.focus();
 
     return () => {
       restore();
@@ -165,7 +165,8 @@ export function AppUpdatePrompt() {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-sm rounded-lg border border-border bg-card p-6 text-card-foreground shadow-dialog"
+        tabIndex={-1}
+        className="outline-none w-full max-w-sm rounded-lg border border-border bg-card p-6 text-card-foreground shadow-dialog"
       >
         <h2 id={titleId} className="text-base font-semibold">
           Foxban updated
@@ -182,7 +183,6 @@ export function AppUpdatePrompt() {
             Later
           </Button>
           <Button
-            ref={refreshButtonRef}
             type="button"
             variant="default"
             onClick={handleRefresh}

@@ -916,7 +916,7 @@ describe("access change journal", () => {
     });
   });
 
-  it("prepares and releases every board of a workspace change with one journal write per batch of boards", async () => {
+  it("prepares and releases every board of a workspace change with one journal write each, however many boards", async () => {
     const admin = await signupAdmin();
     const member = await signupMember(admin);
     const target = await me(member);
@@ -956,9 +956,9 @@ describe("access change journal", () => {
         .sort((a, b) => a.boardId.localeCompare(b.boardId)),
     );
     for (const board of boards) expect(await readAccessState(board.id)).toEqual({ generation: 2, pendingOperationId: null, frozen: 0 });
-    // Six boards, four at a time: two writes to prepare and two to release, not one per board.
-    expect(writes.filter((sql) => sql.includes("prepared=1"))).toHaveLength(2);
-    expect(writes.filter((sql) => sql.includes("released=1"))).toHaveLength(2);
+    // Six boards, asked four at a time: one write to prepare and one to release (ADR 0118).
+    expect(writes.filter((sql) => sql.includes("prepared=1"))).toHaveLength(1);
+    expect(writes.filter((sql) => sql.includes("released=1"))).toHaveLength(1);
   });
 
   it("releases an aborted pre-effect deletion instead of stranding a frozen board", async () => {

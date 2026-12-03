@@ -7,6 +7,7 @@ import {
   cardIn,
   columnByTitle,
   createBoard,
+  getBoardUuid,
   signup,
   uniqueEmail,
 } from "./helpers";
@@ -693,4 +694,36 @@ test("replacing selection while image upload is pending preserves edits and inse
     el.selectionStart,
     el.selectionEnd,
   ])).toEqual([expectedCaret, expectedCaret]);
+});
+
+test("toolbar actions land on the selection in a description stored with CRLF line ends", async ({ page }) => {
+  await signup(page, uniqueEmail("desc-crlf"), "desc-crlf");
+  const boardName = `Desc crlf ${Date.now()}`;
+  const boardKey = await createBoard(page, boardName);
+  const boardId = await getBoardUuid(page, boardName);
+  await page.evaluate(() => localStorage.setItem("foxban-skip-description-edit-confirmation", "true"));
+  await page.goto(`/board/${boardKey}`);
+  await addColumn(page, "Todo");
+  await addCard(page, "Todo", "crlf card");
+  // Written as an MCP client can: a textarea would never hold the \r.
+  await page.evaluate(async (id) => {
+    const socket = new WebSocket(`${location.origin.replace("http", "ws")}/boards/${id}/ws?realtimeVersion=15`);
+    const mutationId = crypto.randomUUID();
+    await new Promise<void>((resolve) => socket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === "snapshot") socket.send(JSON.stringify({ type: "card.update", mutationId, id: message.cards[0].id, description: "one\r\ntwo\r\nthree" }));
+      if (message.mutationId === mutationId) resolve();
+    }));
+    socket.close();
+  }, boardId);
+
+  await cardIn(columnByTitle(page, "Todo"), "crlf card").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByTestId("description-view").click({ clickCount: 3 });
+  const textarea = dialog.getByLabel("Card description");
+  await expect(textarea).toHaveValue("one\ntwo\nthree");
+  await expect(dialog.getByText("Unsaved description")).toHaveCount(0);
+  await textarea.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(8, 13));
+  await dialog.getByRole("button", { name: "Bold" }).click();
+  await expect(textarea).toHaveValue("one\ntwo\n**three**");
 });

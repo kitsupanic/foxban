@@ -54,6 +54,13 @@ export function joinOlderPage(known: CardActivityPages, older: CardActivityPages
   return { ...known, activities: mergeActivities(known.activities, older.activities), nextBefore: older.nextBefore };
 }
 
+/** Merges into a loaded history. `setQueryData` would mark a stale one fresh, hiding what a reconnect missed, so it is marked stale again. */
+function updateLoadedActivity(queryClient: QueryClient, key: ReturnType<typeof cardActivityQueryKey>, merge: (known: CardActivityPages) => CardActivityPages): void {
+  const stale = queryClient.getQueryState(key)?.isInvalidated;
+  queryClient.setQueryData<CardActivityPages>(key, (known) => known && merge(known));
+  if (stale) void queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
+}
+
 /** Loads the next older page of a card's history into its cache; a no-op when nothing is loaded or nothing older is left. */
 export async function loadOlderCardActivity(queryClient: QueryClient, boardId: string, cardId: string): Promise<void> {
   const key = cardActivityQueryKey(boardId, cardId);
@@ -61,7 +68,7 @@ export async function loadOlderCardActivity(queryClient: QueryClient, boardId: s
   if (before === null) return;
   const older = await fetchCardActivityPage(boardId, cardId, before);
   // A refetch while this page was in flight moved the cursor: joining now would leave a hole, so the page is dropped.
-  queryClient.setQueryData<CardActivityPages>(key, (known) => (known && known.nextBefore === before ? joinOlderPage(known, older) : known));
+  updateLoadedActivity(queryClient, key, (known) => (known.nextBefore === before ? joinOlderPage(known, older) : known));
 }
 
 /** The "Show older activity" control's state for one card. */
@@ -84,8 +91,7 @@ export function recordActivities(queryClient: QueryClient, boardId: string, reco
     const added = recorded.filter((activity) => activity.cardId === cardId);
     const loaded = queryClient.getQueryData(key) !== undefined;
     if (loaded) {
-      queryClient.setQueryData<CardActivityPages>(key, (known) => {
-        if (!known) return known;
+      updateLoadedActivity(queryClient, key, (known) => {
         const activities = mergeActivities(known.activities, added);
         return activities === known.activities ? known : { ...known, activities };
       });

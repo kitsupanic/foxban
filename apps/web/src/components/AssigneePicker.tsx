@@ -154,7 +154,11 @@ export function AssigneePicker({
             // clear the query first, close only once it is empty.
             onKeyDown={(event) => {
               if (isComposing(event)) return;
-              if (event.key === "Enter" && matches.length > 0) pick(matches[0].id);
+              if (event.key === "Enter") {
+                // Never the form around the picker, nor a click on the trigger that takes focus.
+                event.preventDefault();
+                if (matches.length > 0) pick(matches[0].id);
+              }
               if (event.key === "Escape") {
                 event.stopPropagation();
                 if (query !== "") setQuery("");

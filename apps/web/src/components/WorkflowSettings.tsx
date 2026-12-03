@@ -1,13 +1,21 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import type { BoardState } from "../lib/apply-mutation";
-import type { BoardCommands } from "../lib/board-commands";
+import type { AuthoredOperation, AuthoredState } from "../lib/authored-operation";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
 import { isComposing } from "../lib/keyboard";
 
+/** The chosen columns, and the roles the choice was made against: the board refuses one made against a stale view. */
+export type WorkflowChoice = {
+  startingColumnId: string;
+  completedColumnId: string;
+  expectedStartingColumnId: string | null;
+  expectedCompletedColumnId: string | null;
+};
+
 /** Which column starts new subtasks and which means done. No column title is interpreted as workflow semantics. */
-export function WorkflowSettings({ state, commands, connected, onClose }: { state: BoardState; commands: BoardCommands; connected: boolean; onClose: () => void }) {
+export function WorkflowSettings({ state, save, connected, onClose }: { state: BoardState; save: AuthoredState<WorkflowChoice> & Pick<AuthoredOperation<WorkflowChoice>, "start" | "discard">; connected: boolean; onClose: () => void }) {
   const titleId = useId();
   const startId = useId();
   const doneId = useId();
@@ -15,8 +23,16 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
   const startRef = useRef<HTMLSelectElement>(null);
   const currentStart = state.columns.find(c => c.starting)?.id ?? "";
   const currentDone = state.columns.find(c => c.completed)?.id ?? "";
-  const [start, setStart] = useState(currentStart);
-  const [done, setDone] = useState(currentDone);
+  // Until the first change the fields follow the board; from then on they, and the roles they were chosen against, stay put.
+  const live: WorkflowChoice = { startingColumnId: currentStart, completedColumnId: currentDone, expectedStartingColumnId: currentStart || null, expectedCompletedColumnId: currentDone || null };
+  const [edited, setEdited] = useState<WorkflowChoice | null>(null);
+  const choice = edited ?? live;
+  const { startingColumnId: start, completedColumnId: done } = choice;
+  const pending = save.status === "pending" || save.status === "uncertain";
+  const change = (next: Partial<WorkflowChoice>) => {
+    if (save.status === "failed") save.discard();
+    setEdited({ ...choice, ...next });
+  };
   const same = start !== "" && start === done;
   const valid = start !== "" && done !== "" && !same;
   const toComplete = state.cards.filter(c => c.columnId === done && !c.subtaskDone).length;
@@ -24,6 +40,9 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
   const options = state.columns.map(c => <option key={c.id} value={c.id}>{c.title}</option>);
 
   useEffect(() => { startRef.current?.focus(); }, []);
+
+  // A refused choice is dropped, so the fields show the roles there are now.
+  useEffect(() => { if (save.failure === "rejected") setEdited(null); }, [save.failure]);
 
   // Same Escape + focus-trap shell as the other board dialogs.
   useEffect(() => {
@@ -36,11 +55,9 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const save = (event: React.FormEvent) => {
+  const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!valid || !connected) return;
-    commands.configureWorkflow(start, done);
-    onClose();
+    if (valid && connected) save.start(choice);
   };
 
   return (
@@ -49,12 +66,12 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Close dialog" onClick={onClose} className="boards-dialog-close"><X aria-hidden="true" /></Button>
         <h2 id={titleId}>Workflow settings</h2>
         <p>Each subtask keeps its own status. Pick where new subtasks start and which column means done.</p>
-        <form onSubmit={save} className="boards-dialog-form">
+        <form onSubmit={submit} className="boards-dialog-form">
           <label htmlFor={startId}>Starting status</label>
-          <select ref={startRef} id={startId} value={start} onChange={e => setStart(e.target.value)}><option value="">Choose column</option>{options}</select>
+          <select ref={startRef} id={startId} value={start} disabled={pending} onChange={e => change({ startingColumnId: e.target.value })}><option value="">Choose column</option>{options}</select>
           <span className="boards-dialog-hint">New subtasks land here.</span>
           <label htmlFor={doneId}>Completed status</label>
-          <select id={doneId} value={done} onChange={e => setDone(e.target.value)}><option value="">Choose column</option>{options}</select>
+          <select id={doneId} value={done} disabled={pending} onChange={e => change({ completedColumnId: e.target.value })}><option value="">Choose column</option>{options}</select>
           <span className="boards-dialog-hint">Subtasks in this column count as done.</span>
           {same && <p role="alert" className="boards-dialog-error">Pick two different columns.</p>}
           {valid && done !== currentDone && (
@@ -62,10 +79,11 @@ export function WorkflowSettings({ state, commands, connected, onClose }: { stat
               {toComplete + toReopen === 0 ? "No subtask changes status." : `${toComplete} subtask${toComplete === 1 ? "" : "s"} will be marked done and ${toReopen} reopened.`} No cards move.
             </p>
           )}
+          {save.error && <p role="alert" className="boards-dialog-error">{save.error}</p>}
           {!connected && <p role="status" className="boards-dialog-hint">Reconnecting… you can save once the board is live.</p>}
           <div className="boards-dialog-actions">
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={!valid || !connected}>Save workflow columns</Button>
+            <Button type="submit" disabled={!valid || !connected || pending}>Save workflow columns</Button>
           </div>
         </form>
       </div>

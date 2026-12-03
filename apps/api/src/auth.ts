@@ -869,14 +869,14 @@ export function underAccountLimit(c: Context<AppEnv>, email: string): Promise<bo
 
 /**
  * The step-up before a credential-granting action: one account-limit attempt, then the current password if the
- * account has one (a password-less account has nothing to prove, ADR 0081). The refusal to answer, or null to go on.
+ * account has one (a password-less account has nothing to prove, ADR 0081). The refusal to answer, or the stored hash it
+ * checked, which the caller's write asserts again so a password change in between wins.
  */
-export async function refuseWithoutCurrentPassword(c: Context<AppEnv>, user: SessionUser, currentPassword: string | undefined) {
+export async function requireCurrentPassword(c: Context<AppEnv>, user: SessionUser, currentPassword: string | undefined) {
   if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
-  if (user.hasPassword && (currentPassword === undefined || !(await verifyUserPassword(c.env, user.id, currentPassword)))) {
-    return c.json({ error: "invalid credentials" } as const, 401);
-  }
-  return null;
+  if (!user.hasPassword) return NO_PASSWORD_HASH;
+  const verifiedHash = currentPassword === undefined ? null : await verifyUserPassword(c.env, user.id, currentPassword);
+  return verifiedHash ?? c.json({ error: "invalid credentials" } as const, 401);
 }
 
 /**

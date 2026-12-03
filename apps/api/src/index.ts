@@ -596,14 +596,15 @@ const app = new Hono<AppEnv>()
     }
     // A linked GitHub id is a sign-in credential (ADR 0065): dropping it ends the other sessions and every agent
     // credential (ADR 0090), as a password change does, in the same batch so an unlinked account never keeps them.
-    // Only a real unlink does: those two run first, while the id is still there to see, so with nothing linked the
-    // batch changes nothing and no socket is closed.
+    // A link the kept session began before it must not finish after it. Only a real unlink does any of this: those run
+    // first, while the id is still there to see, so with nothing linked the batch changes nothing and no socket is closed.
     const sessionHash = await requestSessionHash(c);
     const linked = "EXISTS (SELECT 1 FROM users WHERE id = ? AND github_user_id IS NOT NULL)";
     if (disconnect) {
       statements.push(
         c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id != ? AND ${linked}`).bind(user.id, sessionHash, user.id),
         c.env.DB.prepare(`UPDATE agent_credentials SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND ${linked}`).bind(Date.now(), user.id, user.id),
+        c.env.DB.prepare(`UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL, github_link_purpose = NULL WHERE id = ? AND ${linked}`).bind(sessionHash, user.id),
         c.env.DB.prepare("UPDATE users SET github_login = NULL, github_user_id = NULL WHERE id = ? AND github_user_id IS NOT NULL").bind(user.id),
       );
     }

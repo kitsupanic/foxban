@@ -127,7 +127,13 @@ export function createBoardAttachments(boardId: string, deps: { fetch?: typeof f
         publish(withoutEntry(confirmed, msg.id), pending);
       } else if (msg.type === "card.imported") {
         // An imported card's attachments arrive in its frame, not a snapshot, so a later delete still finds their card.
-        for (const attachment of msg.attachments) owners.set(attachment.id, attachment.cardId);
+        // One that left with its card and is back is no longer deleted.
+        let next = confirmed;
+        for (const attachment of msg.attachments) {
+          owners.set(attachment.id, attachment.cardId);
+          next = withoutEntry(next, attachment.id);
+        }
+        publish(next, pending);
       } else if (msg.type === "attachment.delete") {
         const ownerId = owners.get(msg.id);
         if (ownerId !== undefined) {

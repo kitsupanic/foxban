@@ -16,9 +16,9 @@ import {
   NO_PASSWORD_HASH,
   rateLimitAuth,
   SPENDABLE_INVITE,
-  refuseWithoutCurrentPassword,
   requestSessionHash,
   requireAuth,
+  requireCurrentPassword,
   sha256Hex,
   signUpWithGitHub,
   startSession,
@@ -162,10 +162,14 @@ function beginGitHubFlow(c: Context<AppEnv>, clientId: string, stateCookie: stri
  * Keeps the flow's state hash, expiry and purpose on the caller's session. The state cookie alone is no proof:
  * anyone can set one in their own browser. This row is what the callback checks, and its purpose picks what the
  * one callback URL does, so a state started for a link never grants a reauthorization or the other way round.
+ * Nothing is kept when the password is no longer `passwordHash`, the one the start checked.
  */
-async function storeGitHubFlow(c: Context<AppEnv>, state: string, purpose: GitHubFlowPurpose) {
-  await c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = ?, github_link_expires_at = ?, github_link_purpose = ? WHERE id = ?")
-    .bind(await sha256Hex(state), Date.now() + GITHUB_FLOW_TTL_SECONDS * 1000, purpose, await requestSessionHash(c))
+async function storeGitHubFlow(c: Context<AppEnv>, state: string, purpose: GitHubFlowPurpose, passwordHash: string) {
+  await c.env.DB.prepare(
+    `UPDATE sessions SET github_link_state_hash = ?, github_link_expires_at = ?, github_link_purpose = ?
+      WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE users.id = sessions.user_id AND password_hash = ?)`,
+  )
+    .bind(await sha256Hex(state), Date.now() + GITHUB_FLOW_TTL_SECONDS * 1000, purpose, await requestSessionHash(c), passwordHash)
     .run();
 }
 
@@ -274,8 +278,18 @@ export const authRouter = new Hono<AppEnv>()
         return c.json({ error: "invalid credentials" }, 401);
       }
 
-      if (isAdminEmail(c.env, user.email) !== isAdminEmail(c.env, nextEmail)) {
-        return c.json({ error: "email cannot change administrator access" }, 403);
+      const nextListed = isAdminEmail(c.env, nextEmail);
+      if (isAdminEmail(c.env, user.email) !== nextListed) {
+        // A taken address answers as any taken address does, so this does not say it is a listed admin's. So does a
+        // listed one an Admin moved off, as at signup.
+        const taken = await c.env.DB.prepare(
+          "SELECT 1 FROM users WHERE email = ?1 UNION ALL SELECT 1 FROM released_emails WHERE email = ?1 AND ?2 = 1",
+        )
+          .bind(nextEmail, nextListed ? 1 : 0)
+          .first();
+        return taken
+          ? c.json({ error: "email already registered" }, 409)
+          : c.json({ error: "email cannot change administrator access" }, 403);
       }
 
       try {
@@ -358,7 +372,11 @@ export const authRouter = new Hono<AppEnv>()
           `UPDATE agent_credentials SET revoked_at = COALESCE(revoked_at, ?)
             WHERE user_id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)`,
         ).bind(Date.now(), user.id, user.id, newHash),
-        c.env.DB.prepare("UPDATE sessions SET github_reauth_until = NULL WHERE id = ?").bind(sessionHash),
+        // The kept session's GitHub confirmation is spent, and a link it began under the old password must not finish.
+        c.env.DB.prepare(
+          `UPDATE sessions SET github_reauth_until = NULL, github_link_state_hash = NULL, github_link_expires_at = NULL, github_link_purpose = NULL
+            WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)`,
+        ).bind(sessionHash, user.id, newHash),
       ]);
 
       if (updateResult?.meta.changes !== 1) {
@@ -379,13 +397,13 @@ export const authRouter = new Hono<AppEnv>()
     const { currentPassword } = c.req.valid("json");
     const user = c.get("user");
     // An account with no password has nothing to prove (ADR 0065); the callback only lets it fill an empty slot.
-    const refused = await refuseWithoutCurrentPassword(c, user, currentPassword);
-    if (refused) return refused;
+    const verifiedHash = await requireCurrentPassword(c, user, currentPassword);
+    if (typeof verifiedHash !== "string") return verifiedHash;
     // No App yet (an Admin creates it, ADR 0064): the feature is off, not broken.
     const githubApp = await getInstanceGitHubAppSummary(c.env);
     if (!githubApp) return c.json({ error: "GitHub is not configured" } as const, 503);
     const { state, url } = beginGitHubFlow(c, githubApp.clientId, GITHUB_STATE_COOKIE, "/auth/github/callback");
-    await storeGitHubFlow(c, state, "link");
+    await storeGitHubFlow(c, state, "link", verifiedHash);
     return c.json({ url });
   })
   // The step before a password-less account's first password or agent credential (ADR 0081): the same round trip as a
@@ -397,7 +415,7 @@ export const authRouter = new Hono<AppEnv>()
     const githubApp = await getInstanceGitHubAppSummary(c.env);
     if (!githubApp) return c.json({ error: "GitHub is not configured" } as const, 503);
     const { state, url } = beginGitHubFlow(c, githubApp.clientId, GITHUB_STATE_COOKIE, "/auth/github/callback");
-    await storeGitHubFlow(c, state, c.req.valid("query")?.returnTo === "mcp-server" ? "reauth-mcp-server" : "reauth");
+    await storeGitHubFlow(c, state, c.req.valid("query")?.returnTo === "mcp-server" ? "reauth-mcp-server" : "reauth", NO_PASSWORD_HASH);
     return c.json({ url });
   })
   // Not behind `requireAuth`: a session that ended during the round trip is a full-page navigation, so it gets the
@@ -421,17 +439,19 @@ export const authRouter = new Hono<AppEnv>()
     // clear, which it does only once the state is gone). A state that matches nothing clears nothing: a cross-site
     // navigation with a made-up one must not end this session's flow in progress.
     const stateHash = await sha256Hex(state ?? "");
-    const [spent] = await c.env.DB.batch<{ purpose: string }>([
+    // The password stored at that moment comes back too: the link below is written only while it still is.
+    const [spent] = await c.env.DB.batch<{ purpose: string; passwordHash: string }>([
       c.env.DB.prepare(
         `UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL
           WHERE id = ? AND github_link_state_hash = ? AND github_link_expires_at > ?
-          RETURNING github_link_purpose AS purpose`,
+          RETURNING github_link_purpose AS purpose, (SELECT password_hash FROM users WHERE users.id = sessions.user_id) AS passwordHash`,
       ).bind(sessionHash, stateHash, Date.now()),
       c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL WHERE id = ? AND github_link_state_hash = ?").bind(sessionHash, stateHash),
       c.env.DB.prepare("UPDATE sessions SET github_link_purpose = NULL WHERE id = ? AND github_link_state_hash IS NULL").bind(sessionHash),
     ]);
-    const purpose = spent?.results[0]?.purpose;
-    if (purpose !== "link" && purpose !== "reauth" && purpose !== "reauth-mcp-server") return fail();
+    const flow = spent?.results[0];
+    if (flow?.purpose !== "link" && flow?.purpose !== "reauth" && flow?.purpose !== "reauth-mcp-server") return fail();
+    const { purpose, passwordHash } = flow;
     takeFlowCookie(c, GITHUB_STATE_COOKIE);
     const reauth = purpose !== "link";
     const failure = reauth ? "reauth-error" : "error";
@@ -463,9 +483,9 @@ export const authRouter = new Hono<AppEnv>()
       const { meta } = await c.env.DB.prepare(
         `UPDATE users SET github_login = ?, github_user_id = ?
           WHERE id = ? AND (github_user_id IS NULL OR github_user_id = ?)
-            AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`,
+            AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id) AND password_hash = ?`,
       )
-        .bind(account.login, account.id, user.id, account.id, sessionHash)
+        .bind(account.login, account.id, user.id, account.id, sessionHash, passwordHash)
         .run();
       if (meta.changes === 0) return fail();
     } catch (error) {

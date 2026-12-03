@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Link, Outlet, createRootRoute, createRoute, createRouter, redirect, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BoardListPage } from "./components/BoardListPage";
 import { HomePage } from "./components/HomePage";
 import { ProfilePage } from "./components/ProfilePage";
@@ -39,8 +39,19 @@ const workspaceRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/
 // `key` isolates workspace-local view state (open dialogs and their drafts,
 // banners, edited settings) so switching workspaces cannot carry them across.
 function WorkspaceBoardsRoute() { const { workspaceId } = workspaceRoute.useParams(); return <BoardListPage key={workspaceId} workspaceId={workspaceId} />; }
-const membersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/$workspaceId/members", beforeLoad: async ({ params }) => { const workspace = await queryClient.ensureQueryData(workspaceQuery(params.workspaceId)); if (workspace.access !== "member") throw redirect({ to: "/w/$workspaceId", params }); }, component: () => { const { workspaceId } = membersRoute.useParams(); return <WorkspaceMembersPage key={workspaceId} workspaceId={workspaceId} />; } });
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/$workspaceId/settings", beforeLoad: async ({ params }) => { const workspace = await queryClient.ensureQueryData(workspaceQuery(params.workspaceId)); if (workspace.role !== "admin") throw redirect({ to: "/w/$workspaceId", params }); }, component: () => { const { workspaceId } = settingsRoute.useParams(); return <WorkspaceSettingsPage key={workspaceId} workspaceId={workspaceId} />; } });
+/** The viewer's current role decides who gets in. Offline or on a failed read the cached answer does, so the page still opens. */
+async function workspaceForGuard(workspaceId: string) {
+  const query = workspaceQuery(workspaceId);
+  try {
+    return await queryClient.query({ ...query, staleTime: onlineManager.isOnline() ? 0 : "static" });
+  } catch (error) {
+    const cached = queryClient.getQueryData(query.queryKey);
+    if (cached) return cached;
+    throw error;
+  }
+}
+const membersRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/$workspaceId/members", beforeLoad: async ({ params }) => { const workspace = await workspaceForGuard(params.workspaceId); if (workspace.access !== "member") throw redirect({ to: "/w/$workspaceId", params }); }, component: () => { const { workspaceId } = membersRoute.useParams(); return <WorkspaceMembersPage key={workspaceId} workspaceId={workspaceId} />; } });
+const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/$workspaceId/settings", beforeLoad: async ({ params }) => { const workspace = await workspaceForGuard(params.workspaceId); if (workspace.role !== "admin") throw redirect({ to: "/w/$workspaceId", params }); }, component: () => { const { workspaceId } = settingsRoute.useParams(); return <WorkspaceSettingsPage key={workspaceId} workspaceId={workspaceId} />; } });
 const joinRoute = createRoute({ getParentRoute: () => rootRoute, path: "/join-workspace/$workspaceId", component: () => { const { workspaceId } = joinRoute.useParams(); return <JoinWorkspacePage key={workspaceId} workspaceId={workspaceId} />; } });
 const profileRoute = createRoute({ getParentRoute: () => rootRoute, path: "/profile", validateSearch: (search: Record<string, unknown>): { github?: "error" | "taken" | "reauthed" | "reauth-error" } => search.github === "error" || search.github === "taken" || search.github === "reauthed" || search.github === "reauth-error" ? { github: search.github } : {}, component: ProfilePage });
 const mcpServerRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mcp-server", validateSearch: (search: Record<string, unknown>): { github?: "reauthed" | "reauth-error" } => search.github === "reauthed" || search.github === "reauth-error" ? { github: search.github } : {}, component: McpServerPage });

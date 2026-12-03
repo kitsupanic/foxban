@@ -48,7 +48,7 @@ import {
   type BoardState,
 } from "../lib/apply-mutation";
 import { buildSubtaskHierarchy, type Card, type ClientMessage } from "@foxban/shared";
-import { WorkflowSettings } from "./WorkflowSettings";
+import { WorkflowSettings, type WorkflowChoice } from "./WorkflowSettings";
 import { CardSubtaskFamily } from "./SubtaskList";
 import { subtaskRelationByChild, type SubtaskLookups } from "../lib/subtask-nodes";
 import { LABEL_COLOR_META } from "../lib/labels";
@@ -293,7 +293,18 @@ export function BoardView({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [workflowSettingsOpen, setWorkflowSettingsOpen] = useState(false);
   const workflowSettingsButtonRef = useRef<HTMLButtonElement>(null);
+  const workflowSave = useAuthoredOperation<WorkflowChoice>(authored, {
+    build: (mutationId, sent) => ({ type: "workflow.configure", mutationId, ...sent }),
+    onAccepted: () => closeWorkflowSettings(),
+    copy: {
+      rejected: "The board refused that change.",
+      unverified: "The change was not confirmed. You can try again.",
+      "not-connected": "Not connected — changes won't send.",
+      "accepted-gone": "The board refused that change.",
+    },
+  });
   const closeWorkflowSettings = () => {
+    workflowSave.discard();
     setWorkflowSettingsOpen(false);
     restoreFocusSoon(workflowSettingsButtonRef.current);
   };
@@ -772,6 +783,19 @@ export function BoardView({
       replace: true,
       resetScroll: false,
     });
+  };
+
+  // What is typed in the search box, shown until its navigation has rendered: the URL follows a moment
+  // later, and a controlled input that waited for it would lose the caret and break IME composition.
+  const [typedQuery, setTypedQuery] = useState<{ text: string } | null>(null);
+  const searchFor = (text: string) => {
+    const typed = { text };
+    setTypedQuery(typed);
+    void navigate({
+      search: (prev) => ({ ...prev, q: text === "" ? undefined : text }),
+      replace: true,
+      resetScroll: false,
+    }).then(() => setTypedQuery((current) => (current === typed ? null : current)));
   };
 
   const isFilterActive =
@@ -1391,7 +1415,7 @@ export function BoardView({
             />
           )}
           {canManageColumns && state && workflowSettingsOpen && (
-            <WorkflowSettings state={state} commands={commands} connected={connected} onClose={closeWorkflowSettings} />
+            <WorkflowSettings state={state} save={workflowSave} connected={connected} onClose={closeWorkflowSettings} />
           )}
           {shortcutsOpen && (
             <KeyboardShortcutsDialog canManageColumns={canManageColumns} onClose={closeShortcuts} />
@@ -1518,28 +1542,14 @@ export function BoardView({
             type="search"
             aria-label="Search cards"
             placeholder="Search cards…"
-            value={qParam ?? ""}
-            onChange={(event) => {
-              const value = event.target.value;
-              void navigate({
-                search: (prev) => ({ ...prev, q: value === "" ? undefined : value }),
-                replace: true,
-                resetScroll: false,
-              });
-            }}
+            value={typedQuery?.text ?? qParam ?? ""}
+            onChange={(event) => searchFor(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && !isComposing(event)) {
                 event.preventDefault();
                 event.stopPropagation();
-                if (event.currentTarget.value !== "") {
-                  void navigate({
-                    search: (prev) => ({ ...prev, q: undefined }),
-                    replace: true,
-                    resetScroll: false,
-                  });
-                } else {
-                  event.currentTarget.blur();
-                }
+                if (event.currentTarget.value !== "") searchFor("");
+                else event.currentTarget.blur();
               }
             }}
             className="board-search-input"

@@ -38,7 +38,7 @@ const FOCUSABLE =
 
 /**
  * Keeps a Tab keypress inside a modal `container`: from its last visible
- * control (or from outside it) Tab wraps to the first, Shift+Tab the other way.
+ * control (or from outside it, or the container itself) Tab wraps to the first, Shift+Tab the other way.
  * Callers check for Tab themselves.
  */
 export function trapTab(event: KeyboardEvent | ReactKeyboardEvent, container: HTMLElement): void {
@@ -52,7 +52,7 @@ export function trapTab(event: KeyboardEvent | ReactKeyboardEvent, container: HT
     return;
   }
   const active = document.activeElement;
-  if (!container.contains(active) || active === (event.shiftKey ? first : last)) {
+  if (!container.contains(active) || active === container || active === (event.shiftKey ? first : last)) {
     event.preventDefault();
     (event.shiftKey ? last : first).focus();
   }

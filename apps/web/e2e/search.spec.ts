@@ -263,3 +263,43 @@ test("the board header filters cards by title search, intersects with labels, an
   await expect(columnCounter(todoCol, "1 card")).toHaveText("1");
   await expect(columnCounter(doingCol, "2 cards")).toHaveText("2");
 });
+
+test("typing in the middle of a search keeps its order, and Escape and Clear filters empty the box", async ({ page }) => {
+  const boardKey = await createBoard(page, `Search Typing ${Date.now()}`);
+  await page.goto(`/board/${boardKey}`);
+  await addColumn(page, "Todo");
+  await addCard(page, "Todo", "fix login bug");
+  await addCard(page, "Todo", "Other");
+  const search = page.getByLabel("Search cards");
+
+  await search.focus();
+  await page.keyboard.type("login bug");
+  await search.evaluate((input: HTMLInputElement) => input.setSelectionRange(0, 0));
+  await page.keyboard.type("fix ");
+  await expect(search).toHaveValue("fix login bug");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("fix login bug");
+  await expect(cardIn(columnByTitle(page, "Todo"), "Other")).toHaveCount(0);
+  await expect(search).toHaveValue("fix login bug");
+
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(search).toHaveValue("");
+  await expect(page).not.toHaveURL(/q=/);
+
+  await search.focus();
+  await page.keyboard.type("login");
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(page).not.toHaveURL(/q=/);
+
+  // A search changed outside the box shows in it, even while it has focus.
+  await page.keyboard.type("login");
+  await expect(page).toHaveURL(/q=login/);
+  await cardIn(columnByTitle(page, "Todo"), "fix login bug").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close card" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await search.fill("other");
+  await expect(page).toHaveURL(/q=other/);
+  await page.goBack();
+  await page.goBack();
+  await expect(search).toHaveValue("login");
+});

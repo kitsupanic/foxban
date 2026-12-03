@@ -7,6 +7,7 @@ import {
   cardAssigneeHistory,
   cardCreatorId,
   joinOlderPage,
+  invalidateCardActivity,
   recordActivities,
   type CardActivityPages,
   type ActivityTimelineItem,
@@ -72,6 +73,19 @@ test("a recorded frame joins a loaded history in sequence order, once, and skips
   expect(pages?.activities.map((activity) => activity.sequence)).toEqual([1, 2, 3]);
   expect(pages?.nextBefore).toBe(1);
   expect(client.getQueryData(cardActivityQueryKey("board-1", "card-2"))).toBeUndefined();
+  client.clear();
+});
+
+test("a live frame leaves a history marked stale by a reconnect stale", () => {
+  const client = new QueryClient();
+  const key = cardActivityQueryKey("board-1", "card-1");
+  client.setQueryData<CardActivityPages>(key, { activities: [recorded(1)], nextBefore: null });
+  invalidateCardActivity(client, "board-1");
+
+  recordActivities(client, "board-1", [recorded(5)]);
+
+  expect(client.getQueryData<CardActivityPages>(key)?.activities.map((activity) => activity.sequence)).toEqual([1, 5]);
+  expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   client.clear();
 });
 

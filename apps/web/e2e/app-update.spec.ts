@@ -86,13 +86,20 @@ test.describe("App update prompt", () => {
       page.getByText("Refresh the page to use the latest version.", { exact: true }),
     ).toBeVisible();
 
-    // Modal marks #root as inert and gives initial focus to Refresh Foxban
+    // Modal marks #root as inert and takes focus on its panel, so a key typed as it opens does not reload
     await expect(page.locator("#root")).toHaveAttribute("inert", "");
-    await expect(refreshButton).toBeFocused();
+    await expect(modalDialog).toBeFocused();
+    await page.evaluate(() => ((window as unknown as { notReloaded: boolean }).notReloaded = true));
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
+    await expect(modalDialog).toBeFocused();
+    expect(await page.evaluate(() => (window as unknown as { notReloaded?: boolean }).notReloaded)).toBe(true);
 
     // 4. Focus trap keeps Tab and Shift+Tab between Refresh Foxban and Later
     // DOM order in AppUpdatePrompt is Later, then Refresh Foxban.
-    // Starting on Refresh Foxban: Tab wraps to Later; Shift+Tab wraps back to Refresh.
+    // Starting on the panel: Shift+Tab goes to Refresh Foxban; Tab wraps to Later.
+    await page.keyboard.press("Shift+Tab");
+    await expect(refreshButton).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(laterButton).toBeFocused();
 

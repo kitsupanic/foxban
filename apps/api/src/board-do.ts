@@ -161,6 +161,8 @@ const ATTACHMENT_KEYS_BACKFILLED_KEY = "attachment_keys_backfilled";
  * description (replay answers the committed result verbatim, so it cannot drop the text and re-read it).
  */
 const MCP_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** The alarm comes this long after a receipt's day is over, so one alarm prunes an hour's writes instead of one each. */
+const MCP_RECEIPT_ALARM_MS = MCP_RECEIPT_RETENTION_MS + 60 * 60 * 1000;
 /** Outbound transfer locks an access fence settles in one prepare pass. */
 const FENCE_TRANSFER_SETTLE_LIMIT = 50;
 type TransferLock = { cardId: string; transferId: string; destinationBoardId: string };
@@ -1307,9 +1309,9 @@ export class BoardDO extends DurableObject<Env> {
     mcpTasks: (_, input) => this.mcpResponse(() => this.readMcpTasks(input)),
     mcpTask: (_, input) => this.mcpResponse(() => this.readMcpTask(input)),
     mcpCommand: async (ctx, input) => {
-      // The receipt the call writes expires on its own: wake the board then, scheduled before the write so a
+      // The receipt the call writes expires on its own: wake the board to prune it, scheduled before the write so a
       // commit can never be left without its alarm. A replay schedules an alarm it did not need, which is harmless.
-      await this.scheduleAlarmAt(Date.now() + MCP_RECEIPT_RETENTION_MS);
+      await this.scheduleAlarmAt(Date.now() + MCP_RECEIPT_ALARM_MS);
       return this.mcpResponse(() => this.executeMcpRequest(ctx, input));
     },
     pullRequestLink: ({ boardId, userId, params }, input) => this.changePullRequestLink(boardId, userId, params.cardId, input),
@@ -2019,17 +2021,6 @@ export class BoardDO extends DurableObject<Env> {
         }
         const card: Card = withSubtaskDone(cardRow);
 
-        const relationRow = sql
-          .exec<{ id: string }>(
-            "SELECT id FROM card_relations WHERE source_card_id = ? OR target_card_id = ? LIMIT 1",
-            cardId,
-            cardId,
-          )
-          .toArray()[0];
-        if (relationRow) {
-          return { status: 409, error: "remove card links before transferring" } as const;
-        }
-
         const lockRow = sql
           .exec<{ transfer_id: string; destination_board_id: string }>(
             "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
@@ -2043,6 +2034,23 @@ export class BoardDO extends DurableObject<Env> {
           if (lockRow.destination_board_id && lockRow.destination_board_id !== destinationBoardId) {
             return { status: 409, error: "transfer id cannot change destination board", code: TRANSFER_TERMINAL_CODE } as const;
           }
+        }
+
+        // A link to an archived card shows nowhere, so nobody could remove it: it goes with the card (ADR 0118). Not asked
+        // again under this transfer's own lock: that card may have been restored since, and the lock bars removing the link.
+        const linked =
+          !lockRow &&
+          sql
+            .exec(
+              `SELECT 1 FROM card_relations
+                 JOIN cards AS other ON other.id = CASE source_card_id WHEN ?1 THEN target_card_id ELSE source_card_id END
+                WHERE (source_card_id = ?1 OR target_card_id = ?1) AND other.archived_at IS NULL
+                LIMIT 1`,
+              cardId,
+            )
+            .toArray().length > 0;
+        if (linked) {
+          return { status: 409, error: "remove card links before transferring" } as const;
         }
 
         const existingOpInTx = sql
@@ -2697,7 +2705,7 @@ export class BoardDO extends DurableObject<Env> {
       this.broadcast({ type: "archive.purged", cardIds });
     }
 
-    // Inserting a receipt schedules an alarm for its expiry, and this reschedules for the oldest one left below, so a quiet board still prunes them.
+    // Inserting a receipt schedules an alarm for after its expiry, and this reschedules for the oldest one left below, so a quiet board still prunes them.
     // shortcut: a full scan, since the table is keyed by credential and operation key; index created_at if a board ever holds enough receipts to notice.
     this.ctx.storage.sql.exec("DELETE FROM mcp_operation_receipts WHERE created_at <= ?", now - MCP_RECEIPT_RETENTION_MS);
 
@@ -2725,7 +2733,7 @@ export class BoardDO extends DurableObject<Env> {
 
     // Everything due was just deleted, so the oldest receipt left expires strictly later and this cannot spin.
     const nextReceipt = this.ctx.storage.sql
-      .exec<{ expireAt: number | null }>("SELECT MIN(created_at) + ? AS expireAt FROM mcp_operation_receipts", MCP_RECEIPT_RETENTION_MS)
+      .exec<{ expireAt: number | null }>("SELECT MIN(created_at) + ? AS expireAt FROM mcp_operation_receipts", MCP_RECEIPT_ALARM_MS)
       .toArray()[0]?.expireAt;
 
     const candidates = [nextAttachment, nextArchive, nextLock, nextReceipt].filter((at): at is number => at !== null && at !== undefined);
@@ -2877,12 +2885,10 @@ export class BoardDO extends DurableObject<Env> {
       .exec<{ id: string }>(
         `SELECT id
            FROM cards
-          WHERE archived_at IS NOT NULL
-            AND archived_at + ? <= ?
+          WHERE archived_at <= ?
           ORDER BY archived_at, id
           LIMIT 1000`,
-        CARD_ARCHIVE_RETENTION_MS,
-        now,
+        now - CARD_ARCHIVE_RETENTION_MS,
       )
       .toArray();
     if (due.length === 0) return [];
