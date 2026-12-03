@@ -74,11 +74,6 @@ export class BoardReconciler {
     return this.snapshotStamps.get(card.id) === card.updatedAt;
   }
 
-  /** An own mutation still in flight: no echo, error or rollback yet. */
-  isPending(mutationId: string): boolean {
-    return this.pending.has(mutationId);
-  }
-
   /**
    * Replaces one card's cached comments with a fresh read (ADR 0078) and returns the
    * cache state; counts are untouched, they come from the snapshot and frames only.

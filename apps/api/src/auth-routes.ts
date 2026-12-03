@@ -440,17 +440,23 @@ export const authRouter = new Hono<AppEnv>()
     // navigation with a made-up one must not end this session's flow in progress.
     const stateHash = await sha256Hex(state ?? "");
     // The password stored at that moment comes back too: the link below is written only while it still is.
-    const [spent] = await c.env.DB.batch<{ purpose: string; passwordHash: string }>([
+    const [spent, expired] = await c.env.DB.batch<{ purpose: string; passwordHash: string }>([
       c.env.DB.prepare(
         `UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL
           WHERE id = ? AND github_link_state_hash = ? AND github_link_expires_at > ?
           RETURNING github_link_purpose AS purpose, (SELECT password_hash FROM users WHERE users.id = sessions.user_id) AS passwordHash`,
       ).bind(sessionHash, stateHash, Date.now()),
-      c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL WHERE id = ? AND github_link_state_hash = ?").bind(sessionHash, stateHash),
+      c.env.DB.prepare("UPDATE sessions SET github_link_state_hash = NULL, github_link_expires_at = NULL WHERE id = ? AND github_link_state_hash = ? RETURNING github_link_purpose AS purpose").bind(sessionHash, stateHash),
       c.env.DB.prepare("UPDATE sessions SET github_link_purpose = NULL WHERE id = ? AND github_link_state_hash IS NULL").bind(sessionHash),
     ]);
     const flow = spent?.results[0];
-    if (flow?.purpose !== "link" && flow?.purpose !== "reauth" && flow?.purpose !== "reauth-mcp-server") return fail();
+    if (flow?.purpose !== "link" && flow?.purpose !== "reauth" && flow?.purpose !== "reauth-mcp-server") {
+      // The second statement spent it instead: this session's own state, too late. A reauth still goes back to the
+      // page it started from, with the reason that page shows.
+      const late = expired?.results[0]?.purpose;
+      if (late === "reauth-mcp-server") return fail("reauth-error", "/mcp-server");
+      return fail(late === "reauth" ? "reauth-error" : "error");
+    }
     const { purpose, passwordHash } = flow;
     takeFlowCookie(c, GITHUB_STATE_COOKIE);
     const reauth = purpose !== "link";

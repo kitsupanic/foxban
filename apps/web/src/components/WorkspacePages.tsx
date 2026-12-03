@@ -384,15 +384,22 @@ function WorkspaceInvites({ workspaceId, enabled }: { workspaceId: string; enabl
   // carrying it across a workspace change would render a link that cannot work.
   const [issued, setIssued] = useState<{ workspaceId: string; invite: WorkspaceInvite; token: string } | null>(null);
   const [role, setRole] = useState<"member" | "admin">("member");
+  // What the last Copy did. The link is shown once, so a copy the browser refused has to say so.
+  const [copyResult, setCopyResult] = useState<"copied" | "failed" | null>(null);
   useEffect(() => {
     setIssued(null);
   }, [workspaceId]);
+  useEffect(() => {
+    setCopyResult(null);
+  }, [issued]);
   const create = useMutation({ mutationFn: () => workspaceRequest<{ invite: WorkspaceInvite; token: string }>(`/workspaces/${encodeURIComponent(workspaceId)}/invites`, "POST", { role }), onSuccess: async (result) => { setIssued({ workspaceId, ...result }); await queryClient.cancelQueries({ queryKey: ["workspace-invites", workspaceId] }); await queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
   const revoke = useMutation({ mutationFn: (id: string) => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(id)}`, "DELETE"), onSuccess: (_result, id) => { setIssued((current) => current?.invite.id === id ? null : current); void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
   if (!enabled) return null;
   const link = issued ? `${location.origin}/join-workspace/${issued.workspaceId}#invite=${issued.token}` : "";
   return <section className="workspace-invites"><h2>Invitation links</h2><p>Links can only be copied when created. Existing links can be revoked below.</p><div className="workspace-inline"><select aria-label="Invitation role" value={role} onChange={(e) => setRole(e.target.value as typeof role)}><option value="member">Member</option><option value="admin">Admin</option></select><Button disabled={create.isPending} onClick={() => create.mutate()}><Plus />Create link</Button></div>
-    {issued && <div className="workspace-issued-link"><Input aria-label="Workspace invitation link" readOnly value={link} onFocus={(e) => e.currentTarget.select()} /><Button onClick={() => { void navigator.clipboard.writeText(link).catch(() => undefined); }}><Copy />Copy link</Button></div>}
+    {issued && <div className="workspace-issued-link"><Input aria-label="Workspace invitation link" readOnly value={link} onFocus={(e) => e.currentTarget.select()} /><Button onClick={() => { void navigator.clipboard.writeText(link).then(() => setCopyResult("copied"), () => setCopyResult("failed")); }}><Copy />Copy link</Button></div>}
+    {copyResult === "copied" && <p role="status">Link copied.</p>}
+    {copyResult === "failed" && <p role="alert">Could not copy. Select the link and copy it manually.</p>}
     {create.error && <p role="alert">The invitation may have been created. Refresh the list and revoke unexpected metadata before trying again.</p>}
     {invites.isError && <div className="workspace-inline"><p role="alert">Could not load invitation links.</p><Button type="button" variant="outline" size="sm" onClick={() => void invites.refetch()}>Retry</Button></div>}
     {revoke.isError && <p role="alert">Could not revoke that invitation.</p>}

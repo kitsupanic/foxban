@@ -2745,6 +2745,15 @@ describe("GitHub-only accounts", () => {
       redirect: "manual",
     });
     expect(callback.headers.get("location")).toBe("https://app.example/mcp-server?github=reauth-error");
+
+    // Approved on GitHub after the state ran out: spent, and still back to the page that started it.
+    const late = await linkState(await post("/auth/github/reauth?returnTo=mcp-server", {}, solo.cookie));
+    await env.DB.prepare("UPDATE sessions SET github_link_expires_at = 1 WHERE id = ?").bind(await sessionRowId(solo.cookie)).run();
+    expect((await githubLinkCallback(solo.cookie, "solo", late)).headers.get("location")).toBe("https://app.example/mcp-server?github=reauth-error");
+    expect(await storedLinkState(solo.cookie)).toEqual({ hash: null, expiresAt: null });
+    const lateProfile = await linkState(await post("/auth/github/reauth", {}, solo.cookie));
+    await env.DB.prepare("UPDATE sessions SET github_link_expires_at = 1 WHERE id = ?").bind(await sessionRowId(solo.cookie)).run();
+    expect((await githubLinkCallback(solo.cookie, "solo", lateProfile)).headers.get("location")).toBe("https://app.example/profile?github=reauth-error");
   });
 
   it("cannot link a different GitHub account over its own, so the owner's GitHub login keeps working (ADR 0081)", async () => {

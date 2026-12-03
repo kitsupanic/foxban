@@ -95,3 +95,33 @@ test("workflow settings changed by someone else since they were chosen are refus
   await expect(mine).toHaveCount(0);
   await expect(done(await open(peer)).locator("option:checked")).toHaveText("Done");
 });
+
+test("workflow settings stay open until the board has answered the save", async ({ page }) => {
+  // The save is held on its way to the board, so the dialog is seen while it waits.
+  let release: (() => void) | undefined;
+  await page.routeWebSocket(/\/boards\/[^/]+\/ws(?:\?.*)?$/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((message) => ws.send(message));
+    ws.onMessage((message) => {
+      if (JSON.parse(message.toString()).type === "workflow.configure") release = () => server.send(message);
+      else server.send(message);
+    });
+  });
+  const key = await createBoard(page, `Workflow pending ${Date.now()}`);
+  await page.goto(`/board/${key}`);
+  await addColumn(page, "Todo"); await addColumn(page, "Work"); await addColumn(page, "Done");
+  await page.getByRole("button", { name: "Workflow settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Workflow settings", exact: true });
+  await dialog.getByLabel("Completed status", { exact: true }).selectOption({ label: "Work" });
+  await dialog.getByRole("button", { name: "Save workflow columns", exact: true }).click();
+  await expect.poll(() => release !== undefined).toBe(true);
+
+  await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Close dialog", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  await expect(dialog).toBeVisible();
+
+  release!();
+  await expect(dialog).toHaveCount(0);
+});

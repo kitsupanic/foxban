@@ -832,6 +832,8 @@ describe("MCP transport", () => {
       expect(await ids({ state: "all", assigneeId: "alice" })).toEqual(["f1", "f3", "f4"]);
       expect(await ids({ state: "active", assigneeId: null })).toEqual(["f5"]);
       expect(await ids({ state: "active", columnId: otherColumnId })).toEqual(["f3"]);
+      // "İ" is two units once lowercased, so a query at the limit grows past it: still answered, not a retry loop.
+      expect(await ids({ state: "active", query: `${"x".repeat(199)}İ` })).toEqual([]);
     } finally {
       await client.close();
     }
