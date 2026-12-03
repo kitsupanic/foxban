@@ -352,18 +352,8 @@ function syncAutoRoles(sql: SqlStorage): void {
 
 /** Reads, consumes and increments the board's monotonic task number. */
 export function allocateTaskNumber(sql: SqlStorage): number {
-  let nextNumberRow = sql
-    .exec<{ value: number }>("SELECT value FROM meta WHERE key = 'next_task_number'")
-    .toArray()[0];
-  if (!nextNumberRow) {
-    const maxRow = sql
-      .exec<{ maxNum: number | null }>("SELECT MAX(task_number) AS maxNum FROM cards")
-      .toArray()[0];
-    const initialNext = (maxRow?.maxNum ?? 0) + 1;
-    sql.exec("INSERT INTO meta(key, value) VALUES ('next_task_number', ?)", initialNext);
-    nextNumberRow = { value: initialNext };
-  }
-  const taskNumber = nextNumberRow.value;
+  // Every live board has the row (migration v12). A missing one throws: rebuilding it from the cards that are left would hand a used number out again.
+  const taskNumber = sql.exec<{ value: number }>("SELECT value FROM meta WHERE key = 'next_task_number'").one().value;
   sql.exec("UPDATE meta SET value = ? WHERE key = 'next_task_number'", taskNumber + 1);
   return taskNumber;
 }

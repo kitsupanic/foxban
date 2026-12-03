@@ -8,7 +8,7 @@ import { APP_UPDATE_PROMPT_ACTIVE_ATTR } from "../lib/app-update";
 import { isComposing } from "../lib/keyboard";
 import { trapTab } from "../lib/focus";
 const numberFormat = new Intl.NumberFormat("en-US");
-export const SKIP_DESCRIPTION_EDIT_CONFIRMATION_KEY =
+const SKIP_DESCRIPTION_EDIT_CONFIRMATION_KEY =
   "foxban-skip-description-edit-confirmation";
 
 /**

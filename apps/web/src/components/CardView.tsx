@@ -46,7 +46,7 @@ const CARD_TYPE_ICON: Record<TaskType, LucideIcon> = {
   bug: Bug,
 };
 
-export type CardFaceProps = {
+type CardFaceProps = {
   card: Card;
   checklistDone: number;
   checklistTotal: number;

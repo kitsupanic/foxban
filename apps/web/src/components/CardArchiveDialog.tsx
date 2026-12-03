@@ -6,7 +6,7 @@ import { taskKey } from "../lib/task-key";
 import { Button } from "./ui/button";
 import { trapTab } from "../lib/focus";
 import { isComposing } from "../lib/keyboard";
-export interface CardArchiveDialogProps {
+interface CardArchiveDialogProps {
   archivedCards: ArchivedCard[];
   columns: Column[];
   boardKey?: string;

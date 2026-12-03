@@ -29,8 +29,8 @@ type Draft = ClientMessage extends infer M ? (M extends ClientMessage ? Omit<M, 
  * subtask would otherwise mint "a0" beside the column's first root).
  */
 export const newCardPosition = (state: BoardState, columnId: string) => generateKeyBetween(columnCards(state, columnId).at(-1)?.position ?? null, null);
-export const newColumnPosition = (state: BoardState) => generateKeyBetween(sortedColumns(state).at(-1)?.position ?? null, null);
-export const newChecklistPosition = (state: BoardState, cardId: string) => generateKeyBetween(cardChecklist(state, cardId).at(-1)?.position ?? null, null);
+const newColumnPosition = (state: BoardState) => generateKeyBetween(sortedColumns(state).at(-1)?.position ?? null, null);
+const newChecklistPosition = (state: BoardState, cardId: string) => generateKeyBetween(cardChecklist(state, cardId).at(-1)?.position ?? null, null);
 
 export function boardCommands(send: SendMutation, readBoard: () => BoardState | undefined) {
   const emit = (message: Draft): Sent => (send({ ...message, mutationId: crypto.randomUUID() } as ClientMessage) ? "sent" : "not-sent");

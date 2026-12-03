@@ -193,19 +193,16 @@ async function adoptLegacyLinks(
   env: Env,
   boardId: string,
   cardId: string,
-  legacy: Array<{ repositoryId: number; number: number; taskNumber: number }>,
+  legacy: Array<{ repositoryId: number; number: number; taskNumber: number; connected: NonNullable<Awaited<ReturnType<typeof findConnectedRepo>>> }>,
 ): Promise<boolean> {
   const board = boardClient(env, boardId);
   const results = await Promise.all(
-    legacy.map(async ({ repositoryId, number, taskNumber }) => {
+    legacy.map(async ({ repositoryId, number, taskNumber, connected }) => {
       try {
-        const connected = await findConnectedRepo(env, { id: repositoryId });
-        const live =
-          connected &&
-          (await liveRepoRead(env, connected).catch((error: unknown) => {
-            if (repoGone(error)) return "gone" as const;
-            throw error;
-          }));
+        const live = await liveRepoRead(env, connected).catch((error: unknown) => {
+          if (repoGone(error)) return "gone" as const;
+          throw error;
+        });
         if (!live) return false;
         const read =
           live !== "gone" &&
@@ -240,6 +237,17 @@ export async function readCardDevelopment(
 ): Promise<CardDevelopment | null> {
   const board = boardClient(env, boardId);
   let read = await board.cardDevelopment(cardId);
-  if (read && read.legacy.length > 0 && (await mayAdopt()) && (await adoptLegacyLinks(env, boardId, cardId, read.legacy))) read = await board.cardDevelopment(cardId);
+  if (read && read.legacy.length > 0) {
+    // A link whose repo is not connected waits with no GitHub call, so it spends none of the limit.
+    const adoptable = [];
+    for (const link of read.legacy) {
+      const connected = await findConnectedRepo(env, { id: link.repositoryId }).catch((error: unknown) => {
+        console.warn("[github-development] could not look up an old link's repo:", error instanceof Error ? error.message : error);
+        return null;
+      });
+      if (connected) adoptable.push({ ...link, connected });
+    }
+    if (adoptable.length > 0 && (await mayAdopt()) && (await adoptLegacyLinks(env, boardId, cardId, adoptable))) read = await board.cardDevelopment(cardId);
+  }
   return read && { pullRequests: read.pullRequests, branches: read.branches };
 }

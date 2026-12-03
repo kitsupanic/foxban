@@ -13,7 +13,7 @@ import {
   withoutControlCharacters,
 } from "@foxban/shared";
 import { z } from "zod";
-import { base64Url, fromBase64Url } from "./base64url";
+import { SHA256_HEX, base64Url, fromBase64Url } from "./base64url";
 
 export const AgentScopeSchema = z.enum(["boards:read", "tasks:write", "comments:write"]);
 export type AgentScope = z.infer<typeof AgentScopeSchema>;
@@ -202,7 +202,7 @@ export type McpCommand = z.infer<typeof McpCommandSchema>;
 
 export const McpCommandRequestSchema = z.strictObject({
   credentialId: Identifier,
-  inputHash: z.string().regex(/^[0-9a-f]{64}$/),
+  inputHash: z.string().regex(SHA256_HEX),
   board: McpBoardIdentitySchema,
   command: McpCommandSchema,
 });

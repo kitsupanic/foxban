@@ -221,7 +221,7 @@ const SESSION_TTL_MS = 30 * DAY_MS;
  * answering plain http never authenticates, since a browser will not store a Secure cookie there. Every set, read and
  * delete of these cookies names them through this, so a real host never reads the bare name.
  */
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export function hostCookie(c: Context, name: string) {
   const secure = !LOOPBACK_HOSTS.has(new URL(c.req.url).hostname);
   return { name: secure ? `__Host-${name}` : name, attributes: { httpOnly: true, sameSite: "Lax", path: "/", secure } as const };
