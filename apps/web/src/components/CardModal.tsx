@@ -554,7 +554,7 @@ export function CardModal({
           // An idle empty composer just collapses; a typed title goes through the
           // same discard strip as every other draft, and a submitted one is left
           // strictly alone until it settles.
-          if (draft.trim() === "") {
+          if (draft.trim() === "" && composer.recovery === null) {
             subtasks.cancel();
             return;
           }

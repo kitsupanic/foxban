@@ -24,7 +24,7 @@ import {
   startSession,
   toAuthUser,
   underAccountLimit,
-  underAuthLimit,
+  underIpLimit,
   verifyPassword,
   verifyUserPassword,
   revokeRealtimeSessions,
@@ -531,7 +531,7 @@ export const authRouter = new Hono<AppEnv>()
     };
     const signedIn = () => c.redirect(joining ? `${origin}/join-workspace/${joining[1]}#invite=${joining[2]}` : `${origin}/`);
     // Its own reason, so people behind one busy office address are told to wait rather than that GitHub failed.
-    if (!(await underAuthLimit(c, c.req.header("CF-Connecting-IP")))) return fail("rate-limited");
+    if (!(await underIpLimit(c))) return fail("rate-limited");
     if (!state || !expected || state !== expected) return fail();
     // The state matched: this callback spends the flow, whatever comes of the rest.
     for (const name of [GITHUB_LOGIN_STATE_COOKIE, GITHUB_LOGIN_INVITE_COOKIE, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE]) takeFlowCookie(c, name);

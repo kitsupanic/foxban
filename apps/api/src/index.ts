@@ -337,7 +337,7 @@ function classifyPullRequestFailure(err: unknown): {
     if (err instanceof InstallationTokenError && (err.status === 404 || err.status === 422)) {
       return {
         code: "github_access",
-        message: "GitHub App no longer has access to this repository. Reconnect it from Boards.",
+        message: "The GitHub App no longer has access to this repository. Ask an Admin to check its installation.",
         retryAfterMs: null,
       };
     }
@@ -358,7 +358,7 @@ function classifyPullRequestFailure(err: unknown): {
     if (err.status === 401 || err.status === 403) {
       return {
         code: "github_access",
-        message: "GitHub App no longer has access to this repository. Reconnect it from Boards.",
+        message: "The GitHub App no longer has access to this repository. Ask an Admin to check its installation.",
         retryAfterMs: null,
       };
     }
@@ -1420,7 +1420,14 @@ const app = new Hono<AppEnv>()
       let read: Awaited<ReturnType<typeof readPullRequest>>;
       try {
         const pastedName = reference.owner !== null ? `${reference.owner}/${reference.repo}` : null;
-        read = await readPullRequest(c.env, repository, reference.number, pastedName);
+        // The picked repo may be one GitHub no longer lets the App read; that says nothing about the repo a URL names.
+        let refusal: unknown;
+        read = await readPullRequest(c.env, repository, reference.number, pastedName).catch((err: unknown) => {
+          const { code } = classifyPullRequestFailure(err);
+          if (pastedName === null || (code !== "github_access" && code !== "pr_unavailable")) throw err;
+          refusal = err;
+          return "wrong_repository" as const;
+        });
         // The URL is not of the picked repo: it may name another connected one (the form always sends a pick). Its live name is checked too.
         if (read === "wrong_repository" && pastedName !== null && repositoryId !== undefined) {
           const named = await findConnectedRepo(c.env, { fullName: pastedName });
@@ -1429,6 +1436,7 @@ const app = new Hono<AppEnv>()
             read = await readPullRequest(c.env, repository, reference.number, pastedName);
           }
         }
+        if (read === "wrong_repository" && refusal !== undefined) throw refusal;
       } catch (err) {
         const failure = classifyPullRequestFailure(err);
         if (failure.retryAfterMs !== null) c.header("Retry-After", String(Math.ceil(failure.retryAfterMs / 1000)));

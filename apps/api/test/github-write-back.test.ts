@@ -560,6 +560,27 @@ describe("board access is rechecked right before each GitHub write", () => {
   }
 });
 
+// The branch is on GitHub by then, so "transient github error" would blame the wrong side.
+it("answers a retry when the board freezes after the branch was created", async () => {
+  const board = await newBoard();
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await inner(input, init);
+    if (init?.method === "POST" && String(input).endsWith("/git/refs")) {
+      await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board.id)), (_instance, state) => {
+        state.storage.sql.exec(`UPDATE board_access_state SET generation=generation+1,frozen=1,pending_operation_id='write-test' WHERE id=1`);
+      });
+    }
+    return response;
+  }) as typeof fetch;
+
+  const response = await post(branchPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "access_change_pending" });
+  expect(remote.writes).toHaveLength(1);
+});
+
 describe("an installation token GitHub refuses", () => {
   // 404 or 422 from the token mint: the repo left the installation, or the installation is gone. Not a passing failure.
   for (const status of [404, 422]) {

@@ -49,9 +49,9 @@ export function CardSubtasks({
   // no completion to change.
   const hasWorkflowRoles = columns.some(column => column.starting) && columns.some(column => column.completed);
   /** Completion is an ordinary instant mutation: optimistic, with board-reported errors. */
-  const completeSubtask = (cardId: string, done: boolean) => {
+  const completeSubtask = (cardId: string, done: boolean, trigger: HTMLElement) => {
     const target = columns.find(c => done ? c.completed : c.starting);
-    if (target) onRequestMove(cardId, target.id);
+    if (target) onRequestMove(cardId, target.id, trigger);
   };
   // The guarded forest decides whether this card is a subtask at all: a stored
   // child with two parents (or inside a cycle) is a root here, exactly as the
@@ -170,7 +170,7 @@ export function CardSubtasks({
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                if (subtasks.draft.trim() === "" && !composer.pending) {
+                if (subtasks.draft.trim() === "" && !composer.pending && composer.recovery === null) {
                   subtasks.cancel();
                 } else if (!composer.pending) {
                   requestClose(() => subtasks.cancel(true));
@@ -203,7 +203,8 @@ export function CardSubtasks({
               variant="ghost"
               size="sm"
               disabled={composer.pending}
-              onClick={() => subtasks.cancel()}
+              // An unsent subtask is only dropped through the discard question; a plain cancel leaves it alone.
+              onClick={() => composer.recovery === null ? subtasks.cancel() : requestClose(() => subtasks.cancel(true))}
               className="text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-4"
             >
               Cancel

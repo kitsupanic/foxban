@@ -32,6 +32,8 @@ export interface WorkspaceAddMemberDialogProps {
   pending: readonly AccessAttempt[];
   /** No retained add could be checked, so only a retry can settle it. */
   statusUnavailable: boolean;
+  /** Someone typed in the search field. */
+  onEntry: () => void;
   onAdd: (member: WorkspaceMemberDraft) => void;
   onRetry: (attempt: AccessAttempt) => void;
   onClose: () => void;
@@ -52,6 +54,7 @@ export function WorkspaceAddMemberDialog({
   error,
   pending,
   statusUnavailable,
+  onEntry,
   onAdd,
   onRetry,
   onClose,
@@ -198,7 +201,10 @@ export function WorkspaceAddMemberDialog({
             value={query}
             disabled={isPending}
             placeholder="A full email address…"
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              onEntry();
+              setQuery(event.target.value);
+            }}
             onKeyDown={moveSelection}
           />
           <div

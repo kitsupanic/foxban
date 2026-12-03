@@ -18,7 +18,8 @@ export interface SubtaskDisclosure {
 export interface SubtaskActions {
   onOpen: (cardId: string) => void;
   /** Absent on a board that cannot complete a subtask (no starting and completed columns). */
-  onComplete?: (cardId: string, done: boolean) => void;
+  /** `trigger` is the pressed button, which takes focus back from a question the completion asks. */
+  onComplete?: (cardId: string, done: boolean, trigger: HTMLElement) => void;
   /** Present only in the card's detail view. */
   onUnlink?: (relationId: string) => void;
 }
@@ -31,14 +32,14 @@ function SubtaskCompletionButton({
 }: {
   title: string;
   done: boolean;
-  onToggle: (done: boolean) => void;
+  onToggle: (done: boolean, trigger: HTMLElement) => void;
 }) {
   return (
     <button
       type="button"
       aria-pressed={done}
       aria-label={done ? `Reopen ${title}` : `Complete ${title}`}
-      onClick={() => onToggle(!done)}
+      onClick={(event) => onToggle(!done, event.currentTarget)}
       className="flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
     >
       {done ? (
@@ -243,7 +244,7 @@ function SubtaskRow({
             <SubtaskCompletionButton
               title={card.title}
               done={card.subtaskDone}
-              onToggle={(done) => actions.onComplete?.(card.id, done)}
+              onToggle={(done, trigger) => actions.onComplete?.(card.id, done, trigger)}
             />
           )}
           {actions === undefined ? (

@@ -157,8 +157,8 @@ export function AssigneePicker({
               if (event.key === "Enter") {
                 // Never the form around the picker, nor a click on the trigger that takes focus.
                 event.preventDefault();
-                // A held key that opened the picker repeats here.
-                if (matches.length > 0 && !event.repeat) pick(matches[0].id);
+                // A held key that opened the picker repeats here. A blank search matches everyone, so it picks no one.
+                if (needle !== "" && matches.length > 0 && !event.repeat) pick(matches[0].id);
               }
               if (event.key === "Escape") {
                 event.stopPropagation();
