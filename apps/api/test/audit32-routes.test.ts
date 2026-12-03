@@ -140,4 +140,26 @@ describe("opening a card with an old pull request link", () => {
     expect((await SELF.fetch(path, { headers: { cookie } })).status).toBe(200);
     expect(github.calls.length).toBeGreaterThan(0);
   });
+
+  // Audit 39: a link whose repo is not connected is kept with no GitHub call, so reading it spends none of the limit.
+  it("spends none of the member's GitHub limit on a link whose repo is not connected", async () => {
+    const cookie = await adminSession();
+    const board = await newBoard(cookie);
+    board.socket.close();
+    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board.id));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO card_github_pull_requests(card_id, repository_id, pull_number, revision) VALUES (?, ?, ?, ?)", board.cardId, REPO_ID + 1, 7, crypto.randomUUID());
+    });
+    const spent = async (key: string) => {
+      let count = 0;
+      while (count < 200 && (await env.AUTH_RATE_LIMITER.limit({ key })).success) count++;
+      return count;
+    };
+    github.calls.length = 0;
+    const path = `${ORIGIN}/boards/${board.id}/cards/${board.cardId}/development`;
+    for (let i = 0; i < 5; i++) expect((await SELF.fetch(path, { headers: { cookie, ...IP } })).status).toBe(200);
+    expect(github.calls).toEqual([]);
+    // The member's key still has as many units as one nobody has used.
+    expect(await spent(`github:${await userId(cookie)}`)).toBe(await spent(`github:unused-${crypto.randomUUID()}`));
+  });
 });

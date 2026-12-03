@@ -300,3 +300,19 @@ test("focus returns to an item only for an edit that is still open", () => {
   expect(checklist.getState()).toMatchObject({ editingId: null, edit: { pending: false, error: null } });
   expect(env.closed).toEqual(["item-1", "item-1", "item-1"]);
 });
+
+test("leaving an untouched item whose stored text has outer spaces sends nothing", () => {
+  const padded = item("item-1", " Write docs ");
+  const { fake, env, checklist } = setup([padded]);
+  checklist.startEdit(padded);
+  // A peer renames it while the editor is open: the untouched draft must not put the old text back.
+  const renamed = item("item-1", "Write the docs");
+  env.items = [renamed];
+  checklist.commitEdit(renamed);
+  expect(checklist.getState().editingId).toBeNull();
+  expect(fake.sends).toEqual([]);
+
+  checklist.startEdit(padded);
+  checklist.commitEdit(padded);
+  expect(fake.sends).toEqual([]);
+});

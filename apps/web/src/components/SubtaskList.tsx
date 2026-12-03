@@ -7,7 +7,7 @@ import { taskKey } from "../lib/task-key";
 import { Button } from "./ui/button";
 
 /** The rows of one family and, for the board tree, how open they are. */
-export interface SubtaskDisclosure {
+interface SubtaskDisclosure {
   /** Families the reader closed; everything else is open, as the board starts. */
   collapsed: ReadonlySet<string>;
   /** Absent in the drag preview: rows show their state but own no focus targets. */
@@ -15,7 +15,7 @@ export interface SubtaskDisclosure {
 }
 
 /** Row controls. Absent renders the same rows as plain, non-interactive content. */
-export interface SubtaskActions {
+interface SubtaskActions {
   onOpen: (cardId: string) => void;
   /** Absent on a board that cannot complete a subtask (no starting and completed columns). */
   /** `trigger` is the pressed button, which takes focus back from a question the completion asks. */

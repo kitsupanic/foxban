@@ -1091,8 +1091,8 @@ function TimezonePicker({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !isComposing(event)) {
                 event.preventDefault();
-                // The held Enter that opened the list picks nothing.
-                if (event.repeat) return;
+                // The held Enter that opened the list picks nothing. A blank search matches every zone, so it picks none.
+                if (event.repeat || needle === "") return;
                 const first = automaticMatches ? "automatic" : matches[0];
                 if (first) pick(first);
               }

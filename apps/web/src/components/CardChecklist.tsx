@@ -12,7 +12,7 @@ import { Input } from "./ui/input";
  * The card's checklist (ADR 0062). Conversion to a subtask is the modal's: the section only
  * renders its Convert actions and its error / recovery strip.
  */
-export type ChecklistConversion = {
+type ChecklistConversion = {
   /** The lane is single-slot: while it is pending or holds a recovery, every Convert action is off. */
   busy: boolean;
   convert(item: ChecklistItem): void;

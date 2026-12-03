@@ -25,7 +25,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROW_CLASS =
   "min-h-9 py-1 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
 
-export interface BoardAddMemberDialogProps {
+interface BoardAddMemberDialogProps {
   board: { id: string; name: string; ownerId: string; capabilities: { canManageBoard: boolean } };
   /** The signed-in user, from the caller's own `meQuery`. */
   currentUserId: string | undefined;

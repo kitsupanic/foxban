@@ -1,7 +1,9 @@
 import { Hono } from "hono";
+import { Identifier } from "@foxban/shared";
 import { z } from "zod";
 
 import { adminEmails, boardManageSql, boardOpenSql, canManageBoard, canOpenBoard, INVITE_TTL_MS, isAdminEmail, requireAuth, sha256Hex, type AppEnv, type SessionUser } from "./auth";
+import { SHA256_HEX } from "./base64url";
 import { boardClient } from "./board-client";
 import { stableStringify } from "./mcp-contract";
 
@@ -110,8 +112,7 @@ type ParticipantRow = {
   released: number;
 };
 
-const Identifier = z.string().min(1).max(64);
-const InviteHash = z.string().regex(/^[0-9a-f]{64}$/);
+const InviteHash = z.string().regex(SHA256_HEX);
 
 const MovePayloadSchema = z.strictObject({
   boardId: Identifier,

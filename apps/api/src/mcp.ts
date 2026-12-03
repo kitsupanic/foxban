@@ -1,7 +1,7 @@
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, boardOpenSql, findAccessibleBoard, findAccessibleBoardByKey, type BoardRow } from "./auth";
+import { LOOPBACK_HOSTS, appOrigin, mcpOrigin, isAdminEmail, sha256Hex, boardMemberIdsSql, boardOpenSql, findAccessibleBoard, findAccessibleBoardByKey, type BoardRow } from "./auth";
 import {
   authenticateAgentCredential,
   listAuthorizedBoards,
@@ -82,7 +82,7 @@ function hostAllowed(request: Request, env: Env): boolean {
   // Unset config falls back to the request's own host; fine on Workers, where routing already pins the host.
   const configured = new URL(mcpOrigin(env, request.url));
   if (url.hostname === configured.hostname) return true;
-  return (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]") && url.protocol === "http:";
+  return LOOPBACK_HOSTS.has(url.hostname) && url.protocol === "http:";
 }
 
 async function boundedRequest(request: Request): Promise<Request | null> {

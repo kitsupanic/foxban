@@ -193,7 +193,8 @@ export function createChecklist(scope: AuthoredScope, env: ChecklistEnv) {
     commitEdit(item: ChecklistItem) {
       if (pending("edit")) return;
       const text = editText.trim();
-      if (text === item.text || text === editBaseline) {
+      // Stored text may carry outer spaces (an agent's, a transferred card's); the draft is compared as it would be sent.
+      if (text === item.text.trim() || text === editBaseline.trim()) {
         closeEdit();
         return;
       }

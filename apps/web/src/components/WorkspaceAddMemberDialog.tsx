@@ -20,7 +20,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROW_CLASS =
   "min-h-9 py-1 w-full justify-start gap-2 rounded-sm px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none";
 
-export type WorkspaceMemberDraft = { userId: string; name: string; role: "member" | "admin" };
+type WorkspaceMemberDraft = { userId: string; name: string; role: "member" | "admin" };
 
 export interface WorkspaceAddMemberDialogProps {
   workspaceId: string;

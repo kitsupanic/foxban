@@ -12,7 +12,7 @@ import { isComposing } from "../lib/keyboard";
  * Only explicit machine-readable signals qualify: the `transfer_terminal`
  * code, HTTP 410, or an explicit `aborted` flag.
  */
-export function isTerminalTransferConflict(
+function isTerminalTransferConflict(
   status: number,
   data?: { code?: string; aborted?: boolean } | null,
 ): boolean {
@@ -20,7 +20,7 @@ export function isTerminalTransferConflict(
   return status === 410 || data?.aborted === true;
 }
 
-export interface TransferCardDialogProps {
+interface TransferCardDialogProps {
   boardId: string;
   cardId: string;
   hasLinksOrSubtasks: boolean;

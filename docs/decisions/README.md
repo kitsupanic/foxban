@@ -131,3 +131,4 @@ When a decision is made or reversed, add a new numbered file. A reversal never e
 - [0121 — "Create branch" links the branch itself and lifts an unlink; typing anywhere in a card answers the discard question](0121-audit-36-create-branch-links-the-card-typing-keeps-the-card-open.md) (amends 0020, 0064, 0119)
 - [0122 — "Create pull request" links the pull request itself; a URL of any connected repo links; a column's cards are indexed](0122-audit-37-pull-request-linked-at-once-column-index.md) (amends 0064, 0110, 0113, 0121)
 - [0123 — IPv6 clients are counted by their /64; an unchanged comment edit is not sent; a change renders only its card](0123-audit-38-ipv6-clients-by-64-unchanged-comment-not-sent.md) (amends 0060, 0122)
+- [0124 — A blank timezone search picks nothing; a description is parsed only when it may hold the attachment's URL](0124-audit-39-blank-timezone-search-description-parsed-only-when-it-may-hold-the-url.md) (amends 0122, 0123)

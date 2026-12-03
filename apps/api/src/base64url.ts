@@ -19,3 +19,6 @@ export function fromBase64(text: string): Uint8Array<ArrayBuffer> {
 export function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
   return fromBase64(text.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(text.length / 4) * 4, "="));
 }
+
+/** A SHA-256 digest as `sha256Hex` writes it: 64 lowercase hex characters. */
+export const SHA256_HEX = /^[0-9a-f]{64}$/;

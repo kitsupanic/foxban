@@ -1,17 +1,17 @@
 import { Identifier, SESSION_REVOKED_CLOSE } from "@foxban/shared";
 import { z } from "zod";
+import { SHA256_HEX } from "./base64url";
 import { INTERNAL_SESSION_HASH_HEADER } from "./internal-headers";
 
 /** The internal route of BoardDO and PresenceDO that closes a user's sockets after a session was revoked (ADR 0082). */
 export const REVOKE_SESSIONS_PATH = "/internal/sessions/revoke";
 
-const SESSION_HASH = /^[0-9a-f]{64}$/;
-const SessionHash = z.string().regex(SESSION_HASH);
+const SessionHash = z.string().regex(SHA256_HEX);
 
 /** The session hash the Worker put on a socket upgrade, or undefined (an upgrade that carries none, or a malformed one, is treated as unattributed and closed by any revocation for its user). */
 export function sessionHashOf(headers: Headers): string | undefined {
   const value = headers.get(INTERNAL_SESSION_HASH_HEADER);
-  return value !== null && SESSION_HASH.test(value) ? value : undefined;
+  return value !== null && SHA256_HEX.test(value) ? value : undefined;
 }
 
 /** Close `userId`'s sockets opened with one of `sessionHashes`, or all of them except `exceptSessionHash`: exactly one of the two. */

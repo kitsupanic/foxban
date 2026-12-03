@@ -22,7 +22,10 @@ export function dueState(dueDate: string, today: string = localISODate()): DueSt
  * shifts a day in negative-offset timezones — always split instead. */
 export function parseDueDate(dueDate: string): Date {
   const [y, m, d] = dueDate.split("-").map(Number);
-  return new Date(y, m - 1, d);
+  // `new Date(99, …)` means 1999, so the year is set on its own.
+  const date = new Date(2000, 0, 1);
+  date.setFullYear(y, m - 1, d);
+  return date;
 }
 
 /** Badge text: "Sep 5", with the year only when it differs from the current one. */

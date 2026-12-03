@@ -21,6 +21,21 @@ function offset(node: Nodes, edge: "start" | "end"): number {
   return value;
 }
 
+/**
+ * False when `markdown` cannot hold `url` (or a URL starting with it), so its slow parse (seconds for a huge table) can
+ * be skipped. Besides the plain text, a URL can be spelled only with a character reference or with a backslash before
+ * one of its own punctuation characters. A bare `&` or `\` (a query string, an escaped `*`) spells nothing.
+ */
+function mayHold(markdown: string, url: string): boolean {
+  if (markdown.includes(url)) return true;
+  if (/&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);/.test(markdown)) return true;
+  for (let at = markdown.indexOf("\\"); at !== -1; at = markdown.indexOf("\\", at + 1)) {
+    const escaped = markdown[at + 1];
+    if (escaped !== undefined && /[!-/:-@[-`{-~]/.test(escaped) && url.includes(escaped)) return true;
+  }
+  return false;
+}
+
 export function removeAttachmentReferences(
   markdown: string,
   boardId: string,
@@ -29,8 +44,7 @@ export function removeAttachmentReferences(
   if (!markdown) return markdown;
 
   const target = `/boards/${boardId}/attachments/${attachmentId}`;
-  // Parsing is slow (seconds for a huge table), and most texts do not hold the URL. One can be spelled another way only with an entity or an escape.
-  if (!markdown.includes(target) && !/[&\\]/.test(markdown)) return markdown;
+  if (!mayHold(markdown, target)) return markdown;
   const tree = fromMarkdown(markdown, {
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],
@@ -119,8 +133,7 @@ export function rewriteAttachmentUrls(
   const idSet = new Set(attachmentIds);
   const prefix = `/boards/${sourceBoardId}/attachments/`;
   const destPrefix = `/boards/${destinationBoardId}/attachments/`;
-  // Parsing is slow, and most texts hold no such URL. One can be spelled another way only with an entity or an escape.
-  if (!markdown.includes(prefix) && !/[&\\]/.test(markdown)) return markdown;
+  if (!mayHold(markdown, prefix)) return markdown;
 
   const destinationOffsets = new Map<Nodes, { start: number; end: number }>();
 

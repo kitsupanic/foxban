@@ -181,7 +181,7 @@ export function useCardLabels(
   };
 }
 
-export type CardLabelsState = ReturnType<typeof useCardLabels>;
+type CardLabelsState = ReturnType<typeof useCardLabels>;
 
 const labelPalette = (selected: LabelColor, onSelect: (color: LabelColor) => void) => (
   <div className="label-palette" role="group" aria-label="Label color">

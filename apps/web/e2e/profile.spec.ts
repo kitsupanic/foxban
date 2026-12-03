@@ -831,3 +831,24 @@ test("account routes expand no workspace and the sidebar does not overflow", asy
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(601);
   }
 });
+
+test("Enter in a blank timezone search keeps the picked timezone", async ({ page }) => {
+  await signup(page, uniqueEmail("profile-tz-blank"), "Tz Blank");
+  await page.getByRole("link", { name: "Profile", exact: true }).click();
+  const tzSection = profileSection(page, "Preferences");
+  const tzTrigger = tzSection.getByRole("button", { name: "Timezone" });
+  const searchInput = page.getByRole("combobox", { name: "Search timezones" });
+
+  await tzTrigger.click();
+  await searchInput.fill("tokyo");
+  await searchInput.press("Enter");
+  await expect(tzTrigger).toContainText("Asia/Tokyo");
+
+  // Nothing typed: every zone matches, with Automatic first, so Enter picks none of them.
+  await tzTrigger.click();
+  await expect(searchInput).toHaveValue("");
+  await searchInput.press("Enter");
+  await expect(tzTrigger).toHaveAttribute("aria-expanded", "true");
+  await searchInput.press("Escape");
+  await expect(tzTrigger).toContainText("Asia/Tokyo");
+});
