@@ -369,7 +369,7 @@ function classifyPullRequestFailure(err: unknown): {
 /**
  * A board a card may move to: one the user opens as a member, Guest or workspace admin.
  * The operator term is left out on purpose, so an instance Admin's destinations are the
- * boards they hold, not every board (ADR 0096). The options list and the transfer share it.
+ * boards they hold, not every board. The options list and the transfer share it.
  * Its key when it is one, else null.
  */
 async function transferDestinationKey(env: Env, userId: string, destinationBoardId: string, sourceBoardId: string): Promise<string | null> {
@@ -625,7 +625,7 @@ const app = new Hono<AppEnv>()
     return c.json(toAuthUser(c.env, updatedUser));
   })
   .post("/me/avatar", requireAuth, async (c) => {
-    // Shares the attachment upload budget: each one is an R2 write and several D1 writes (ADR 0113).
+    // Shares the attachment upload budget: each one is an R2 write and several D1 writes.
     if (!(await underAuthLimit(c, `upload:${c.get("user").id}`))) return c.json({ error: "too many requests" } as const, 429);
     const contentType = normalizeAttachmentContentType(c.req.header("content-type"));
     if (!isPreviewableImageContentType(contentType)) {
@@ -1364,7 +1364,7 @@ const app = new Hono<AppEnv>()
   .get("/boards/:id/development", requireAuth, requireMember, async (c) => c.json(await boardClient(c.env, c.get("board").id).boardDevelopment()))
   // Development info (ADR 0064): the pull requests webhooks linked to this card. Readable with no GitHub call.
   .get("/boards/:id/cards/:cardId/development", requireAuth, requireMember, async (c) => {
-    // Adopting an old link (ADR 0041) calls GitHub, so it spends the caller's GitHub limit; a refused read still answers.
+    // Adopting an old link calls GitHub, so it spends the caller's GitHub limit; a refused read still answers.
     const development = await readCardDevelopment(c.env, c.get("board").id, c.req.param("cardId"), () => underAuthLimit(c, `github:${c.get("user").id}`));
     if (development === null) {
       return c.json({ code: "card_unavailable", error: "card not found or archived" } as const, 404);
@@ -1385,7 +1385,7 @@ const app = new Hono<AppEnv>()
     "/boards/:id/cards/:cardId/comments",
     requireAuth,
     requireMember,
-    // `<createdAt>:<id>` (ADR 0096): an older bare-id cursor is a 400, not a 500 from the board. 15 digits stay a safe integer, which the board requires.
+    // `<createdAt>:<id>`: an older bare-id cursor is a 400, not a 500 from the board. 15 digits stay a safe integer, which the board requires.
     zValidator("query", z.object({ before: z.string().max(128).regex(/^\d{1,15}:.+$/s).optional() })),
     async (c) =>
       c.json(await boardClient(c.env, c.get("board").id).cardComments(c.req.param("cardId"), c.req.valid("query").before ?? null)),

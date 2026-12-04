@@ -5,7 +5,7 @@ import { refreshConnectedRepos } from "../src/github-repos";
 import { OWNER, adminSession, github, installApp, repo, request, useFakeGitHub } from "./github-test-kit";
 
 /**
- * Audit 13: deliveries signed with a regenerated webhook secret fail until the Admin pastes it here, and GitHub does
+ * Deliveries signed with a regenerated webhook secret fail until the Admin pastes it here, and GitHub does
  * not retry them, so saving a new secret queues every connected repo for a backfill that reads back what they carried.
  */
 useFakeGitHub();
@@ -29,7 +29,7 @@ describe("replacing the webhook secret", () => {
     expect(await queued()).toEqual([501, 502]);
   });
 
-  // Audit 34: while the key was dead, the repairs its failures queued ran out of attempts and were dropped.
+  // While the key was dead, the repairs its failures queued ran out of attempts and were dropped.
   it("queues them too when the private key is replaced", async () => {
     const pem = (await loadInstanceGitHubApp(env))!.privateKey;
     expect((await patch(await adminSession(), { privateKey: pem })).status).toBe(200);
@@ -43,7 +43,7 @@ describe("replacing the webhook secret", () => {
 });
 
 describe("re-reading the connected repos", () => {
-  // Audit 34: events of a reinstalled App were dropped until this re-read learned its new installation.
+  // Events of a reinstalled App were dropped until this re-read learned its new installation.
   it("queues the repos listed under another installation, not the ones already under it", async () => {
     await env.DB.exec("UPDATE github_repos SET installation_id = 8 WHERE repo_id = 502");
     github.installations = [{ id: 8, account: OWNER, repos: [repo(501, "Fork-Org/one"), repo(502, "Fork-Org/two")] }];

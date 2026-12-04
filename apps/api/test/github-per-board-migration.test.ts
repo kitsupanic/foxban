@@ -5,7 +5,7 @@ import { ORIGIN } from "./http-kit";
 
 describe("per-board GitHub migration 0020", () => {
   it("drops the old bindings and connection states without touching the boards that held them", async () => {
-    // The database as it was while boards owned a repository (ADR 0041).
+    // The database as it was while boards owned a repository.
     // Plus 0033: today's signup, which this old database is signed up through, reads `released_emails`.
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name < "0020" || m.name.startsWith("0033_")));
     const signup = await SELF.fetch(`${ORIGIN}/auth/signup`, {

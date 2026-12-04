@@ -1301,7 +1301,7 @@ test("Add member dialog allows searching workspace members, displays candidate d
   await user1Page.goto(`/board/${boardKey}`);
   await expect(user1Page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
   await expect(user1Page.getByRole("button", { name: "Archived cards", exact: true })).toBeVisible();
-  // 9. Delayed candidates route assertion: reopening the dialog keeps the known list up while it refetches (ADR 0112)
+  // 9. Delayed candidates route assertion: reopening the dialog keeps the known list up while it refetches
   await ownerPage.route("**/boards/*/membership-candidates", async (route) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 300);

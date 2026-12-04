@@ -2539,7 +2539,7 @@ describe("BoardDO", () => {
     }
   });
 
-  it("closes a socket whose send fails with 1011 and still delivers the frame to the others (ADR 0091)", async () => {
+  it("closes a socket whose send fails with 1011 and still delivers the frame to the others", async () => {
     const board = "board-broadcast-failed-send";
     const a = await connect(board);
     const brokenOnMutation = await connect(board, "broken-mutation");
@@ -8017,7 +8017,7 @@ describe("BoardDO internal card transfer endpoints", () => {
     }>();
     expect(importData.receipt.taskNumber).toBe(2);
     expect(importData.existingReceipt).toBe(false);
-    // WebSocket client receives the imported card, not a whole-board snapshot (ADR 0116)
+    // WebSocket client receives the imported card, not a whole-board snapshot
     const received = await awaitMatching(
       destClient,
       (m): m is Extract<ServerMessage, { type: "card.imported" }> => m.type === "card.imported",
@@ -11354,7 +11354,7 @@ describe("transfer settlement on the source board", () => {
   });
 });
 
-describe("comment time migration (ADR 0098)", () => {
+describe("comment time migration", () => {
   it("floors comment times stored as fractions", async () => {
     const board = "comment-time-floor";
     const initial = await connect(board);
@@ -11382,7 +11382,7 @@ describe("comment time migration (ADR 0098)", () => {
   });
 });
 
-describe("lifecycle alarm and gate passes (audit 19)", () => {
+describe("lifecycle alarm and gate passes", () => {
   const alarmOf = (board: string) =>
     runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => state.storage.getAlarm());
   const isArchived = (message: ServerMessage): message is Extract<ServerMessage, { type: "cards.archived" }> => message.type === "cards.archived";

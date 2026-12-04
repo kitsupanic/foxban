@@ -719,7 +719,7 @@ export const CardImportedSchema = z.strictObject({
 const PositiveSafeInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
 /**
- * A pull request the per-board integration (ADR 0041) linked to a card by hand. Nothing writes
+ * A pull request the per-board integration linked to a card by hand. Nothing writes
  * these any more, but a card keeps its row until the Worker adopts it into development info
  * (ADR 0064), so it still travels with the card in a transfer. `revision` is the old link's identity.
  */

@@ -11,7 +11,7 @@ import { compressImage } from "./compress-image";
 import type { BoardEventObserver } from "./socket";
 
 /**
- * The attachment lifecycle on one board (ADRs 0027, 0028, 0035, 0069): owner tracking,
+ * The attachment lifecycle on one board (ADRs 0028, 0035, 0069): owner tracking,
  * stripping deleted embeds from open drafts, and upload with settlement. The core is
  * React-free and fed board events by `useBoardSocket` through `events`; the hooks at
  * the bottom are thin adapters.

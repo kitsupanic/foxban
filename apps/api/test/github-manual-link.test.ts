@@ -192,7 +192,7 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board, 1)).toEqual([expect.objectContaining({ number: 7, state: "merged" })]);
   });
 
-  // ADR 0107: the stored name is stale, so a URL naming it may mean another repo that took the name; never link the
+  // The stored name is stale, so a URL naming it may mean another repo that took the name; never link the
   // connected repo's pull request of that number instead.
   it("refuses a URL that names the connected repo's old name once the repo lives at another", async () => {
     const board = await newBoard();
@@ -207,7 +207,7 @@ describe("linking a pull request by hand", () => {
     expect(await pullRequestsOn(board)).toEqual([]);
   });
 
-  // ADR 0110: the stored name is stale after a quiet rename, so a URL with the new name is linked through the picked
+  // The stored name is stale after a quiet rename, so a URL with the new name is linked through the picked
   // repo, whose live name must match the URL.
   it("links a URL with a renamed repo's new name through the picked repo, and refuses another repo's URL", async () => {
     const board = await newBoard(2);
@@ -508,7 +508,7 @@ describe("a pull request linked by hand before this model", () => {
     }
   });
 
-  // ADR 0106: the stored name is stale after a rename; the old name now answers 404 (or another repo), so the link
+  // The stored name is stale after a rename; the old name now answers 404 (or another repo), so the link
   // must be read at the name GitHub gives the repo's id, not dropped.
   it("is read at its repo's live name after a rename, and adopted, not dropped", async () => {
     const board = await newBoard();

@@ -12,4 +12,4 @@ Theme switching added runtime state, storage behavior, and duplicated visual ver
 - ADR 0020 remains authoritative: dialogs, pickers, popups, focus restoration, and Escape ordering stay custom foxban behavior.
 
 ## Consequences
-ADR 0030's dual-theme decision is superseded. Existing `foxban-theme` storage is inert and ignored; application startup no longer depends on storage access. Visual and behavioral coverage exercises one application style while OS color-scheme checks continue to protect readable content.
+This replaces the earlier source-owned light and dark themes with a theme switch. Existing `foxban-theme` storage is inert and ignored; application startup no longer depends on storage access. Visual and behavioral coverage exercises one application style while OS color-scheme checks continue to protect readable content.

@@ -197,7 +197,7 @@ export async function handleGitHubWebhook(env: Env, request: Request, ctx: Pick<
   try {
     // A branch event reads GitHub up to three times in a row, which can pass the 10 s GitHub waits. It then hangs up,
     // and the runtime would cancel the unfinished writes and the repair; both are inside the promise held open here,
-    // so both still run (ADR 0113). `repairLater` never throws, so the answer below is the same either way.
+    // so both still run. `repairLater` never throws, so the answer below is the same either way.
     const work = (async () => {
       try {
         return await dispatch(env, app, event, payload);

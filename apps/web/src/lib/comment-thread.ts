@@ -4,7 +4,7 @@ import { composerLane, type AuthoredScope } from "./authored-operation";
 import { appendImageEmbed, uploadImageFor, type UploadImage } from "./image-upload";
 
 /**
- * The comment thread on one card (ADR 0015, 0043, 0060, 0069): the comment composer, the one-level
+ * The comment thread on one card (ADR 0043, 0060, 0069): the comment composer, the one-level
  * reply composer and the inline editor of an existing comment. Creation is an authored operation
  * per composer, one lineage each: the entity id is chosen at submit and survives retries, and
  * acceptance is the only thing that clears a draft. An edit is a third one, which also keeps its
@@ -153,7 +153,7 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
 
   // `authorId` and the timestamps ride the wire: the DO is identity-blind and
   // rebroadcasts frames verbatim, so a server stamp would not reach peers until
-  // their next snapshot (ADR 0015).
+  // their next snapshot.
   const createMessage = (mutationId: string, { entityId, authorId, parentCommentId, body }: CommentSent): ClientMessage => ({
     type: "comment.create",
     mutationId,

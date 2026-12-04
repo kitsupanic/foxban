@@ -114,7 +114,7 @@ function containsYouTubeParagraph(nodes: readonly MdNode[], tight = false): bool
 }
 
 // Bounded by the characters it holds, since a key is a whole description (up to 100 KB). Must exceed the
-// largest board's descriptions (8 MiB escaped since ADR 0100; boards saved before may hold up to 16 MiB):
+// largest board's descriptions (8 MiB escaped since the bound began counting escaped JSON; boards saved before may hold up to 16 MiB):
 // a full clear mid-render re-parses every card on each pass.
 export const YOUTUBE_CACHE_CHAR_LIMIT = 16 * 1024 * 1024;
 const youTubeCache = new Map<string, boolean>();

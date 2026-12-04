@@ -151,7 +151,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 320, height: 740 
 }
 
 for (const control of ["chip", "picker"]) {
-  test(`audit 5: one ${control} removal clears concurrent duplicate assignments and survives reconnect`, async ({ page }) => {
+  test(`one ${control} removal clears concurrent duplicate assignments and survives reconnect`, async ({ page }) => {
     let duplicateNextAssignment = true;
     let acceptedAssignments = 0;
     let acceptedRemovals = 0;

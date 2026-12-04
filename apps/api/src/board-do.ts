@@ -776,7 +776,7 @@ const MIGRATIONS: MigrationStep[][] = [
     addColumnIfNotExists("attachment_cleanup", "size", "INTEGER"),
   ],
   [
-    // Comment times are whole milliseconds since ADR 0098; rows stored before then may be fractional and break the comment cursor.
+    // Comment times are now whole milliseconds; rows stored before that may be fractional and break the comment cursor.
     `UPDATE comments SET created_at = CAST(created_at AS INTEGER) WHERE created_at <> CAST(created_at AS INTEGER)`,
     `UPDATE comments SET updated_at = CAST(updated_at AS INTEGER) WHERE updated_at <> CAST(updated_at AS INTEGER)`,
   ],

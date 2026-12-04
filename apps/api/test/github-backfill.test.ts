@@ -930,7 +930,7 @@ describe("the cap of 100 key-naming pull requests per repo", () => {
   });
 });
 
-/** Audit 12: a resumed run, the caps and an oversize branch must not lose repair targets or fail the repo. */
+/** A resumed run, the caps and an oversize branch must not lose repair targets or fail the repo. */
 describe("a backfill resumed after its lists changed between drains", () => {
   it("still reads a pull request that moved up a page and was updated since the last drain", async () => {
     await env.DB.exec("DELETE FROM github_backfill_queue");

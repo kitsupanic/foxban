@@ -47,7 +47,7 @@ export async function handleBranchEvent(env: Env, app: InstanceApp, event: strin
   if (boards.size === 0) return false;
 
   // `installationId` is the connected repo's own (the caller checked the event came from it). The token is scoped to
-  // this repo but still reads any public repo, so the repo is read by id (ADR 0106): a late or redelivered event's
+  // this repo but still reads any public repo, so the repo is read by id: a late or redelivered event's
   // name may be stale (renamed, and a public repo took the name), and reading by it would show, or delete, the wrong branch.
   const observedAt = Date.now();
   const token = await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, [repository.id]);

@@ -987,7 +987,7 @@ test("an image whose edit editor unmounted mid-upload lands in the edit draft on
   expect(closed.getState().editingCommentId).toBeNull();
 });
 
-// Audit 35: the failed reply's Retry and Discard render under its thread's root, so without the root nobody could clear it.
+// The failed reply's Retry and Discard render under its thread's root, so without the root nobody could clear it.
 test("a reply refused because its thread was deleted becomes the orphaned reply and leaves nothing hidden", () => {
   const root = comment("c1", "Root");
   const other = comment("c2", "Other");

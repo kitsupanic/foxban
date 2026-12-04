@@ -19,7 +19,7 @@ const IMAGE_ACCEPT = ATTACHMENT_POLICY.previewableImageContentTypes.join(",");
 
 /**
  * The Markdown composing surface shared by the card description and card
- * comments (ADR 0013, ADR 0015): a textarea plus formatting toolbar, with
+ * comments (ADR 0013): a textarea plus formatting toolbar, with
  * paste-to-upload for images. The draft lives in the caller — this component
  * owns only the editing affordances.
  */
