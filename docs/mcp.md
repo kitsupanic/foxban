@@ -34,7 +34,7 @@ node apps/api/scripts/mcp-client.mjs call list_boards '{}'
 
 Each request carries one JSON-RPC message: a batch (a JSON array) is answered `400` with error `-32600`, since the 2025-06-18 MCP revision dropped batching.
 
-`/mcp` answers `403` unless the request's host is the configured MCP host: `MCP_API_ORIGIN`, or `APP_ORIGIN` when that is unset, or the request's own host when both are. Behind a proxy, where `APP_ORIGIN` is the proxy's public host and the Worker sees another one (such as its `workers.dev` address), set `MCP_API_ORIGIN` in `.env.deploy` to the host the Worker sees; the deploy passes it through like `APP_ORIGIN`.
+`/mcp` answers `403` unless the request's host is the configured MCP host: `MCP_API_ORIGIN`, or `APP_ORIGIN` when that is unset, or the request's own host when both are. Behind a proxy, where `APP_ORIGIN` is the proxy's public host and the Worker sees another one (such as its `workers.dev` address), set `MCP_API_ORIGIN` in `.env.deploy` to the host the Worker sees; the deploy passes it through like `APP_ORIGIN`. Behind such a proxy every request reaches Cloudflare from the proxy's address, so all clients share one per-IP sign-in limit (30 a minute): anyone who sends that many login requests closes login, signup, password changes and credential issuing for everyone until the minute passes. Put the domain on Cloudflare (`CUSTOM_DOMAIN`) to avoid it (ADR 0128).
 
 ## Scopes and tools
 

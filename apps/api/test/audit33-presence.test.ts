@@ -1,6 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { VISIBLE_TO_VIEWERS_SQL } from "../src/presence-do";
+import { VIEWERS_OF_SUBJECTS_SQL, VISIBLE_TO_VIEWERS_SQL } from "../src/presence-do";
 
 /**
  * Audit 33, presence: a snapshot reads a workspace's members once, not once per board, and still shows exactly the
@@ -58,6 +58,18 @@ describe("who a presence snapshot shows", () => {
     // Several viewers at once: each pair once, as alone.
     const { results } = await read("pb", "qb", "qc");
     expect(results.map((row) => `${row.viewer} ${row.id}`).sort()).toEqual([...open.map((id) => `pb ${id}`), "qb qa", "qb qb"]);
+  });
+
+  it("sends live updates to exactly the viewers a snapshot shows the person to", async () => {
+    // The fixtures above: a Workspace board with a guest, a board whose creator left, a Private board with a guest and an ungranted member.
+    const everyone = JSON.stringify(["pa", "pb", "pc", "pg", "pr", "qa", "qb", "qc", "qg"]);
+    const snapshot = await env.DB.prepare(VISIBLE_TO_VIEWERS_SQL).bind(everyone).all<{ viewer: string; id: string }>();
+    const live = await env.DB.prepare(VIEWERS_OF_SUBJECTS_SQL).bind(everyone, everyone).all<{ subject: string; id: string }>();
+    const shown = snapshot.results.map((row) => `${row.viewer} sees ${row.id}`).sort();
+    expect(live.results.map((row) => `${row.id} sees ${row.subject}`).sort()).toEqual(shown);
+    // The Private board's branch decides something here: the guest sees its granted members and not the ungranted one.
+    expect(shown).toContain("qg sees qb");
+    expect(shown).not.toContain("qg sees qc");
   });
 
   it("reads a workspace's members once for a viewer, not once per board", async () => {

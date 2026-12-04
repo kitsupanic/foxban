@@ -229,6 +229,26 @@ describe("a creation that must not store anything", () => {
     expect((await status(admin)).app).toBeNull();
   });
 
+  it("redirects to the error page, state cookie kept, when the session ended while the Admin was on GitHub, and the same URL finishes after signing in", async () => {
+    const admin = await session(true);
+    const github = fakeGitHub();
+    try {
+      const start = await (await request("POST", "/github-app/manifest", {}, admin)).json<ManifestStart>();
+      const state = stateOf(start);
+      const callback = `/auth/github-app/manifest/callback?code=good-code&state=${state}`;
+      const signedOut = await request("GET", callback, undefined, `__Host-github_app_manifest_state=${state}`);
+      expect(signedOut.status).toBe(302);
+      expect(signedOut.headers.get("location")).toBe(`${APP_ORIGIN}/account-github?githubApp=error`);
+      expect(signedOut.headers.get("set-cookie") ?? "").not.toContain("github_app_manifest_state");
+      expect(github.calls).toEqual([]);
+
+      const signedIn = await request("GET", callback, undefined, `${admin}; __Host-github_app_manifest_state=${state}`);
+      expect(signedIn.headers.get("location")).toBe(`${APP_ORIGIN}/account-github?githubApp=created`);
+    } finally {
+      github.restore();
+    }
+  });
+
   it("is refused for a regular user even with a valid state", async () => {
     const admin = await session(true);
     const user = await session(false);

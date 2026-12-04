@@ -336,6 +336,15 @@ async function afterFailure(env: Env, claimed: { repoId: number; attempts: numbe
   return "next";
 }
 
+/**
+ * A drain claims at most this many repos. The other budgets count subrequests, GitHub calls, bytes and time, but the free
+ * plan also allows only 50 D1 queries per invocation, and past it every D1 call throws, the one that would end the run included.
+ * A repo costs up to 9: three to claim it, a rename, the board keys, the two route reads, and the write that ends its run
+ * (two after a failure). Four repos and the App read are 37, which leaves room for the webhook delivery a drain may share
+ * its invocation with. The rest of the queue waits for the next drain, two minutes on (ADR 0128).
+ */
+const REPOS_PER_DRAIN = 4;
+
 /** Runs due repos from the queue until it is empty or this invocation's budget is spent. Never throws. */
 export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = BYTE_BUDGET): Promise<void> {
   try {
@@ -343,7 +352,7 @@ export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = B
     if (!app) return;
     const started = Date.now();
     const budget: Budget = { ops: 0, ceiling, bytes: 0, byteCap, github: 0, started };
-    while (Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap && budget.github < GITHUB_CALLS - 2) {
+    for (let claims = 0; claims < REPOS_PER_DRAIN && Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap && budget.github < GITHUB_CALLS - 2; claims++) {
       const claimed = await claim(env, Date.now());
       if (claimed === null) return;
       if (claimed === "gone") continue;

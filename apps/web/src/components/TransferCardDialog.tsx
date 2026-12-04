@@ -226,7 +226,7 @@ export function TransferCardDialog({
 
         {isDirty && !hasLinksOrSubtasks && (
           <div className="mt-3 rounded-md bg-warning/10 p-2.5 text-xs text-warning">
-            Save or discard title and description changes before transferring.
+            Save or discard this card's unsaved drafts before transferring.
           </div>
         )}
 

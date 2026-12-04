@@ -65,7 +65,9 @@ const SignupSchema = z.object({
   // compared against a stored one, never parsed.
   invite: z.string().max(256).optional(),
 });
-const LoginSchema = z.object({ email: EmailSchema, password: PasswordSchema.min(1) });
+// Login only looks the address up, so it checks no format: a GitHub signup keeps GitHub's verified address as it is,
+// and one `z.email()` refuses (`first~last@example.com`) must still sign in with the password it set (ADR 0128).
+const LoginSchema = z.object({ email: z.string().trim().toLowerCase().max(254), password: PasswordSchema.min(1) });
 const EmailChangeSchema = z.object({
   email: EmailSchema,
   currentPassword: PasswordSchema.min(1),
