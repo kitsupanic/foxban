@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
 
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, PASSWORD, cookieOf, request } from "./http-kit";
 
 /**
  * Account routes. PATCH /me { githubLogin: null } ends the other sessions, revokes the agent credentials and closes
@@ -11,21 +12,10 @@ import { firstWorkspaceId } from "./first-workspace";
  * nothing (the linked case is in agent-credentials.test.ts and session-revocation.test.ts). POST /me/agent-credentials
  * bounds and validates its body as the other JSON routes do.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-function request(path: string, method: string, body?: unknown, cookie?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
 
 /** An account that never linked GitHub, with two sessions, a board and an agent credential for it. */
 async function unlinkedAccount() {

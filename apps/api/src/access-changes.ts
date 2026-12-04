@@ -80,8 +80,14 @@ export const ACCESS_CONFLICT = { error: "access change conflict", code: "access_
 const PARTICIPANT_CALL_TIMEOUT_MS = 5_000;
 const FOREGROUND_BUDGET_MS = 20_000;
 const RECOVERY_PASS_BUDGET_MS = 20_000;
-const RECOVERY_OPERATION_LIMIT = 20;
-const RECOVERY_CONCURRENCY = 4;
+/**
+ * Operations one cron pass drives, sized so the whole minute-cron invocation stays under the free plan's 50 D1 queries
+ * (a batch counts as one; past them every D1 call throws). Its other D1 calls: this pass's select and three prunes, the
+ * session sweep (1, plus up to 4 for the revocation's twice-tried reads) and the credential prune (1): 10. One operation
+ * driven from `preparing` to notified takes 14, a board delete 15 (17 when its commit batch fails and is aborted), whatever its board count,
+ * plus one more visibility read per ~75 recipients past the first 75. 10 + 2 x 17 = 44 leaves 6; a third would not fit.
+ */
+const RECOVERY_OPERATION_LIMIT = 2;
 const PARTICIPANT_CONCURRENCY = 4;
 /**
  * Bound parameters D1 accepts in one statement, kept well under the documented cap:
@@ -1827,7 +1833,8 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
         // Best effort: the row is simply retried first next pass.
       }
     };
-    await mapChunks(results, RECOVERY_CONCURRENCY, async (operation) => {
+    // Rows past the limit are not read, so they keep their place at the front for the next pass.
+    await Promise.all(results.map(async (operation) => {
       try {
         await driveOperation(env, operation, Budget.until(deadline));
       } catch (error) {
@@ -1836,7 +1843,7 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
       // Every visited row goes to the back, completed ones too: a notification that keeps failing is
       // swallowed inside driveOperation, so "completed" does not mean the row left the queue.
       await deferOperation(operation.id);
-    });
+    }));
   }
   // Housekeeping goes last: a database error here must never keep stuck operations from being recovered.
   try {

@@ -1,13 +1,13 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ORIGIN } from "./http-kit";
 
 /**
  * The per-board GitHub integration (ADR 0041) is gone (ADR 0064): its routes are no
  * longer part of the Worker, and a board carries no repository of its own. Everything
  * goes through the real Worker, as a signed-in board owner would.
  */
-const ORIGIN = "https://foxban.test";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);

@@ -1,12 +1,11 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ORIGIN, PASSWORD } from "./http-kit";
 
 /**
  * Audit 26: a signup with an invite for a listed admin address that already has an account claims and inserts
  * nothing. Audit 32: it is refused as any taken address is, 409 with a spendable invite and 403 with a bad one.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);

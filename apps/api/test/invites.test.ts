@@ -2,6 +2,7 @@ import { SELF, applyD1Migrations, createExecutionContext, env } from "cloudflare
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/auth";
 import worker from "../src/index";
+import { ORIGIN, PASSWORD, cookieOf as sessionCookie } from "./http-kit";
 
 /**
  * Invite-gated signup driven through the real Worker, like auth.test.ts: admin
@@ -14,9 +15,6 @@ beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-const PASSWORD = "correct horse battery";
-const ORIGIN = "https://foxban.test";
-
 type InviteRow = {
   /** The invite's hash: the table holds no token (ADR 0085). */
   id: string;
@@ -25,12 +23,6 @@ type InviteRow = {
   usedBy: string | null;
   usedAt: number | null;
 };
-
-function sessionCookie(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no Set-Cookie header");
-  return header.split(";")[0]!;
-}
 
 function request(method: string, path: string, body?: unknown, cookie?: string): Promise<Response> {
   return SELF.fetch(`${ORIGIN}${path}`, {

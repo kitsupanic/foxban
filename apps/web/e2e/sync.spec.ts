@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page, type Request } from "@playwright/test";
 import {
   addCard,
   addColumn,
@@ -35,6 +35,9 @@ declare global {
     __frameHold: FrameHold;
   }
 }
+/** Past the longest jittered reconnect delay (8s × 1.5 in access-attempt.ts): any retry still scheduled has fired. */
+const RECONNECT_WINDOW_MS = 30_000;
+
 /** A signed-up user in its own browser context (own cookie jar). */
 async function newUser(browser: Browser, suffix: string): Promise<{ page: Page; email: string }> {
   const context = await browser.newContext();
@@ -167,12 +170,20 @@ test("a non-member gets the not-a-member state and stops reconnecting", async ({
   const boardName = `Private ${Date.now()}`;
   const boardId = await createBoard(owner.page, boardName);
 
+  // Faked before the board loads, so every retry and refetch timer it schedules can be run on demand.
+  await stranger.page.clock.install();
   await stranger.page.goto(`/board/${boardId}`);
 
   await expectBoardAccessDenied(stranger.page, boardName);
   // The denial is terminal: after the retry budget would have elapsed, the UI is
   // still the denial and never flips back to a board or a reconnect banner.
-  await stranger.page.waitForTimeout(3_000);
+  // Every timer that comes due fires, then any request it sent is let finish.
+  const inFlight = new Set<Request>();
+  stranger.page.on("request", (request) => inFlight.add(request));
+  stranger.page.on("requestfinished", (request) => inFlight.delete(request));
+  stranger.page.on("requestfailed", (request) => inFlight.delete(request));
+  await stranger.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect.poll(() => inFlight.size).toBe(0);
   await expectBoardAccessDenied(stranger.page, boardName);
   await expect(stranger.page.getByRole("button", { name: "Add column", exact: true })).toHaveCount(0);
   await expect(stranger.page.getByText("reconnecting…")).toHaveCount(0);
@@ -195,6 +206,7 @@ test("circuit breaker stops reconnecting after 3 attempts without a valid snapsh
     // and client drops the socket before receiving a valid snapshot.
     ws.send(JSON.stringify({ type: "snapshot", invalidField: true }));
   });
+  await owner.page.clock.install();
   await owner.page.goto(`/board/${boardKey}`);
 
   // Assert Could not connect is visible and circuit breaker trips
@@ -203,8 +215,9 @@ test("circuit breaker stops reconnecting after 3 attempts without a valid snapsh
   expect(connectionAttempts).toBe(3);
   const finalAttemptsBeforeRetry = connectionAttempts;
 
-  // Wait beyond the reconnect window to ensure attempts have stopped
-  await owner.page.waitForTimeout(3_000);
+  // Run every timer due within the reconnect window: no attempt was still scheduled.
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
   expect(connectionAttempts).toBe(3);
 
   // Click Retry: restarts attempt budget
@@ -216,7 +229,8 @@ test("circuit breaker stops reconnecting after 3 attempts without a valid snapsh
   await expect(couldNotConnect).toBeVisible();
 
   // Verify no further attempts occur past the new budget
-  await owner.page.waitForTimeout(3_000);
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
   expect(connectionAttempts).toBe(6);
   await owner.page.context().close();
 });
@@ -289,6 +303,7 @@ test("circuit breaker stops reconnect loop when valid snapshot is followed by im
     ws.close();
   });
 
+  await owner.page.clock.install();
   await owner.page.goto(`/board/${boardKey}`);
 
   // Assert Could not connect is visible after circuit breaker stops
@@ -298,8 +313,9 @@ test("circuit breaker stops reconnect loop when valid snapshot is followed by im
   // Assert exactly three total attempts occurred
   expect(connectionAttempts).toBe(3);
 
-  // Wait beyond the reconnect window to verify no fourth attempt occurs
-  await owner.page.waitForTimeout(3_000);
+  // Run every timer due within the reconnect window to verify no fourth attempt occurs
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
   expect(connectionAttempts).toBe(3);
 
   await owner.page.context().close();
@@ -318,6 +334,8 @@ test("a peer mutation accepted between an optimistic mutation and its own frame 
   const boardKey = await createBoard(alice.page, boardName);
   await inviteMember(alice.page, boardName, bob.email);
 
+  // Faked before the board loads, so the pending-mutation rollback timer can be run on demand.
+  await alice.page.clock.install();
   await alice.page.goto(`/board/${boardKey}`);
   await expect(alice.page.getByRole("button", { name: "Add column", exact: true })).toBeVisible();
   await addColumn(alice.page, "Race");
@@ -381,7 +399,7 @@ test("a peer mutation accepted between an optimistic mutation and its own frame 
 
   // Past the 5s pending-mutation rollback window: Alice's echo settled her cache
   // instead of her optimistic rename being reverted to Bob's value.
-  await alice.page.waitForTimeout(6_000);
+  await alice.page.clock.fastForward(6_000);
   await expect(
     aliceColumn.getByRole("button", { name: "Rename column Alice Wins", exact: true }),
   ).toBeVisible();

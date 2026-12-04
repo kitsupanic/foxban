@@ -88,9 +88,14 @@ const NO_LIFECYCLE_CHANGES: ApplyResult = { archivedCards: [], purgedCardIds: []
  */
 export const REBALANCE_KEY_LENGTH = 40;
 
+/** A list some position keys landed in, and the keys written there. */
+type KeyedList = { table: "cards" | "columns"; where: string; args: string[]; written: string[]; id: string };
+
+/** The active cards of a column, where card `id` was written with these keys. */
+export const inColumn = (columnId: string, written: string[], id: string): KeyedList => ({ table: "cards", where: "column_id = ? AND archived_at IS NULL", args: [columnId], written, id });
+
 /** The list a mutation's position keys landed in, and the keys it wrote there; null when it wrote none. */
-function keyedList(message: ClientMessage): { table: "cards" | "columns"; where: string; args: string[]; written: string[]; id: string } | null {
-  const inColumn = (columnId: string, written: string[], id: string) => ({ table: "cards" as const, where: "column_id = ? AND archived_at IS NULL", args: [columnId], written, id });
+function keyedList(message: ClientMessage): KeyedList | null {
   switch (message.type) {
     case "card.create":
     case "card.move":
@@ -98,6 +103,9 @@ function keyedList(message: ClientMessage): { table: "cards" | "columns"; where:
       return inColumn(message.columnId, [message.position], message.id);
     case "card.finish":
       return inColumn(message.columnId, [message.position, ...message.children.map((child) => child.position)], message.id);
+    case "subtask.create":
+      // The board chose the column (`placementFor`), so the list is the one the new card landed in.
+      return { table: "cards", where: "column_id = (SELECT column_id FROM cards WHERE id = ?) AND archived_at IS NULL", args: [message.id], written: [message.position], id: message.id };
     case "column.create":
     case "column.move":
       return { table: "columns", where: "1", args: [], written: [message.position], id: message.id };
@@ -107,13 +115,13 @@ function keyedList(message: ClientMessage): { table: "cards" | "columns"; where:
 }
 
 /**
- * Rewrites the active cards of the column (or the columns of the board) the
- * mutation just wrote a long key into, in the order they already have and with
- * evenly spaced keys. Archived cards keep theirs: restore brings its own.
+ * Rewrites the active cards of the column (or the columns of the board) a long
+ * key was just written into, in the order they already have and with evenly
+ * spaced keys. Archived cards keep theirs: restore brings its own. A mutation's
+ * list comes from `keyedList`; a transfer import passes its column's.
  * Returns the rewritten keys for the frame that tells peers, or null when it wrote none.
  */
-function rebalanceLongKeys(sql: SqlStorage, message: ClientMessage): PositionsRebalanced | null {
-  const list = keyedList(message);
+export function rebalanceLongKeys(sql: SqlStorage, list: KeyedList | null): PositionsRebalanced | null {
   if (!list?.written.some((key) => key.length > REBALANCE_KEY_LENGTH)) return null;
   const rows = sql.exec<{ id: string }>(`SELECT id FROM ${list.table} WHERE ${list.where} ORDER BY position, id`, ...list.args).toArray();
   if (!rows.some((row) => row.id === list.id)) return null; // a stale move of a card or column that is gone wrote nothing
@@ -142,7 +150,8 @@ export function runMutation(
   return {
     activities: skipActivities ? [] : insertActivities(sql, drafts, context.actorId, now),
     heldRoutes: heldRoutes ?? { pullRequests: [], branches: [] },
-    rebalanced: rebalanceLongKeys(sql, message),
+    // A replay wrote no key.
+    rebalanced: skipActivities ? null : rebalanceLongKeys(sql, keyedList(message)),
     ...changes,
   };
 }

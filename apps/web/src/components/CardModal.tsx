@@ -384,7 +384,9 @@ export function CardModal({
     setDueSeen(card.dueDate);
     setDueDraft(card.dueDate ?? "");
   }
+  // Chrome takes a five- or six-digit year the server refuses: the field returns to the card's date instead.
   const commitDue = (value: string) => {
+    if (value !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return setDueDraft(card.dueDate ?? "");
     if (value !== (card.dueDate ?? "")) schedule(value);
   };
   // Closing the card unmounts the field without a blur, so the draft left in it is sent then.
@@ -731,6 +733,7 @@ export function CardModal({
           <Input
             id={`card-due-date-${card.id}`}
             type="date"
+            max="9999-12-31"
             value={dueDraft}
             onChange={(event) => {
               const value = event.target.value;

@@ -2,9 +2,9 @@ import { useId, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { allBoardsQuery, createBoardRequest, type Board } from "../lib/boards";
+import { allBoardsQuery, createBoardRequest, refreshBoardLists, type Board } from "../lib/boards";
 import { restoreFocusSoon } from "../lib/focus";
-import { workspacesQuery, type WorkspaceSummary } from "../lib/workspaces";
+import { requestFailureText, workspacesQuery, type WorkspaceSummary } from "../lib/workspaces";
 import { AppShell } from "./AppShell";
 import { BoardCreateDialog } from "./BoardCreateDialog";
 import { BoardRow } from "./BoardListPage";
@@ -33,10 +33,13 @@ export function HomePage() {
     onSuccess: async (created) => {
       setCreatingBoard(null);
       setSuccess("Board created.");
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ["boards", created.workspaceId] }), queryClient.invalidateQueries({ queryKey: ["boards", "all"] }), queryClient.invalidateQueries({ queryKey: ["workspaces"] })]);
+      await refreshBoardLists(queryClient, created.workspaceId);
       restoreFocusSoon(newBoardTrigger.current);
     },
-    onError: () => setSuccess(null),
+    onError: (_error, { targetWorkspaceId }) => {
+      setSuccess(null);
+      void refreshBoardLists(queryClient, targetWorkspaceId);
+    },
   });
   const closeCreateBoard = () => {
     if (createBoard.isPending) return;
@@ -55,7 +58,7 @@ export function HomePage() {
       breadcrumb="Home"
       overlayOpen={creatingBoard !== null || creatingWorkspace}
       overlays={<>
-        {creatingBoard && <BoardCreateDialog workspaceName={creatingBoard.name} defaultAccessMode={creatingBoard.defaultBoardAccess} isPending={createBoard.isPending} error={createBoard.error?.message ?? null} onCancel={closeCreateBoard} onCreate={(name, key, icon, color, accessMode) => { if (!createBoard.isPending) createBoard.mutate({ targetWorkspaceId: creatingBoard.id, name, key, icon, color, accessMode }); }} />}
+        {creatingBoard && <BoardCreateDialog workspaceName={creatingBoard.name} defaultAccessMode={creatingBoard.defaultBoardAccess} isPending={createBoard.isPending} error={createBoard.error ? requestFailureText(createBoard.error) : null} onCancel={closeCreateBoard} onCreate={(name, key, icon, color, accessMode) => { if (!createBoard.isPending) createBoard.mutate({ targetWorkspaceId: creatingBoard.id, name, key, icon, color, accessMode }); }} />}
         {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
       </>}
     >

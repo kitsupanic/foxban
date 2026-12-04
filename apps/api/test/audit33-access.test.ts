@@ -1,7 +1,8 @@
-import { SELF, applyD1Migrations, createExecutionContext, env } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, post } from "./http-kit";
 
 /**
  * Audit 33, access changes: a reservation whose response is lost, or that a concurrent request with the same attempt
@@ -10,16 +11,6 @@ import { firstWorkspaceId } from "./first-workspace";
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-const ORIGIN = "https://foxban.test";
-
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
-    body: JSON.stringify(body),
-  });
-}
 
 /** An Operator (`@foxban.test` signs up as an admin, see admin-signups.ts). */
 async function signup(): Promise<{ cookie: string; id: string }> {

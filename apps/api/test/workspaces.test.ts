@@ -1,10 +1,6 @@
-import { SELF, applyD1Migrations, env } from "cloudflare:test";
+import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-
-const ORIGIN="https://foxban.test",PASSWORD="correct horse battery";
-const cookie=(response:Response)=>response.headers.get("set-cookie")!.split(";")[0]!;
-const request=(path:string,method:string,body?:unknown,session?:string)=>SELF.fetch(ORIGIN+path,{method,headers:{...(body===undefined?{}:{"content-type":"application/json"}),...(session?{cookie:session}:{})},body:body===undefined?undefined:JSON.stringify(body)});
-async function signup(email:string,invite?:string){const response=await request("/auth/signup","POST",{email,name:email.split("@")[0],password:PASSWORD,...(invite?{invite}:{})});expect(response.status).toBe(200);return cookie(response);}
+import { request, signup } from "./http-kit";
 
 beforeAll(async()=>{await applyD1Migrations(env.DB,env.TEST_MIGRATIONS);});
 

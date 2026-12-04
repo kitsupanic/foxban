@@ -15,8 +15,8 @@ import {
 } from "../lib/access-attempt";
 import { clearBoardAccessCaches } from "../lib/board-cache";
 import { meQuery } from "../lib/auth";
-import { boardRequestError, boardsQuery, createBoardRequest, type Board } from "../lib/boards";
-import { BOARD_ACCESS, boardAccessChoice, workspaceQuery, type BoardAccessMode } from "../lib/workspaces";
+import { boardRequestError, boardsQuery, createBoardRequest, refreshBoardLists, type Board } from "../lib/boards";
+import { BOARD_ACCESS, boardAccessChoice, requestFailureText, workspaceQuery, type BoardAccessMode } from "../lib/workspaces";
 import { restoreFocusSoon } from "../lib/focus";
 import { AppShell } from "./AppShell";
 import { BoardAppearanceIcon } from "./BoardAppearanceFields";
@@ -54,10 +54,13 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
     onSuccess: async (created) => {
       setCreatingBoard(null);
       setSuccess("Board created.");
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ["boards", created.workspaceId] }), queryClient.invalidateQueries({ queryKey: ["boards", "all"] }), queryClient.invalidateQueries({ queryKey: ["workspaces"] })]);
+      await refreshBoardLists(queryClient, created.workspaceId);
       restoreFocusSoon(newBoardButtonRef.current);
     },
-    onError: () => setSuccess(null),
+    onError: (_error, { targetWorkspaceId }) => {
+      setSuccess(null);
+      void refreshBoardLists(queryClient, targetWorkspaceId);
+    },
   });
 
   const closeMove = () => {
@@ -80,7 +83,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
       boardActionsTriggerRef.current = null;
       restoreFocusSoon(newBoardButtonRef.current);
     }
-    void Promise.all([queryClient.invalidateQueries({ queryKey: ["boards", workspaceId] }), queryClient.invalidateQueries({ queryKey: ["boards", "all"] }), queryClient.invalidateQueries({ queryKey: ["workspaces"] })]);
+    void refreshBoardLists(queryClient, workspaceId);
   };
 
   const deleteBoard = useMutation({
@@ -94,6 +97,8 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
           sendAccessChange(`/boards/${encodeURIComponent(board.id)}?operationId=${encodeURIComponent(attempt.operationId)}`, "DELETE"),
       ),
     onError: (error) => {
+      // A delete whose answer was lost may have landed: the lists show it.
+      void refreshBoardLists(queryClient, workspaceId);
       // A refusal is worth naming; a server or transport failure leaves the
       // outcome unknown and is reported as a retryable failure.
       if (error instanceof AccessRequestError && error.status === 403) setDeleteError("You no longer have permission to delete this board.");
@@ -222,7 +227,7 @@ export function BoardListPage({ workspaceId }: { workspaceId: string }) {
       workspace={workspace.data}
       overlayOpen={Boolean(deletingBoard || editingBoard || addingMemberBoard || movingBoard || creatingBoard)}
       overlays={<>
-        {creatingBoard && <BoardCreateDialog workspaceName={workspace.data?.name} defaultAccessMode={creatingBoard.defaultAccessMode} isPending={createBoard.isPending} error={createBoard.error?.message ?? null} onCancel={() => { if (createBoard.isPending) return; setCreatingBoard(null); createBoard.reset(); restoreFocusSoon(newBoardButtonRef.current); }} onCreate={(name, key, icon, color, accessMode) => { if (!createBoard.isPending) createBoard.mutate({ targetWorkspaceId: creatingBoard.workspaceId, name, key, icon, color, accessMode }); }} />}
+        {creatingBoard && <BoardCreateDialog workspaceName={workspace.data?.name} defaultAccessMode={creatingBoard.defaultAccessMode} isPending={createBoard.isPending} error={createBoard.error ? requestFailureText(createBoard.error) : null} onCancel={() => { if (createBoard.isPending) return; setCreatingBoard(null); createBoard.reset(); restoreFocusSoon(newBoardButtonRef.current); }} onCreate={(name, key, icon, color, accessMode) => { if (!createBoard.isPending) createBoard.mutate({ targetWorkspaceId: creatingBoard.workspaceId, name, key, icon, color, accessMode }); }} />}
         {deletingBoard && <BoardDeleteDialog boardName={deletingBoard.name} isPending={deleteBoard.isPending} retainedPending={pendingDeleteIds.has(deletingBoard.id)} statusUnknown={deleteTracking.statusUnavailable || deleteTracking.unreachable} onCheckStatus={deleteTracking.unreachable ? undefined : deleteTracking.checkStatus} error={deleteError} onCancel={handleCancelDelete} onConfirm={handleConfirmDelete} />}
         {editingBoard && <BoardEditDialog board={editingBoard} isPending={updateBoard.isPending} error={editError} onCancel={handleCancelEdit} onSave={handleSaveEdit} />}
         {addingMemberBoard && <BoardAddMemberDialog board={addingMemberBoard} currentUserId={user?.id} onClose={handleCloseAddMember} onSuccess={({ name }) => handleAddMemberSuccess(name)} />}

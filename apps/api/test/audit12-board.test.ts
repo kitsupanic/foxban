@@ -6,6 +6,7 @@ import { runMutation } from "../src/board-mutations";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { BOARD_ROW_LIMITS, MutationRefusal, checkMutation } from "../src/mutation-gate";
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, PASSWORD, get, post, stub } from "./http-kit";
 
 /**
  * Audit 12, board side: relations and attachments are row-bounded, a deleted attachment is not served while
@@ -15,20 +16,6 @@ import { firstWorkspaceId } from "./first-workspace";
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
-
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
-    body: JSON.stringify(body),
-  });
-}
-
-const get = (path: string, cookie: string) => SELF.fetch(`${ORIGIN}${path}`, { headers: { cookie } });
 
 const upload = (boardId: string, body: Uint8Array, contentType: string, cookie: string) =>
   SELF.fetch(`${ORIGIN}/boards/${boardId}/attachments`, { method: "POST", headers: { "content-type": contentType, cookie }, body });

@@ -27,11 +27,13 @@ export const Identifier = z.string().min(1).max(64);
  * schemas keep `Identifier`, so older rows still parse.
  */
 export const InboundIdentifier = Identifier.regex(/^[A-Za-z0-9_.:-]+$/, "invalid id");
-/** A client-sent fractional-indexing key. The library throws on malformed keys and does not check the characters after the first two ("a0~" would sort after the keys generated beside it), so a bad one stored once would break every later insert next to it. */
+/**
+ * A client-sent fractional-indexing key. The library throws on malformed keys and does not check the characters after the first two ("a0~" would sort after the keys generated beside it), so a bad one stored once would break every later insert next to it.
+ * The keys after and before it must fit the 64 characters too: the board appends and prepends on its own (a transfer import, an MCP move), and the one key past "z"×64 (or before "A" + "0"×62 + "1") is 65 characters, which no client parses.
+ */
 export const Position = Identifier.regex(/^[0-9A-Za-z]+$/, "invalid position key").refine((key) => {
   try {
-    generateKeyBetween(key, null);
-    return true;
+    return generateKeyBetween(key, null).length <= 64 && generateKeyBetween(null, key).length <= 64;
   } catch {
     return false;
   }

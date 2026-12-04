@@ -857,8 +857,10 @@ export const rateLimitAuth = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 /**
- * One more attempt from the request's address. An IPv6 address counts as its /64: one connection usually has a whole
- * /64 to pick from, so counting full addresses would let a single machine pass every per-IP limit.
+ * One more attempt from the request's address. An IPv6 address counts as its /48: one connection usually has a whole
+ * /64 to pick from, and a site is often delegated a /56 or a /48, so counting smaller blocks would let one network pass
+ * the per-IP limit as many clients, and fill an account's limit on its own. The cost: where a provider gives each
+ * customer less than a /48, the customers of one /48 share the limit.
  */
 export function underIpLimit(c: Context<AppEnv>): Promise<boolean> {
   const ip = c.req.header("CF-Connecting-IP");
@@ -866,12 +868,15 @@ export function underIpLimit(c: Context<AppEnv>): Promise<boolean> {
   if (!ip?.includes(":") || ip.includes(".")) return underAuthLimit(c, ip);
   const [left = [], right = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
   const zeros = new Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0");
-  return underAuthLimit(c, `${[...left, ...zeros, ...right].slice(0, 4).join(":")}::/64`);
+  // Hextets by value, so `0db8`, `db8` and `DB8` are one bucket.
+  return underAuthLimit(c, `${[...left, ...zeros, ...right].slice(0, 3).map((hextet) => Number.parseInt(hextet, 16).toString(16)).join(":")}::/48`);
 }
 
 /**
- * Caps password attempts on one account across every IP (`ACCOUNT_RATE_LIMITER`, higher than the
- * per-IP limit so a single IP cannot lock the owner out). Login, email change and password change share it.
+ * Caps password attempts on one account across every IP (`ACCOUNT_RATE_LIMITER`, 100 a minute). At 30 a minute per
+ * address bucket (an IPv4 address or an IPv6 /48) it takes four separate buckets to fill it and lock the owner out of
+ * login, email and password change and credential issuing; an attacker with four or more networks still can. A
+ * mitigation: the limit also caps guessing spread across addresses. Login, email change and password change share it.
  */
 export function underAccountLimit(c: Context<AppEnv>, email: string): Promise<boolean> {
   return underAuthLimit(c, `account:${email.trim().toLowerCase()}`, c.env.ACCOUNT_RATE_LIMITER);

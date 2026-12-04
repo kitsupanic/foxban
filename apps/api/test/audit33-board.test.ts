@@ -2,6 +2,7 @@ import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { boardDestination, boardSource, run } from "../src/card-transfer";
 import { runMutation } from "../src/board-mutations";
+import { stub } from "./http-kit";
 
 /**
  * Audit 33, board side: a link to an archived card does not hold a transfer back and goes with the card; one alarm
@@ -14,7 +15,6 @@ beforeAll(async () => {
 const USER = "a33-user";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 const inBoard = <T>(board: string, read: (sql: SqlStorage) => T) => runInDurableObject(stub(board), (_instance, state) => read(state.storage.sql));
 
 describe("transferring a card linked to an archived one", () => {

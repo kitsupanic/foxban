@@ -3,6 +3,7 @@ import { REALTIME_PROTOCOL_VERSION, type ServerMessage } from "@foxban/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, OWNER, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
+import { post } from "./http-kit";
 
 /**
  * Audit 31, API side: the routes that spend the instance's GitHub quota (manual PR link, create branch, create pull
@@ -21,14 +22,6 @@ async function spend(key: string): Promise<void> {
 }
 
 const userId = async (cookie: string) => (await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>()).id;
-
-function post(path: string, body: unknown, cookie: string, extra?: Record<string, string>): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", cookie, ...extra },
-    body: JSON.stringify(body),
-  });
-}
 
 /** A fresh board with one column `col` and one card, made through the real socket. */
 async function newBoard(cookie: string): Promise<{ id: string; cardId: string }> {

@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import type { BoardColor, BoardIcon } from "@foxban/shared";
 import type { BoardAccessMode } from "./workspaces";
 import { AccessChangePendingError } from "./access-attempt";
@@ -97,6 +97,10 @@ export async function boardRequestError(
       : issueMessage(error && typeof error === "object" ? (error as { issues?: unknown }).issues : undefined);
   return new Error(detail ?? fallback);
 }
+
+/** The lists a board create changes. Refreshed on a failure too: a create whose answer was lost may have landed. */
+export const refreshBoardLists = (queryClient: QueryClient, workspaceId: string) =>
+  Promise.all([queryClient.invalidateQueries({ queryKey: ["boards", workspaceId] }), queryClient.invalidateQueries({ queryKey: ["boards", "all"] }), queryClient.invalidateQueries({ queryKey: ["workspaces"] })]);
 
 /** Creates a board in the named workspace; shared by the workspace page and Home. */
 export async function createBoardRequest({ targetWorkspaceId, name, key, icon, color, accessMode }: { targetWorkspaceId: string; name: string; key: string; icon: BoardIcon; color: BoardColor; accessMode: BoardAccessMode }): Promise<Board> {

@@ -3,13 +3,13 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { INTERNAL_BOARD_ID_HEADER } from "../src/internal-headers";
 import { boardDestination, boardSource, run as runCardTransfer } from "../src/card-transfer";
+import { stub } from "./http-kit";
 
 /**
  * Audit 23, transfer side: a release settles the source lock only against the destination that lock names.
  * A request naming another board, whose receipt for a reused transfer id belongs to another operation, used
  * to fence that board instead and free the lock, while the named destination had already committed the card.
  */
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 /** Card Z on `source`, locked by `transferId` toward `destination`. */
 async function lockedCard(source: string, cardId: string, transferId: string, destination: string) {

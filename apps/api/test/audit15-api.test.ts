@@ -6,6 +6,7 @@ import { sha256Hex, type SessionUser } from "../src/auth";
 import type { PreparedCardTransferBundle } from "../src/board-do";
 import { run, type DestinationParticipant, type Reply, type SourceParticipant } from "../src/card-transfer";
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, PASSWORD } from "./http-kit";
 
 /**
  * Audit 15, API side: an admin invite accepted by a plain member is refused even when the route's settled
@@ -16,8 +17,6 @@ beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 const request = (path: string, method: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) =>
   SELF.fetch(`${ORIGIN}${path}`, {
     method,

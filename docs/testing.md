@@ -27,6 +27,8 @@ and tells the people it affects.
 
 Admin is an exact address on `ADMIN_EMAILS` (ADR 0071). The vitest config lists `*@wild.test` (which must stay ignored) and `Mixed@Case.Test`; the suite's own admins live on `@foxban.test`, and `test/admin-signups.ts` (a setup file) lists each such address as its signup goes through `SELF.fetch`, by wrapping `SELF` with `vi.mock`. The Worker and the Durable Objects read the same `env`, so both see the entry. A signup that does not go through `SELF.fetch` (a direct `worker.fetch`) must list its address itself, as `auth.test.ts` does for the GitHub cases.
 
+The common HTTP helpers live in `test/http-kit.ts`: `ORIGIN`, `PASSWORD`, `request`/`post`/`get` through `SELF`, `cookieOf`, a password `signup` (so a `@foxban.test` one is an admin, as above) and `stub` for a board's Durable Object. A suite whose helper differs in what its tests rely on (another return shape, no invite, a direct `worker.fetch`) keeps its own.
+
 MCP coverage uses the published `@modelcontextprotocol/client` 2.0.0 against
 `SELF.fetch`, real D1 migrations and real BoardDO SQLite. `mcp.test.ts` proves
 transport negotiation/discovery and the read/task/comment/subtask-completion/label-management paths;
@@ -73,9 +75,9 @@ for a pull request moving, and by itself when the Worker creates a branch or a
 pull request. A card or board front then updates live, with no reload. A forged
 delivery (wrong secret) is proven refused by the Worker's status.
 
-Root `pnpm test` (`pnpm -r --if-present test`) runs the first two layers: the
-API layer still exercises the real Workers runtime in-process, while the logic
-layer starts nothing. What `pnpm test` does not do is launch a browser or the
+Root `pnpm test` (`pnpm -r --if-present test`, then `node --test scripts/*.test.mjs`)
+runs the first two layers and the deploy script's own tests: the API layer still
+exercises the real Workers runtime in-process, while the logic layer starts nothing. What `pnpm test` does not do is launch a browser or the
 local application stack. Full validation is root `pnpm test` **plus** the manual
 `pnpm --filter @foxban/web test:e2e` gate.
 

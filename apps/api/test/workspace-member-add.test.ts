@@ -1,43 +1,10 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, get, post, signup } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-function cookieOf(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no session cookie");
-  return header.split(";")[0]!;
-}
-
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", {
-    email,
-    name: email.split("@")[0],
-    password: PASSWORD,
-    ...(invite ? { invite } : {}),
-  });
-  expect(response.status).toBe(200);
-  return cookieOf(response);
-}
 
 /** A signup on `@foxban.test` is listed as an admin (admin-signups.ts), so these are operators. */
 const signupAdmin = () => signup(`admin-${crypto.randomUUID()}@foxban.test`);

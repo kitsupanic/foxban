@@ -5,6 +5,7 @@ import { REALTIME_PROTOCOL_VERSION, SESSION_REVOKED_CLOSE } from "@foxban/shared
 import { sha256Hex } from "../src/auth";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, PASSWORD, adminSession, installApp, request, useFakeGitHub } from "./github-test-kit";
+import { post } from "./http-kit";
 
 /**
  * Audit 23: creating workspaces and boards is rate limited per user, only an admin's email change remembers the
@@ -13,14 +14,6 @@ import { ORIGIN, PASSWORD, adminSession, installApp, request, useFakeGitHub } fr
  */
 useFakeGitHub();
 beforeEach(installApp);
-
-function post(path: string, body: unknown, cookie: string, extra?: Record<string, string>): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", cookie, ...extra },
-    body: JSON.stringify(body),
-  });
-}
 
 /** Signs up `email`; an address off `@foxban.test` is no admin, so an admin's invite lets it in. */
 async function signup(email: string): Promise<{ cookie: string; id: string }> {

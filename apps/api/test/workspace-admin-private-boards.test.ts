@@ -3,6 +3,7 @@ import { scheduler } from "node:timers/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 /**
  * Who may open a Private board (ADR 0066): its board members and the admins of
@@ -12,41 +13,15 @@ import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/
  * every surface: one place being wrong shows up as a row that disagrees.
  */
 
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
-
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const patch = (path: string, body: unknown, session?: string) => request(path, "PATCH", body, session);
 const del = (path: string, body: unknown, session?: string) => request(path, "DELETE", body, session);
 
 type Person = { cookie: string; id: string };
 type Board = { id: string; key: string; viaWorkspaceAdmin: boolean; capabilities: { canManageBoard: boolean } };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", {
-    email,
-    name: email.split("@")[0],
-    password: PASSWORD,
-    ...(invite ? { invite } : {}),
-  });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** A signup on `@foxban.test` is an instance Admin (admin-signups.ts): an Operator, who reaches every board. */
 let operatorCookie: string;
@@ -65,7 +40,8 @@ async function person(): Promise<Person> {
   return { cookie, id: me.id };
 }
 
-async function createWorkspace(by: Person, name = "Team"): Promise<string> {
+// Its own name each time: the same name again within two minutes is a retry and answers the workspace already made.
+async function createWorkspace(by: Person, name = `Team ${crypto.randomUUID().slice(0, 8)}`): Promise<string> {
   const response = await post("/workspaces", { name }, by.cookie);
   expect(response.status).toBe(201);
   return (await response.json<{ workspace: { id: string } }>()).workspace.id;

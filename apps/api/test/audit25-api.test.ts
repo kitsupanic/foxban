@@ -2,6 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, OWNER, adminSession, deliver, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
+import { post } from "./http-kit";
 
 /**
  * Audit 25: creating a workspace invite and moving a board are rate limited (a move's replay is not), an avatar is
@@ -12,14 +13,6 @@ useFakeGitHub();
 beforeEach(installApp);
 
 const IP = { "CF-Connecting-IP": "198.51.100.250" };
-
-function post(path: string, body: unknown, cookie: string, extra?: Record<string, string>): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", cookie, ...extra },
-    body: JSON.stringify(body),
-  });
-}
 
 /** A fresh board key: a letter, then hex digits. */
 const freshKey = () => `A${crypto.randomUUID().replaceAll("-", "").slice(0, 6).toUpperCase()}`;

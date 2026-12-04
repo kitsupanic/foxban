@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
 import { Ellipsis } from "lucide-react";
 import { Button } from "./ui/button";
+import { useMenuButton } from "../lib/menu-button";
 
 export interface BoardActionsMenuProps {
   board: {
@@ -28,75 +28,7 @@ export function BoardActionsMenu({
   onMove,
   triggerRef: externalTriggerRef,
 }: BoardActionsMenuProps) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const internalTriggerRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = externalTriggerRef ?? internalTriggerRef;
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open, triggerRef]);
-
-  const close = () => {
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
-
-  const onKeyDown = (event: {
-    key: string;
-    preventDefault: () => void;
-    stopPropagation: () => void;
-  }) => {
-    if (event.key === "Escape") {
-      if (!open) return;
-      event.stopPropagation();
-      close();
-      return;
-    }
-    if (
-      event.key !== "ArrowDown" &&
-      event.key !== "ArrowUp" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
-      return;
-    }
-    if (!open) {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      setOpen(true);
-      return;
-    }
-    event.preventDefault();
-    const items = Array.from(
-      rootRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
-    );
-    if (items.length === 0) return;
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    let next = 0;
-    if (event.key === "Home") {
-      next = 0;
-    } else if (event.key === "End") {
-      next = items.length - 1;
-    } else {
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      next =
-        index === -1
-          ? step === 1
-            ? 0
-            : items.length - 1
-          : (index + step + items.length) % items.length;
-    }
-    items[next].focus();
-  };
+  const { open, setOpen, rootRef, triggerRef, onKeyDown } = useMenuButton({ triggerRef: externalTriggerRef });
 
   const handleAction = (callback: (trigger: HTMLButtonElement) => void) => {
     const trigger = triggerRef.current;
@@ -151,7 +83,7 @@ export function BoardActionsMenu({
             </Button>
           )}
           {canMove && onMove && (
-            <Button type="button" role="menuitem" variant="ghost" size="sm" onClick={() => handleAction(onMove)} className="h-8 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent">
+            <Button type="button" role="menuitem" variant="ghost" size="sm" onClick={() => handleAction(onMove)} className="h-8 w-full justify-start px-2 font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus:outline-none">
               Move workspace
             </Button>
           )}

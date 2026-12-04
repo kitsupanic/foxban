@@ -7,6 +7,7 @@ import {
   reconcileTaskNumber,
   type BoardState,
 } from "./apply-mutation";
+import type { CommentCursor } from "./comment-pages";
 
 export type PendingMutation = {
   msg: ClientMessage;
@@ -35,6 +36,8 @@ export function extractBoardState(
     attachments: snapshot.attachments,
     comments: "comments" in snapshot ? snapshot.comments : carried,
     commentCounts: snapshot.commentCounts,
+    // A snapshot from the server knows nothing of what was read; carried comments get their edge back on their reread.
+    ...("commentsLoadedTo" in snapshot && snapshot.commentsLoadedTo && { commentsLoadedTo: snapshot.commentsLoadedTo }),
     relations: snapshot.relations,
     labels: snapshot.labels,
     cardLabels: snapshot.cardLabels,
@@ -77,12 +80,15 @@ export class BoardReconciler {
   /**
    * Replaces one card's cached comments with a fresh read (ADR 0078) and returns the
    * cache state; counts are untouched, they come from the snapshot and frames only.
+   * `loadedTo` is the read's lower edge (`null`: all of them); omitted, the card's edge is unknown.
    */
-  installCardComments(cardId: string, comments: readonly Comment[]): BoardState | null {
+  installCardComments(cardId: string, comments: readonly Comment[], loadedTo?: CommentCursor | null): BoardState | null {
     if (!this.baseState) return null;
+    const { [cardId]: _edge, ...edges } = this.baseState.commentsLoadedTo ?? {};
     this.baseState = {
       ...this.baseState,
       comments: [...this.baseState.comments.filter((comment) => comment.cardId !== cardId), ...comments],
+      commentsLoadedTo: loadedTo === undefined ? edges : { ...edges, [cardId]: loadedTo },
     };
     return this.getCacheState();
   }

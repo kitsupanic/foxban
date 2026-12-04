@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/auth";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, OWNER, PASSWORD, adminSession, deliver, github, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
+import { post } from "./http-kit";
 
 /**
  * Audit 32, routes: a board move with a stale version is refused before it touches the board; a signup with an
@@ -16,14 +17,6 @@ beforeEach(installApp);
 
 const REPO_ID = 321;
 const IP = { "CF-Connecting-IP": "198.51.100.232" };
-
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
-    body: JSON.stringify(body),
-  });
-}
 
 const userId = async (cookie: string) => (await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>()).id;
 

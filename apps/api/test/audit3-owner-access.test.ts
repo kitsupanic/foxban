@@ -6,6 +6,7 @@ import { REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
 
 import { AccessChangeConflict, runAccessChange } from "../src/access-changes";
 import type { SessionUser } from "../src/auth";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 /**
  * A board's creator opens it only while they are a member of its workspace (ADR 0087). Removal or leaving takes the
@@ -13,35 +14,15 @@ import type { SessionUser } from "../src/auth";
  * creator is not in takes the seat and does not give one again (ADR 0090). A row added by hand is a guest row, which anyone
  * who can open the board may remove.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const del = (path: string, body: unknown, session?: string) => request(path, "DELETE", body, session);
 
 type Person = { cookie: string; id: string; email: string };
 type Board = { id: string; key: string; workspaceId: string; capabilities: { canManageBoard: boolean } };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", { email, name: email.split("@")[0], password: PASSWORD, ...(invite ? { invite } : {}) });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** An instance Admin, who is the only one who can mint the invites ordinary accounts need. */
 let operator: string;
@@ -57,8 +38,9 @@ async function person(): Promise<Person> {
   return { cookie, id: (await (await get("/me", cookie)).json<{ id: string }>()).id, email };
 }
 
+// Its own name each time: the same name again within two minutes is a retry and answers the workspace already made.
 async function createWorkspace(by: Person): Promise<string> {
-  const response = await post("/workspaces", { name: "Team" }, by.cookie);
+  const response = await post("/workspaces", { name: `Team ${crypto.randomUUID().slice(0, 8)}` }, by.cookie);
   expect(response.status).toBe(201);
   return (await response.json<{ workspace: { id: string } }>()).workspace.id;
 }

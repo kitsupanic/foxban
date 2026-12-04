@@ -22,13 +22,19 @@ const PullRequestEventSchema = z.object({
   }),
 });
 
+/** GitHub text cut to `DEVELOPMENT_TEXT_MAX` UTF-16 units for storing, without half of a character cut at the end (an emoji's lone high surrogate). */
+export function cutDevelopmentText(text: string): string {
+  const cut = text.slice(0, DEVELOPMENT_TEXT_MAX);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
 /** A pull request in the shape development info stores, from the fields GitHub's event and its REST answers carry. */
 export function toDevelopmentPullRequest(repo: { id: number; fullName: string }, pr: PullRequestFields): DevelopmentPullRequest {
   return {
     repositoryId: repo.id,
     repository: repo.fullName,
     number: pr.number,
-    title: pr.title.slice(0, DEVELOPMENT_TEXT_MAX),
+    title: cutDevelopmentText(pr.title),
     state: pullRequestState(pr),
     url: pr.html_url,
     updatedAt: pr.updated_at,

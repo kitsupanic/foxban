@@ -328,6 +328,39 @@ test.describe("column editing and drag placement", () => {
     await expect(headersAfterReload.nth(2)).toContainText("Third Col");
   });
 
+  test("the rename box stops at the server's 200-character title cap, so a long paste still renames", async ({ page }) => {
+    await signup(page, uniqueEmail("col-rename-cap"));
+    const key = await createBoard(page, `Rename cap ${Date.now()}`);
+    await page.goto(`/board/${key}`);
+    await addColumn(page, "Short");
+    const id = await columnByTitle(page, "Short").getAttribute("data-column-id");
+    const section = page.locator(`section[data-column-id="${id}"]`);
+    await section.getByRole("button", { name: "Rename column Short", exact: true }).click();
+    const input = section.locator("header input");
+    await input.fill("x".repeat(250));
+    await expect(input).toHaveValue("x".repeat(200));
+    await input.press("Enter");
+    await page.reload();
+    await expect(page.locator("section header h2")).toHaveText(["x".repeat(200)]);
+  });
+
+  test("Up from the column menu's button moves to its last item", async ({ page }) => {
+    await signup(page, uniqueEmail("col-menu-keys"));
+    const key = await createBoard(page, `Column menu keys ${Date.now()}`);
+    await page.goto(`/board/${key}`);
+    await addColumn(page, "Keys");
+    const trigger = columnByTitle(page, "Keys").getByRole("button", { name: "Column actions for Keys", exact: true });
+    await trigger.click();
+    await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeFocused();
+    // Back on the button with the menu still open, no item has focus.
+    await page.keyboard.press("Shift+Tab");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeFocused();
+  });
+
   test("a column the board's chosen workflow names cannot be deleted until it is replaced", async ({ page }) => {
     await signup(page, uniqueEmail("column-role-delete"));
     const key = await createBoard(page, `Role delete ${Date.now()}`);

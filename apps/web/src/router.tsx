@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { Link, Outlet, createRootRoute, createRoute, createRouter, redirect, useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, Outlet, createRootRoute, createRoute, createRouter, redirect, useNavigate, useRouter } from "@tanstack/react-router";
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BoardListPage } from "./components/BoardListPage";
 import { HomePage } from "./components/HomePage";
@@ -11,9 +11,10 @@ import { McpServerPage } from "./components/McpServerPage";
 import { BoardView } from "./components/BoardView";
 import { LoginPage, type GitHubLoginProblem } from "./components/LoginPage";
 import { SignupPage } from "./components/SignupPage";
+import { AuthShell } from "./components/AuthShell";
 import { JoinWorkspacePage, WorkspaceMembersPage, WorkspaceSettingsPage } from "./components/WorkspacePages";
 import { meQuery } from "./lib/auth";
-import { isAccessChangePending } from "./lib/access-attempt";
+import { AccessRequestError, isAccessChangePending } from "./lib/access-attempt";
 import { clearBoardAccessCaches } from "./lib/board-cache";
 import { usePresenceSocket } from "./lib/presence";
 import { queryClient } from "./lib/query-client";
@@ -30,8 +31,23 @@ function workspaceContinuation(): { workspaceId: string; token: string } | null 
   return { workspaceId: raw.slice(0, split), token: raw.slice(split + 1) };
 }
 
-const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root });
+const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root, errorComponent: RootError });
 function Root() { const { data: user } = useQuery(meQuery); usePresenceSocket(user); return <Outlet />; }
+/**
+ * Routes below have no error screen of their own, so every route error lands here. Only a failed sign-in check or a
+ * dropped network says "could not reach": a refused workspace read does not. A failed query caches no data, so the
+ * retry reads again.
+ */
+function RootError({ error }: { error: unknown }) {
+  const router = useRouter();
+  const [pending, setPending] = useState(false);
+  return (
+    <AuthShell title="foxban" submitLabel={pending ? "Trying again…" : "Try again"} pending={pending} error={error instanceof AccessRequestError ? "This page is not available." : error instanceof TypeError || (error instanceof Error && error.message.startsWith("GET /me failed")) ? "Could not reach foxban." : "Something went wrong."} footer={null}
+      onSubmit={(event) => { event.preventDefault(); setPending(true); void router.invalidate().finally(() => setPending(false)); }}>
+      {null}
+    </AuthShell>
+  );
+}
 
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
 

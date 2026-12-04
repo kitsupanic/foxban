@@ -5,6 +5,8 @@ import { BoardAccessModeSchema, type BoardAccessMode, type WorkspaceRole } from 
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, AccessChangeConflict, INVITER_IS_ADMIN, OperationIdSchema, type AccessChangeResult, resolveAccessChangeAttempt, runAccessChange, sendPresenceInvalidate } from "./access-changes";
 import { INVITE_TTL_MS, boardOpenSql, createInviteToken, isAdminEmail, rateLimitLookup, requireAdmin, requireAuth, underAccessChangeLimit, underAuthLimit, sha256Hex, type AppEnv, type SessionUser } from "./auth";
 
+/** How long a create that lost its response may be repeated and answered with what the first one made (POST /workspaces, POST /boards). */
+export const CREATE_RETRY_MS = 2 * 60 * 1000;
 const WorkspaceNameSchema = z.string().trim().min(1).max(40);
 const CreateSchema = z.strictObject({ name: WorkspaceNameSchema });
 const SettingsSchema = z.strictObject({ name: WorkspaceNameSchema.optional(), defaultBoardAccess: BoardAccessModeSchema.optional() }).refine((v)=>v.name!==undefined||v.defaultBoardAccess!==undefined);
@@ -98,6 +100,12 @@ export const workspacesRouter = new Hono<AppEnv>()
     const user=c.get("user"),now=Date.now(),id=crypto.randomUUID();
     // The per-user creation limit POST /boards shares, so a script cannot fill D1 with rows.
     if(!(await underAuthLimit(c,`create:${user.id}`)))return c.json({error:"too many requests"} as const,429);
+    // A retry after a lost response: the workspace this user just made with this name, while they still administer it, is the answer, not a second one.
+    // An admin opens every board of the workspace, so its count is theirs.
+    const made=await c.env.DB.prepare(`SELECT w.id,w.name,w.default_board_access AS defaultBoardAccess,(SELECT COUNT(*) FROM boards b WHERE b.workspace_id=w.id) AS boardCount,w.created_at AS createdAt,w.updated_at AS updatedAt
+      FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=w.owner_id AND wm.role='admin'
+     WHERE w.owner_id=? AND w.name=? AND w.created_at>? ORDER BY w.created_at DESC LIMIT 1`).bind(user.id,parsed.data.name,now-CREATE_RETRY_MS).first<{id:string;name:string;defaultBoardAccess:BoardAccessMode;boardCount:number;createdAt:number;updatedAt:number}>();
+    if(made)return c.json({workspace:{...made,role:"admin",access:"member"}},201);
     await c.env.DB.batch([
       c.env.DB.prepare(`INSERT INTO workspaces(id,name,owner_id,default_board_access,created_at,updated_at) VALUES(?,?,?,'workspace',?,?)`).bind(id,parsed.data.name,user.id,now,now),
       c.env.DB.prepare(`INSERT INTO workspace_members(workspace_id,user_id,role,created_at,updated_at) VALUES(?,?,'admin',?,?)`).bind(id,user.id,now,now),

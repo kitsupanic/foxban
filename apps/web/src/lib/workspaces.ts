@@ -1,5 +1,5 @@
 import { queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { sendAccessChange } from "./access-attempt";
+import { AccessRequestError, sendAccessChange } from "./access-attempt";
 import type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary } from "@foxban/shared";
 
 export type { BoardAccessMode, WorkspaceAccess, WorkspaceRole, WorkspaceSummary };
@@ -51,10 +51,29 @@ export type WorkspaceInvite = {
 /** Workspace reads and writes share the access request's fetch and error (`payload.error`, else the method, url and status). */
 export const workspaceRequest = <T>(url: string, method = "GET", body?: unknown) => sendAccessChange(url, method, body) as Promise<T>;
 
+/** A create or delete that never reached the server (fetch threw) says so in place of the browser's own text. */
+export const requestFailureText = (error: Error) =>
+  error instanceof TypeError ? "Could not reach foxban. Check your connection and try again." : error.message;
+
 export const workspacesQuery = queryOptions({
   queryKey: ["workspaces"] as const,
   queryFn: async () => (await workspaceRequest<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces,
 });
+
+/**
+ * Deletes a workspace. A retry after a lost answer finds the row gone and is refused as forbidden, so a failure
+ * other than a refusal to delete a non-empty one (409) reads the list again: a workspace no longer in it is deleted.
+ */
+export async function deleteWorkspaceRequest(queryClient: QueryClient, workspaceId: string): Promise<void> {
+  try {
+    await workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "DELETE");
+  } catch (error) {
+    if (error instanceof AccessRequestError && error.status === 409) throw error;
+    const list = await queryClient.fetchQuery({ ...workspacesQuery, staleTime: 0 }).catch(() => null);
+    if (list && !list.some((item) => item.id === workspaceId)) return;
+    throw error;
+  }
+}
 
 /** Every workspace in the instance: Admin only, the server refuses anyone else with a 403. */
 export const allWorkspacesQuery = queryOptions({

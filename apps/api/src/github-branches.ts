@@ -1,11 +1,11 @@
-import { DEVELOPMENT_TEXT_MAX, DevelopmentBranchSchema } from "@foxban/shared";
+import { DevelopmentBranchSchema } from "@foxban/shared";
 import { z } from "zod";
 import { boardClient } from "./board-client";
 import type { BranchWrite } from "./development-info";
 import { createInstallationToken, getBranchHead, type GitHubBranchHead } from "./github";
 import type { InstanceApp } from "./github-app";
 import { routedBranchBoardIds } from "./github-branch-routes";
-import { boardsNamedIn } from "./github-development";
+import { boardsNamedIn, cutDevelopmentText } from "./github-development";
 import { readLiveRepo } from "./github-repos";
 
 /**
@@ -80,7 +80,7 @@ export async function writeBranch(
         repositoryId: repository.id,
         repository: repository.fullName,
         name,
-        head: head && { ...head, message: (head.message.split("\n", 1)[0] ?? "").slice(0, DEVELOPMENT_TEXT_MAX) },
+        head: head && { ...head, message: cutDevelopmentText(head.message.split("\n", 1)[0] ?? "") },
         observedAt,
         taskNumbers,
         relink,

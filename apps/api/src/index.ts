@@ -84,7 +84,7 @@ import { BoardKeySchema } from "./mcp-contract";
 import { agentCredentialsRouter, pruneAgentCredentials } from "./agent-credentials";
 import { readBoundedBody } from "./bounded-body";
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
-import { workspacesRouter } from "./workspaces";
+import { CREATE_RETRY_MS, workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
 import { authRouter, NameSchema, passwordRequired } from "./auth-routes";
 const BoardCreateSchema = z.strictObject({
@@ -883,7 +883,15 @@ const app = new Hono<AppEnv>()
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.toLowerCase().includes("unique") && message.includes("board")) return c.json({ error: "board key already exists" } as const, 409);
+      if (message.toLowerCase().includes("unique") && message.includes("board")) {
+        // A retry after a lost response finds the board its first try made: answered from the row, as POST answered it.
+        const made = await c.env.DB.prepare(
+          `SELECT id,icon,color,access_mode AS accessMode,access_version AS accessVersion FROM boards
+            WHERE board_key=? AND workspace_id=? AND owner_id=? AND name=? AND created_at>?`,
+        ).bind(board.key,board.workspaceId,user.id,board.name,Date.now() - CREATE_RETRY_MS).first<Pick<BoardRow, "id" | "icon" | "color" | "accessMode" | "accessVersion">>();
+        if (made) return c.json({ ...board, ...made });
+        return c.json({ error: "board key already exists" } as const, 409);
+      }
       throw error;
     }
     return c.json(board);
@@ -1554,6 +1562,7 @@ const worker: ExportedHandler<Env> = {
   },
   scheduled(controller, env, ctx) {
     // Backfill has its own cron, so a drain the CPU limit kills never cuts off access-change recovery.
+    // Everything this minute's invocation runs shares one 50-query D1 budget on the free plan (see RECOVERY_OPERATION_LIMIT).
     if (controller.cron === "* * * * *") {
       ctx.waitUntil(recoverAccessChanges(env));
       // Sign-ins sweep too, but a quiet instance must still close expired sessions' sockets.
@@ -1563,6 +1572,9 @@ const worker: ExportedHandler<Env> = {
       ctx.waitUntil(drainBackfill(env));
     } else if (controller.cron === "17 3 * * *") {
       ctx.waitUntil(reconcileAttachmentObjects(env));
+    } else {
+      // These strings are copied from wrangler.jsonc `triggers.crons`: a trigger changed there alone lands here.
+      console.error(`[scheduled] no handler for cron "${controller.cron}"`);
     }
   },
 };

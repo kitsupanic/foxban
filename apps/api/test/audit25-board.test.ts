@@ -1,14 +1,14 @@
 import type { ClientMessage } from "@foxban/shared";
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { runMutation } from "../src/board-mutations";
 import type { MutationContext } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 25, board side: a child stays a subtask while any subtask link still targets it. Legacy boards can hold two
  * identical P→C rows (the resolver treats them as one parent), or two parents' rows on one archived child.
  */
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 const context: MutationContext = { actorId: "a25-user", boardId: "a25-board", canManageColumns: true };
 
 const taskType = (sql: SqlStorage, id: string) =>

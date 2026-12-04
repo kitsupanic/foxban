@@ -3,39 +3,19 @@ import { scheduler } from "node:timers/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 /**
  * A membership write that would change nothing runs no access change (ADR 0090): no journal row, no fence, no
  * closed socket. Otherwise anyone who can open a board could loop a no-op and drop every connection to it. Only
  * while no access change holds the workspace; one in flight still meets its conflict.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
-
 type Person = { cookie: string; id: string };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", { email, name: email.split("@")[0], password: PASSWORD, ...(invite ? { invite } : {}) });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** An instance Admin, who is the only one who can mint the invites ordinary accounts need. */
 let operator: string;

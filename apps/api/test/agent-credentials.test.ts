@@ -4,19 +4,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { LIVE_CREDENTIAL_CAP, TOTAL_CREDENTIAL_CAP, listAuthorizedBoards, pruneAgentCredentials } from "../src/agent-credentials";
 import { sha256Hex, type SessionUser } from "../src/auth";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, PASSWORD, cookieOf as sessionCookie } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-function sessionCookie(response: Response): string {
-  const value = response.headers.get("set-cookie");
-  if (!value) throw new Error("missing session cookie");
-  return value.split(";")[0]!;
-}
 
 async function signup(email: string): Promise<string> {
   const response = await SELF.fetch(`${ORIGIN}/auth/signup`, {
