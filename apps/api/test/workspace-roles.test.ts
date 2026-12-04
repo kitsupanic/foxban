@@ -6,41 +6,16 @@ import { REALTIME_PROTOCOL_VERSION, WorkspaceRoleSchema } from "@foxban/shared";
 import { ACCESS_CHANGE_ABORT, runAccessChange } from "../src/access-changes";
 import type { SessionUser } from "../src/auth";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const patch = (path: string, body: unknown, session?: string) => request(path, "PATCH", body, session);
 const del = (path: string, body: unknown, session?: string) => request(path, "DELETE", body, session);
 
 type Person = { cookie: string; id: string };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", {
-    email,
-    name: email.split("@")[0],
-    password: PASSWORD,
-    ...(invite ? { invite } : {}),
-  });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** A signup on `@foxban.test` is an instance Admin (admin-signups.ts) (an Operator), which would mask a workspace role. */
 let operator: string;
@@ -57,7 +32,8 @@ async function person(): Promise<Person> {
   return { cookie, id: me.id };
 }
 
-async function createWorkspace(by: Person, name = "Team"): Promise<string> {
+// Its own name each time: the same name again within two minutes is a retry and answers the workspace already made.
+async function createWorkspace(by: Person, name = `Team ${crypto.randomUUID().slice(0, 8)}`): Promise<string> {
   const response = await post("/workspaces", { name }, by.cookie);
   expect(response.status).toBe(201);
   return (await response.json<{ workspace: { id: string } }>()).workspace.id;
@@ -555,7 +531,7 @@ describe("an invitation is only as good as the admin who issued it", () => {
     const issuer = await person();
     const newcomer = await person();
     const prepare = async () => {
-      const workspace = await createWorkspace(creator, "Gap invite");
+      const workspace = await createWorkspace(creator, `Gap invite ${crypto.randomUUID().slice(0, 8)}`);
       await add(creator, workspace, issuer, "admin");
       return { workspace, token: (await invite(issuer, workspace)).token };
     };

@@ -308,11 +308,14 @@ test("circuit breaker stops presence reconnects after 3 attempts with invalid pr
     // and client drops the socket before receiving a valid snapshot.
     ws.send(JSON.stringify({ type: "presence.snapshot", invalidField: true }));
   });
+  await user.page.clock.install();
   await user.page.goto(`/board/${boardKey}`);
   await expect(user.page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
   // Wait for the circuit breaker to stop reconnecting after 3 consecutive failures
   await expect.poll(() => presenceAttempts, { timeout: 15_000 }).toBe(3);
-  await user.page.waitForTimeout(4_000);
+  // Run every timer due past the longest jittered reconnect delay (8s × 1.5): no attempt was still scheduled.
+  await user.page.clock.fastForward(30_000);
+  await expect(user.page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
   expect(presenceAttempts).toBe(3);
   await expect(user.page.getByRole("button", { name: "Add column", exact: true })).toBeVisible();
   await expect(user.page.getByText("Could not connect.")).toHaveCount(0);

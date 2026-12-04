@@ -2,8 +2,8 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ORIGIN } from "./http-kit";
 
-const ORIGIN = "https://foxban.test";
 const request = (path: string, cookie: string, body?: unknown) => SELF.fetch(`${ORIGIN}${path}`, {
   method: body === undefined ? "GET" : "POST",
   headers: { cookie, "content-type": "application/json" },

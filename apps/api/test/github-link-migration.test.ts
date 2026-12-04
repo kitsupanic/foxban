@@ -1,7 +1,6 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-
-const ORIGIN = "https://foxban.test";
+import { ORIGIN } from "./http-kit";
 
 describe("GitHub link migration 0016", () => {
   it("clears links made under the old OAuth App, so people link again once", async () => {

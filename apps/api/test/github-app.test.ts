@@ -2,6 +2,7 @@ import { SELF, applyD1Migrations, createExecutionContext, env } from "cloudflare
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { loadInstanceGitHubApp } from "../src/github-app";
+import { ORIGIN, PASSWORD } from "./http-kit";
 
 /**
  * The instance GitHub App (ADR 0064), driven through the real Worker like
@@ -18,8 +19,6 @@ beforeEach(async () => {
   await env.DB.exec("DELETE FROM github_app");
 });
 
-const PASSWORD = "correct horse battery";
-const ORIGIN = "https://foxban.test";
 // vitest.config.ts pins APP_ORIGIN, so that is the origin the manifest names.
 const APP_ORIGIN = "https://app.example";
 

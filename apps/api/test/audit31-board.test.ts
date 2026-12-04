@@ -5,6 +5,7 @@ import { attachmentTransferObjectKey } from "../src/attachment-lifecycle";
 import { CARD_TRANSFER_IMPORT_PATH, MCP_COMMAND_PATH, STAGE_ATTACHMENT_PATH } from "../src/board-api";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_CAN_MANAGE_COLUMNS_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { BOARD_ROW_LIMITS, ROW_LIMIT_REFUSALS } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 31, board side: an import tells live sockets with the card, not a snapshot; uploads staged and not yet
@@ -15,7 +16,6 @@ beforeAll(async () => {
 });
 
 const USER = "a31-user";
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 /** The DO re-reads access in D1 before it admits a socket or a protected route. */
 async function seedIdentity(board: string): Promise<void> {

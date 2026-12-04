@@ -8,6 +8,7 @@ import { SELF, applyD1Migrations, env, runInDurableObject } from "cloudflare:tes
 import { PresenceDO } from "../src/presence-do";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, PASSWORD, cookieOf as sessionCookie, get, post } from "./http-kit";
 
 /**
  * PresenceDO behaviour driven through real hibernatable WebSockets and the /presence/ws route.
@@ -17,26 +18,6 @@ beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-const PASSWORD = "correct horse battery";
-const ORIGIN = "https://foxban.test";
-
-function sessionCookie(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no Set-Cookie header");
-  return header.split(";")[0]!;
-}
-
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(cookie ? { cookie } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-}
-
 function patch(path: string, body: unknown, cookie?: string): Promise<Response> {
   return SELF.fetch(`${ORIGIN}${path}`, {
     method: "PATCH",
@@ -45,12 +26,6 @@ function patch(path: string, body: unknown, cookie?: string): Promise<Response> 
       ...(cookie ? { cookie } : {}),
     },
     body: JSON.stringify(body),
-  });
-}
-
-function get(path: string, cookie?: string, extra?: HeadersInit): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    headers: { ...(cookie ? { cookie } : {}), ...extra },
   });
 }
 

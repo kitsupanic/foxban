@@ -5,6 +5,7 @@ import { boardClient } from "../src/board-client";
 import { boardDestination, boardSource, run, type SourceParticipant } from "../src/card-transfer";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_CAN_MANAGE_COLUMNS_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { BOARD_ROW_LIMITS, MutationRefusal, checkMutation } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 10, board side: a link a webhook makes while its card is in transfer reaches the
@@ -17,7 +18,6 @@ beforeAll(async () => {
 
 const USER = "a10-user";
 const REPO_ID = 1010;
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 /** A board the user manages, in D1 (admission reads it), with one column in its own storage. */
 async function seedBoard(board: string, column = "col"): Promise<void> {

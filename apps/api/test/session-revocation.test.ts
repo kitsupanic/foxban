@@ -13,6 +13,7 @@ import {
   upgradeHeaders,
 } from "../src/internal-headers";
 import { REVOKE_SESSIONS_PATH } from "../src/session-revocation";
+import { ORIGIN, PASSWORD, cookieOf, get, post, request } from "./http-kit";
 
 /**
  * A revoked session's open sockets close (ADR 0082). A socket is checked once at upgrade, so deleting the
@@ -20,25 +21,11 @@ import { REVOKE_SESSIONS_PATH } from "../src/session-revocation";
  * close every socket the revocation names. Driven through real hibernatable sockets on `SELF`.
  */
 
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
-
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 afterEach(() => vi.restoreAllMocks());
 
-function request(path: string, method: string, body?: unknown, cookie?: string, extra?: HeadersInit) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}), ...extra },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, cookie?: string) => request(path, "POST", body, cookie);
-const get = (path: string, cookie?: string) => request(path, "GET", undefined, cookie);
-
-const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
 /** The hash a socket carries for this session cookie: `name=<id>` → SHA-256 of the id. */
 const hashOf = (cookie: string) => sha256Hex(cookie.slice(cookie.indexOf("=") + 1));
 

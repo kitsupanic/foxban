@@ -52,11 +52,13 @@ import {
   createsArchiveDeadline,
   deleteCards,
   endColumns,
+  inColumn,
   isStagedLease,
   markRolesExplicit,
   queuesCleanupKeys,
   readCardComments,
   readCardCommentsPage,
+  rebalanceLongKeys,
   rolesExplicit,
   runMutation,
   withSubtaskDone,
@@ -98,7 +100,7 @@ import { branchRouteStatement } from "./github-branch-routes";
 import { pullRequestRouteStatement } from "./github-pr-routes";
 import { boardMemberSql, canManageBoard, canOpenBoard, isAdminEmail } from "./auth";
 import { closeRevokedSockets, sessionHashOf } from "./session-revocation";
-import { generateKeyBetween } from "fractional-indexing";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   AddCommentOutputSchema,
   AssignLabelOutputSchema,
@@ -308,6 +310,24 @@ function convertToIndependentSubtasks(sql: SqlStorage): void {
     tails.set(columnId, position);
     sql.exec("UPDATE cards SET column_id = ?, position = ? WHERE id = ?", columnId, position, child.id);
   }
+}
+
+/**
+ * A transfer import appended after a column's 64-character tail key ("z"×64, which a `subtask.create` could write) and
+ * stored a 65-character one, past the wire's bound: every client refused the snapshot, so the board never loaded again.
+ * Rewrites each list holding a key past ADR 0076's threshold, in the order it has, as its rebalance does (a planted
+ * 64-character key goes too), and cuts an archived card's key that no client parses: it orders nothing, a restore brings its own.
+ */
+function shortenLongPositions(sql: SqlStorage): void {
+  const respace = (table: "cards" | "columns", where: string, ...args: string[]) => {
+    const rows = sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, id`, ...args).toArray();
+    const keys = generateNKeysBetween(null, null, rows.length);
+    rows.forEach(({ id }, index) => sql.exec(`UPDATE ${table} SET position = ? WHERE id = ?`, keys[index]!, id));
+  };
+  if (sql.exec("SELECT 1 FROM columns WHERE length(position) > 40 LIMIT 1").toArray().length > 0) respace("columns", "1");
+  const columns = sql.exec<{ columnId: string }>("SELECT DISTINCT column_id AS columnId FROM cards WHERE archived_at IS NULL AND length(position) > 40").toArray();
+  for (const { columnId } of columns) respace("cards", "column_id = ? AND archived_at IS NULL", columnId);
+  sql.exec("UPDATE cards SET position = 'a0' WHERE archived_at IS NOT NULL AND length(position) > 64");
 }
 
 /** One batch per schema version, applied in order; index + 1 is the version it produces. */
@@ -866,6 +886,14 @@ const MIGRATIONS: MigrationStep[][] = [
     // One column's active cards in board order: an MCP move and a transfer import read only the column they place a card in, not every card.
     `CREATE INDEX IF NOT EXISTS cards_column_position ON cards(column_id, position, id) WHERE archived_at IS NULL`,
   ],
+  [
+    // A card's assignee changes, which opening it reads (`readCardContributors`), without walking the rest of its history.
+    // The query repeats this WHERE word for word, or SQLite does not use the index.
+    `CREATE INDEX IF NOT EXISTS activities_assignee_changed
+     ON activities(card_id, sequence)
+     WHERE json_extract(detail_json, '$.type') = 'assignee.changed'`,
+  ],
+  [shortenLongPositions],
 ];
 
 type McpMutationRequest = {
@@ -2306,6 +2334,9 @@ export class BoardDO extends DurableObject<Env> {
           bundle.card.createdAt,
           bundle.card.updatedAt,
         );
+        // Appending after a long tail key lengthens it, past the wire's 64 characters after "z"×64: the column is rewritten as a mutation's is (ADR 0076).
+        const rebalanced = rebalanceLongKeys(sql, inColumn(destinationColumnId, [position], bundle.card.id));
+        if (rebalanced === null && position.length > 64) throw new ImportConflictError(409, "no position left in destination column");
 
         for (const item of bundle.checklistItems) {
           sql.exec(
@@ -2426,7 +2457,7 @@ export class BoardDO extends DurableObject<Env> {
           transferId,
           taskNumber,
         };
-        return { status: 200, receipt: newReceipt, existingReceipt: false, imported: this.importedCard(bundle.card.id) } as const;
+        return { status: 200, receipt: newReceipt, existingReceipt: false, imported: this.importedCard(bundle.card.id), rebalanced } as const;
       });
 
 
@@ -2435,7 +2466,10 @@ export class BoardDO extends DurableObject<Env> {
       this.ctx.waitUntil(this.settleDevelopmentRoutes({ pullRequests: bundle.developmentPullRequests, branches: bundle.developmentBranches }));
 
       // The card, not a snapshot: one carries the whole board, and a live socket reads it as a reconnect. A replay changed nothing, so sends nothing.
-      if (!importOutcome.existingReceipt) this.broadcast(importOutcome.imported);
+      // A rewrite of the column's keys follows it, as it follows a mutation's frames.
+      if (!importOutcome.existingReceipt) {
+        this.sendToAll([importOutcome.imported, ...(importOutcome.rebalanced ? [importOutcome.rebalanced] : [])].map((frame) => JSON.stringify(frame)));
+      }
 
       return Response.json({ receipt: importOutcome.receipt, existingReceipt: importOutcome.existingReceipt });
     } catch (err) {

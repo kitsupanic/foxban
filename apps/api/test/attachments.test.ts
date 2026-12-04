@@ -22,9 +22,7 @@ import {
   CARD_TRANSFER_RECEIPT_PATH,
   STAGE_ATTACHMENT_PATH,
 } from "../src/board-api";
-
-const PASSWORD = "correct horse battery";
-const ORIGIN = "https://foxban.test";
+import { ORIGIN, PASSWORD, cookieOf as sessionCookie, get, post } from "./http-kit";
 
 type UploadResult = { id: string; contentType: string; size: number };
 
@@ -57,29 +55,6 @@ const PNG_1X1 = Uint8Array.from(
   ),
   (character) => character.charCodeAt(0),
 );
-
-function sessionCookie(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no Set-Cookie header");
-  return header.split(";")[0]!;
-}
-
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(cookie ? { cookie } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-}
-
-function get(path: string, cookie?: string, extra?: HeadersInit): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    headers: { ...(cookie ? { cookie } : {}), ...extra },
-  });
-}
 
 function del(path: string, cookie?: string, extra?: HeadersInit): Promise<Response> {
   return SELF.fetch(`${ORIGIN}${path}`, {

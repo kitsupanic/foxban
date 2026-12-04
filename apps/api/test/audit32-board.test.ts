@@ -6,6 +6,7 @@ import { STAGE_ATTACHMENT_PATH, type PreparedCardTransferBundle } from "../src/b
 import { boardDestination, run, type SourceParticipant } from "../src/card-transfer";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_CAN_MANAGE_COLUMNS_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { BOARD_ROW_LIMITS, ROW_LIMIT_REFUSALS } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 32, board side: one member's staged uploads do not refuse another's; a retried comment edit logs once;
@@ -17,7 +18,6 @@ beforeAll(async () => {
 
 const USER = "a32-user";
 const OTHER = "a32-other";
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 /** The DO re-reads access in D1 before it admits a socket or a protected route. */
 async function seedIdentity(board: string, users: string[] = [USER]): Promise<void> {

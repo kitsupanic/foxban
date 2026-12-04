@@ -22,15 +22,7 @@ import { firstWorkspaceId } from "./first-workspace";
 import { parseAvatarObjectKey } from "../src/attachment-lifecycle";
 import { sha256Hex, startSession, type AppEnv } from "../src/auth";
 import { GitHubApiError, getBranchHead } from "../src/github";
-
-const PASSWORD = "correct horse battery";
-const ORIGIN = "https://foxban.test";
-
-function sessionCookie(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no Set-Cookie header");
-  return header.split(";")[0]!;
-}
+import { ORIGIN, PASSWORD, cookieOf as sessionCookie, get, post } from "./http-kit";
 
 /** The `sessions.id` of a cookie: the row is keyed by the cookie value's SHA-256 (ADR 0084). */
 function sessionRowId(cookie: string): Promise<string> {
@@ -47,18 +39,6 @@ async function startInFreshRateWindow(needMs = 15_000): Promise<void> {
   if (left < needMs) await new Promise((resolve) => setTimeout(resolve, left + 100));
 }
 
-function post(path: string, body: unknown, cookie?: string, extra?: HeadersInit): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(cookie ? { cookie } : {}),
-      ...extra,
-    },
-    body: JSON.stringify(body),
-  });
-}
-
 function patch(path: string, body: unknown, cookie?: string): Promise<Response> {
   return SELF.fetch(`${ORIGIN}${path}`, {
     method: "PATCH",
@@ -67,12 +47,6 @@ function patch(path: string, body: unknown, cookie?: string): Promise<Response> 
       ...(cookie ? { cookie } : {}),
     },
     body: JSON.stringify(body),
-  });
-}
-
-function get(path: string, cookie?: string, extra?: HeadersInit): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    headers: { ...(cookie ? { cookie } : {}), ...extra },
   });
 }
 
@@ -1517,7 +1491,6 @@ describe("profile", () => {
     expect(await clearedMe.json()).toMatchObject({ timezone: null });
   });
 
-
   it("changes email with correct password, normalizes case and whitespace, and updates login", async () => {
     const admin = await signup("admin-email@foxban.test", "Admin Email");
     const invite = await mintInvite(admin);
@@ -1777,8 +1750,8 @@ describe("profile", () => {
     expect((await post("/auth/login", { email, password: "new horse battery staple" })).status).toBe(200);
   });
 
-  it("caps login attempts on one account across many IPs, above the per-IP limit", { timeout: 45_000 }, async () => {
-    await startInFreshRateWindow();
+  it("caps login attempts on one account across many IPs, so it takes four address buckets to fill", { timeout: 120_000 }, async () => {
+    await startInFreshRateWindow(45_000);
     const victim = "spread-victim@foxban.test";
     await signup(victim, "Spread Victim");
     const attempt = (email: string, ip: string) =>
@@ -1787,41 +1760,46 @@ describe("profile", () => {
         headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
         body: JSON.stringify({ email, password: "wrong-password" }),
       });
-    // Nine tries from each of six IPs: every IP stays under its own 30, the account passes its 50.
+    // Three IPs, each up to its own 30: 90 tries, under the account's 100, so the account still answers.
     const statuses: number[] = [];
-    for (let ip = 0; ip < 6; ip++) {
-      for (let i = 0; i < 9; i++) statuses.push((await attempt(victim, `203.0.113.${ip + 1}`)).status);
+    for (let ip = 0; ip < 3; ip++) {
+      for (let i = 0; i < 30; i++) statuses.push((await attempt(victim, `203.0.113.${ip + 1}`)).status);
     }
-    expect(statuses.slice(0, 50).every((status) => status === 401)).toBe(true);
-    expect(statuses.slice(50).every((status) => status === 429)).toBe(true);
+    // A fourth fills it.
+    for (let i = 0; i < 12; i++) statuses.push((await attempt(victim, "203.0.113.4")).status);
+    expect(statuses.slice(0, 100).every((status) => status === 401)).toBe(true);
+    expect(statuses.slice(100)).toEqual([429, 429]);
     // A fresh IP is refused for that account only.
     expect((await attempt(victim, "203.0.113.99")).status).toBe(429);
     expect((await attempt("someone-else@foxban.test", "203.0.113.99")).status).toBe(401);
   });
 
-  it("counts an IPv6 client by its /64, so changing address inside it does not pass the per-IP limit", { timeout: 45_000 }, async () => {
-    await startInFreshRateWindow();
+  it("counts an IPv6 client by its /48, so changing address or /64 inside it does not pass the per-IP limit", { timeout: 60_000 }, async () => {
+    await startInFreshRateWindow(30_000);
     const attempt = (n: number, ip: string) =>
       SELF.fetch(`${ORIGIN}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
         body: JSON.stringify({ email: `ipv6-${n}@foxban.test`, password: "wrong-password" }),
       });
-    // One /64, written in full and shortened. Each try names another account, so only the per-IP limit can refuse.
-    for (let n = 0; n < 30; n++) {
-      const ip = n % 2 === 0 ? `2001:db8:0:7::${n + 1}` : `2001:db8:0:7:a:b:c:${n + 1}`;
-      expect((await attempt(n, ip)).status).toBe(401);
-    }
-    expect((await attempt(30, "2001:db8:0:7:ffff::1")).status).toBe(429);
-    // The next /64 is another client.
-    expect((await attempt(31, "2001:db8:0:8::1")).status).toBe(401);
+    // One /48 (2001:db8:0), across its /64s, written in full and shortened, with the `::` inside the prefix too.
+    // Each try names another account, so only the per-IP limit can refuse.
+    const forms = (n: number) => [`2001:0db8:0:7::${n + 1}`, `2001:DB8:0000:7::${n + 1}`, `2001:db8:0:7::${n + 1}`, `2001:db8:0:${n + 8}:a:b:c:${n + 1}`, `2001:db8::${n + 1}`, `2001:db8::${n + 9}:0:0:0:1`];
+    for (let n = 0; n < 30; n++) expect((await attempt(n, forms(n)[n % 6]!)).status).toBe(401);
+    expect((await attempt(30, "2001:db8:0:ffff::1")).status).toBe(429);
+    // The next /48 is another client.
+    expect((await attempt(31, "2001:db8:1::1")).status).toBe(401);
+    // An IPv4 address mapped into IPv6 is its IPv4 client, not a /48 every mapped address would share.
+    for (let n = 32; n < 62; n++) expect((await attempt(n, "::ffff:198.51.100.40")).status).toBe(401);
+    expect((await attempt(62, "::ffff:198.51.100.40")).status).toBe(429);
+    expect((await attempt(63, "::ffff:198.51.100.41")).status).toBe(401);
   });
 
   it("enforces rate limits on email and password changes while requireAuth takes precedence", { timeout: 60_000 }, async () => {
     await startInFreshRateWindow(25_000);
     const admin = await signup("admin-rate@foxban.test", "Admin Rate");
     const cookie = await signupWithInvite("user-rate@user.test", await mintInvite(admin), "Rate User");
-    // A second account for the password half: thirty tries on each would pass the first account's limit of 50.
+    // A second account for the password half, so each account sees only its own thirty tries.
     const pwdCookie = await signupWithInvite("user-rate-pwd@user.test", await mintInvite(admin), "Rate User Two");
 
     // Thirty a minute per IP (wrangler.jsonc), so a team behind one office address is not locked out.

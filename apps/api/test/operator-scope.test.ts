@@ -1,29 +1,12 @@
-import { SELF, applyD1Migrations, env } from "cloudflare:test";
+import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { get, post, request, signup } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-const request = (path: string, method: string, body?: unknown, session?: string) =>
-  SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(session ? { cookie: session } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-
 type Person = { cookie: string; id: string };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", { email, name: email.split("@")[0], password: PASSWORD, ...(invite ? { invite } : {}) });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** A signup on `@foxban.test` is an instance Admin (admin-signups.ts) (the test environment's ADMIN_EMAILS). */
 async function admin(): Promise<Person> {

@@ -8,33 +8,12 @@ import { sha256Hex, type SessionUser } from "../src/auth";
 import type { BoardDO } from "../src/board-do";
 import worker from "../src/index";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function cookieOf(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("response carried no session cookie");
-  return header.split(";")[0]!;
-}
-
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const del = (path: string, session?: string) => request(path, "DELETE", undefined, session);
 const delBody = (path: string, body: unknown, session?: string) => request(path, "DELETE", body, session);
 const patch = (path: string, body: unknown, session?: string) => request(path, "PATCH", body, session);
@@ -50,17 +29,6 @@ async function sessionUser(session: string): Promise<SessionUser> {
     .first<SessionUser>();
   if (!row) throw new Error("missing user row");
   return row;
-}
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", {
-    email,
-    name: email.split("@")[0],
-    password: PASSWORD,
-    ...(invite ? { invite } : {}),
-  });
-  expect(response.status).toBe(200);
-  return cookieOf(response);
 }
 
 /** A signup on `@foxban.test` is listed as an admin (admin-signups.ts), so these are operators. */
@@ -650,6 +618,11 @@ describe("access change journal", () => {
       pendingOperationId: null,
       frozen: 0,
     });
+    // Leave no unfinished rows ahead of later tests' attempts: a recovery pass drives only the two oldest.
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM access_change_boards WHERE operation_id IN ('other-operation','older-operation')"),
+      env.DB.prepare("DELETE FROM access_change_operations WHERE id IN ('other-operation','older-operation')"),
+    ]);
   });
 
   it("enforces a durable fence across a restart and refuses content while frozen", async () => {
@@ -694,6 +667,11 @@ describe("access change journal", () => {
     });
     expect(refused.status).toBe(503);
     expect(await refused.json()).toMatchObject({ code: "access_change_pending" });
+    // Leave no unfinished row ahead of later tests' attempts: a recovery pass drives only the two oldest.
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM access_change_boards WHERE operation_id=?").bind(operationId),
+      env.DB.prepare("DELETE FROM access_change_operations WHERE id=?").bind(operationId),
+    ]);
   });
 
   it("sends frames only to open sockets holding the current generation", async () => {
@@ -1508,13 +1486,13 @@ describe("access change journal", () => {
   });
 
   it("does not let rows that keep failing starve a newer operation out of the recovery pass", async () => {
-    // More failing rows than one pass reads (20), all older than the row that can be recovered.
+    // More failing rows than one pass reads (2), all older than the row that can be recovered.
     const insert = (id: string, updatedAt: number) =>
       env.DB.prepare(
         `INSERT INTO access_change_operations(id,actor_id,kind,payload_json,payload_hash,phase,notify_user_ids_json,notified,created_at,updated_at)
          VALUES(?,'actor','board-member-add','not json','hash','preparing','[]',0,?,?)`,
       ).bind(id, updatedAt, updatedAt);
-    const failing = new Set(Array.from({ length: 25 }, () => crypto.randomUUID()));
+    const failing = new Set(Array.from({ length: 5 }, () => crypto.randomUUID()));
     const healthy = crypto.randomUUID();
     const base = Date.now() - 60_000;
     await env.DB.batch([...[...failing].map((id, index) => insert(id, base + index)), insert(healthy, base + 1_000)]);

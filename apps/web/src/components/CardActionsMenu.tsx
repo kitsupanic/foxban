@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "./ui/button";
+import { useMenuButton } from "../lib/menu-button";
 
 export interface CardActionsMenuProps {
   onTransfer: () => void;
@@ -8,71 +8,11 @@ export interface CardActionsMenuProps {
 }
 
 export function CardActionsMenu({ onTransfer, triggerRef: externalTriggerRef }: CardActionsMenuProps) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const internalTriggerRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = externalTriggerRef ?? internalTriggerRef;
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
-
-  const close = () => {
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
-
-  const onKeyDown = (event: {
-    key: string;
-    preventDefault: () => void;
-    stopPropagation: () => void;
-  }) => {
-    if (event.key === "Escape") {
-      if (!open) return;
-      event.stopPropagation();
-      close();
-      return;
-    }
-    if (
-      event.key !== "ArrowDown" &&
-      event.key !== "ArrowUp" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
-      return;
-    }
-    if (!open) {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      setOpen(true);
-      return;
-    }
-    event.preventDefault();
-    const items = Array.from(
-      rootRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
-    );
-    if (items.length === 0) return;
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    let next = 0;
-    if (event.key === "Home") {
-      next = 0;
-    } else if (event.key === "End") {
-      next = items.length - 1;
-    } else {
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      next = index === -1 ? (step === 1 ? 0 : items.length - 1) : (index + step + items.length) % items.length;
-    }
-    items[next].focus();
-  };
+  // An outside press only closes this menu: in the card modal a backdrop press does not also close the card.
+  const { open, setOpen, rootRef, triggerRef, onKeyDown } = useMenuButton({
+    triggerRef: externalTriggerRef,
+    preventOutsidePointerDefault: true,
+  });
 
   return (
     <div ref={rootRef} className="relative" onKeyDown={onKeyDown}>

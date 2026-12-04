@@ -8,6 +8,7 @@ import { boardClient } from "../src/board-client";
 import { boardDestination } from "../src/card-transfer";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { BOARD_ROW_LIMITS, MutationRefusal, ROW_LIMIT_REFUSALS, type BoundedRows, type MutationContext } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 24, board side: an aborted transfer's staged copies stop being served and are collected at once, and the
@@ -17,8 +18,6 @@ import { BOARD_ROW_LIMITS, MutationRefusal, ROW_LIMIT_REFUSALS, type BoundedRows
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 /** The D1 rows a member's stage is admitted on: the user, the board, a manager grant and the board's workspace. */
 async function seedMember(board: string, userId: string): Promise<void> {

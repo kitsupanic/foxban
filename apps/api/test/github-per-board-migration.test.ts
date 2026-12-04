@@ -1,8 +1,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { firstWorkspaceId } from "./first-workspace";
 import { describe, expect, it } from "vitest";
-
-const ORIGIN = "https://foxban.test";
+import { ORIGIN } from "./http-kit";
 
 describe("per-board GitHub migration 0020", () => {
   it("drops the old bindings and connection states without touching the boards that held them", async () => {

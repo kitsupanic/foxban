@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, PASSWORD, adminSession, installApp, request, useFakeGitHub } from "./github-test-kit";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
+import { post } from "./http-kit";
 
 /**
  * Audit 33, accounts: a GitHub link or an agent credential begun before a password change (or, for a link, a GitHub
@@ -14,13 +15,6 @@ beforeEach(installApp);
 
 const NEW_PASSWORD = "another horse battery";
 
-function post(path: string, body: unknown, cookie?: string): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
-    body: JSON.stringify(body),
-  });
-}
 const changePassword = (cookie: string) => post("/auth/password", { currentPassword: PASSWORD, newPassword: NEW_PASSWORD }, cookie);
 const userId = async (cookie: string) => (await (await SELF.fetch(`${ORIGIN}/me`, { headers: { cookie } })).json<{ id: string }>()).id;
 const linked = (id: string) => env.DB.prepare("SELECT github_user_id AS id FROM users WHERE id = ?").bind(id).first("id");

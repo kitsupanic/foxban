@@ -1,10 +1,11 @@
-import { SELF, applyD1Migrations, env } from "cloudflare:test";
+import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { ACCESS_CHANGE_ABORT, AccessChangeConflict, runAccessChange } from "../src/access-changes";
 import type { SessionUser } from "../src/auth";
 import { firstWorkspaceId } from "./first-workspace";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
+import { get, post, request, signup } from "./http-kit";
 
 /**
  * Who manages a board, and who may take a manager off it: the creator and a board manager
@@ -12,35 +13,15 @@ import { queriesOf, workerWithPausedD1 } from "./paused-d1";
  * through a guest row, ADR 0087), removing a board manager takes manage rights,
  * and a board is not "moved" to the workspace it is already in.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const patch = (path: string, body: unknown, session?: string) => request(path, "PATCH", body, session);
 const del = (path: string, body: unknown, session?: string) => request(path, "DELETE", body, session);
 
 type Person = { cookie: string; id: string; email: string };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", { email, name: email.split("@")[0], password: PASSWORD, ...(invite ? { invite } : {}) });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** An instance Admin, who is the only one who can mint the invites ordinary accounts need. */
 let operator: string;

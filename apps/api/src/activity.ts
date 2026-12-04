@@ -487,25 +487,21 @@ function readCardContributors(sql: SqlStorage, cardId: string): { creatorId: str
         cardId,
       )
       .toArray()[0]?.actorId ?? null;
-  // A change names its before before its after, so `sequence * 2 + side` orders each id by its first mention.
-  const assigneeIds = sql
-    .exec<{ userId: string }>(
-      `SELECT userId FROM (
-          SELECT json_extract(detail_json, '$.beforeId') AS userId, sequence * 2 AS mention
-            FROM activities WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'assignee.changed'
-          UNION ALL
-          SELECT json_extract(detail_json, '$.afterId'), sequence * 2 + 1
-            FROM activities WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'assignee.changed'
-        )
-        WHERE userId IS NOT NULL
-        GROUP BY userId
-        ORDER BY MIN(mention)`,
-      cardId,
-      cardId,
-    )
-    .toArray()
-    .map(({ userId }) => userId);
-  return { creatorId, assigneeIds };
+  // One read of the card's assignee changes in order, from the partial index `activities_assignee_changed` (schema v40),
+  // whose WHERE this repeats word for word. A change names its before before its after, so a set kept in insertion
+  // order holds each id at its first mention.
+  const assigneeIds = new Set<string>();
+  const changes = sql.exec<{ beforeId: string | null; afterId: string | null }>(
+    `SELECT json_extract(detail_json, '$.beforeId') AS beforeId, json_extract(detail_json, '$.afterId') AS afterId
+       FROM activities WHERE card_id = ? AND json_extract(detail_json, '$.type') = 'assignee.changed'
+      ORDER BY sequence`,
+    cardId,
+  );
+  for (const { beforeId, afterId } of changes) {
+    if (beforeId !== null) assigneeIds.add(beforeId);
+    if (afterId !== null) assigneeIds.add(afterId);
+  }
+  return { creatorId, assigneeIds: [...assigneeIds] };
 }
 
 export type CardActivityPage = {

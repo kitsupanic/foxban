@@ -406,6 +406,35 @@ test("a due date sets a badge with local urgency, survives a reload, and clears"
   await alice.page.context().close();
 });
 
+test("a due date with a five-digit year is not sent and the field returns to the card's date", async ({ browser }) => {
+  const alice = await newUser(browser, "details-due-year", "Ada Alpha");
+  const boardId = await freshBoard(alice.page, "due-year");
+  await openBoard(alice.page, boardId);
+  await addColumn(alice.page, "Todo");
+  await addCard(alice.page, "Todo", "year card");
+  const card = cardIn(columnByTitle(alice.page, "Todo"), "year card");
+  await card.click();
+  const input = alice.page.getByRole("dialog").getByLabel("Due date", { exact: true });
+  await expect(input).toHaveAttribute("max", "9999-12-31");
+  const due = isoDaysFromNow(7);
+  await input.fill(due);
+  await expect(card.getByTestId("due-badge")).toHaveAttribute("data-due-state", "upcoming");
+
+  // Chrome lets a user type a longer year; Playwright's fill refuses one, so it is set as a typed change would be.
+  await input.evaluate((element: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, "20266-05-01");
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(input).toHaveValue(due);
+  await input.blur();
+  await expect(input).toHaveValue(due);
+
+  // The card stays open across the reload (`?card=`), now read from the server.
+  await alice.page.reload();
+  await expect(alice.page.getByRole("dialog").getByLabel("Due date", { exact: true })).toHaveValue(due);
+  await alice.page.context().close();
+});
+
 test("status field displays current column, moves card across columns, and persists reload", async ({
   browser,
 }) => {

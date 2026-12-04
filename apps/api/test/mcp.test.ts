@@ -19,19 +19,11 @@ import {
   UnassignLabelOutputSchema,
   encodeCursor,
 } from "../src/mcp-contract";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, PASSWORD, cookieOf } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
-
-function cookieOf(response: Response): string {
-  const header = response.headers.get("set-cookie");
-  if (!header) throw new Error("missing session cookie");
-  return header.split(";")[0]!;
-}
 
 async function fixture() {
   const signup = await SELF.fetch(`${ORIGIN}/auth/signup`, {
@@ -251,7 +243,6 @@ async function issueCredential(
   const issued = await response.json<{ credential: { id: string }; token: string }>();
   return { token: issued.token, credentialId: issued.credential.id };
 }
-
 
 describe("MCP transport", () => {
   it("initializes and discovers thirteen tools", async () => {
@@ -528,7 +519,6 @@ describe("MCP transport", () => {
       await client.close();
     }
   });
-
 
   it("denies reads and receipt replay after ordinary membership removal", async () => {
     const owner = await fixture();

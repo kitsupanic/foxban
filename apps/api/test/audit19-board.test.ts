@@ -1,5 +1,5 @@
 import { ClientMessageSchema, type ClientMessage } from "@foxban/shared";
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { attachmentObjectKey } from "../src/attachment-lifecycle";
 import { runMutation } from "../src/board-mutations";
@@ -11,12 +11,12 @@ import {
   isCardActive,
   type MutationContext,
 } from "../src/mutation-gate";
+import { stub } from "./http-kit";
 
 /**
  * Audit 19, board side: the socket's early gate pass leaves the size and row bounds to the transaction's pass,
  * activity drafts no longer check a card that `apply` refuses anyway, and one read says whether a card is active.
  */
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 const context: MutationContext = { actorId: "a19-user", boardId: "a19-board", canManageColumns: true };
 const count = (sql: SqlStorage, table: string) => sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n;
 

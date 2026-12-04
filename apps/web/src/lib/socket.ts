@@ -200,7 +200,7 @@ export function useBoardSocket(
           // A frame or snapshot that landed mid-read may or may not be in it, and an older page loaded
           // mid-read would be dropped by installing this one: read again.
           if (generation() !== before || commentCursorsRef.current.get(cardId) !== loadedTo) continue;
-          const cacheState = reconcilerRef.current.installCardComments(cardId, comments);
+          const cacheState = reconcilerRef.current.installCardComments(cardId, comments, cursor);
           if (!cacheState) throw new Error("The board is not loaded yet.");
           commentCursorsRef.current.set(cardId, cursor);
           queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
@@ -227,9 +227,9 @@ export function useBoardSocket(
         if (generation() !== before || commentCursorsRef.current.get(cardId) !== cursor) continue;
         const known = reconcilerRef.current.getBaseState()?.comments.filter((comment) => comment.cardId === cardId) ?? [];
         // What is already loaded is as new as this page or newer, so it wins.
-        const cacheState = reconcilerRef.current.installCardComments(cardId, mergeComments(page.comments, known));
-        if (!cacheState) throw new Error("The board is not loaded yet.");
         const next = pageCursor(page);
+        const cacheState = reconcilerRef.current.installCardComments(cardId, mergeComments(page.comments, known), next);
+        if (!cacheState) throw new Error("The board is not loaded yet.");
         commentCursorsRef.current.set(cardId, next);
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
         // Only while the card is open: a closed one's entry is gone, and a new one would claim its comments are loaded.

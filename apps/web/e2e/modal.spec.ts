@@ -248,6 +248,7 @@ test("a card re-parented before the restoration frame does not steal a focused s
 
 test("double-clicking a card opens the modal and keeps it open", async ({ browser }) => {
   const user = await newUser(browser, "modal-dbl");
+  await user.page.clock.install();
 
   const boardName = `Double ${Date.now()}`;
   await createBoard(user.page, boardName);
@@ -264,7 +265,7 @@ test("double-clicking a card opens the modal and keeps it open", async ({ browse
   await expect(dialog.getByRole("heading", { name: "double card", exact: true, level: 2 })).toBeVisible();
   await expect(dialog.getByLabel("Card title")).toHaveCount(0);
   // Still open a moment later: no delayed close from the trailing click.
-  await user.page.waitForTimeout(200);
+  await user.page.clock.fastForward(200);
   await expect(dialog).toBeVisible();
 
   await user.page.context().close();

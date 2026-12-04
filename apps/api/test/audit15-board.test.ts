@@ -1,5 +1,5 @@
 import { CardSchema, ClientMessageSchema, type ClientMessage } from "@foxban/shared";
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   BOARD_DESCRIPTION_MAX_BYTES,
@@ -10,12 +10,12 @@ import {
 } from "../src/mutation-gate";
 import { runMutation } from "../src/board-mutations";
 import { McpCommandSchema } from "../src/mcp-contract";
+import { stub } from "./http-kit";
 
 /**
  * Audit 15, board side: the board's description bound counts each description as the JSON the snapshot carries,
  * inbound text holds no control characters, and columns are row-bounded.
  */
-const stub = (board: string) => env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
 
 const insertCard = (sql: SqlStorage, id: string, taskNumber: number, description = "") =>
   sql.exec(

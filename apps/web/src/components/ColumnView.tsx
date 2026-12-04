@@ -13,6 +13,7 @@ import type { SubtaskLookups } from "../lib/subtask-nodes";
 import type { CardPullRequestBadge } from "../lib/card-development";
 import { cn } from "../lib/utils";
 import { restoreFocusSoon } from "../lib/focus";
+import { useMenuButton } from "../lib/menu-button";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -208,6 +209,7 @@ export function ColumnView({
               autoFocus
               ref={titleInputRef}
               value={titleDraft}
+              maxLength={200}
               onChange={(event) => setTitleDraft(event.target.value)}
               onBlur={() => {
                 // On blur, commit if non-empty and changed; otherwise cancel
@@ -334,8 +336,8 @@ export function ColumnView({
 
 /**
  * The column's own Rename/Delete menu. It is local to the column header — the
- * board's menu owns boards, not columns — and copies the shared menu's
- * outside-click, Escape and arrow-focus behaviour rather than inventing one.
+ * board's menu owns boards, not columns — and shares the other menus'
+ * outside-click, Escape and arrow-focus behaviour through `useMenuButton`.
  */
 function ColumnActionsMenu({
   columnTitle,
@@ -346,59 +348,8 @@ function ColumnActionsMenu({
   onRename: () => void;
   onDelete: (trigger: HTMLButtonElement) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { open, setOpen, close, rootRef, triggerRef, onKeyDown } = useMenuButton();
   const label = `Column actions for ${columnTitle}`;
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
-
-  const close = () => {
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
-
-  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      if (!open) return;
-      event.stopPropagation();
-      close();
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    if (!open) {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      setOpen(true);
-      return;
-    }
-    event.preventDefault();
-    const items = Array.from(
-      rootRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
-    );
-    if (items.length === 0) return;
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const next =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? items.length - 1
-          : index === -1
-            ? 0
-            : (index + step + items.length) % items.length;
-    items[next]?.focus();
-  };
 
   return (
     <div ref={rootRef} className="relative" onKeyDown={onKeyDown}>

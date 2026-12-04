@@ -1,8 +1,7 @@
 import { createExecutionContext, env } from "cloudflare:test";
 
 import worker from "../src/index";
-
-const ORIGIN = "https://foxban.test";
+import { ORIGIN } from "./http-kit";
 
 /**
  * The test's D1 binding, paused before every statement or batch: `hook(n)` runs before

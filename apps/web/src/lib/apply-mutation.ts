@@ -13,6 +13,7 @@ import type {
   Label,
 } from "@foxban/shared";
 import { byPosition, removeAttachmentReferences, type SubtaskHierarchy } from "@foxban/shared";
+import type { CommentCursor } from "./comment-pages";
 
 /** The shape held in the `["board", boardId]` query cache. Populated solely by WS snapshots. */
 export type BoardState = {
@@ -30,10 +31,21 @@ export type BoardState = {
   comments: Comment[];
   /** Active comments per card, from the snapshot and kept live by comment frames; the card faces count from it. */
   commentCounts: Record<string, number>;
+  /**
+   * Client-only, per card whose comments were read: the lower edge of the loaded pages, the oldest comment
+   * of the last page read (`null`: all of them). Its comments are this edge or newer, plus older parents
+   * carried in for their replies. No entry: nothing known. Dropped with the card's comments and on a snapshot.
+   */
+  commentsLoadedTo?: Record<string, CommentCursor | null>;
   relations: CardRelation[];
   labels: Label[];
   cardLabels: CardLabel[];
 };
+
+/** `a` before `b` in the server's comment page order, `(createdAt, id)`; `orEqual` counts the same place too. */
+function sortsBefore(a: CommentCursor, b: CommentCursor, orEqual: boolean): boolean {
+  return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && (a.id < b.id || (orEqual && a.id === b.id)));
+}
 
 /** The one position order, shared with the subtask hierarchy; re-exported for the board modules that sort by it. */
 export { byPosition };
@@ -656,7 +668,16 @@ export function applyMutation(
         // Replies are never tombstones, so while fewer active comments are loaded than the card counts,
         // an unloaded page may hold one of this thread's replies and the server keeps the parent for it.
         const unloaded = filtered.filter((c) => c.cardId === msg.cardId && !c.deleted).length < (state.commentCounts[msg.cardId] ?? 0);
-        if (!remainingReplies && !unloaded) {
+        // Pages run newest first by (createdAt, id). Replies are newer than their parent, so a parent at or
+        // after the loaded edge has all its replies loaded; only one carried in from below it may not.
+        const edge = state.commentsLoadedTo?.[msg.cardId];
+        const belowEdge =
+          edge === undefined
+            ? // No edge known: a reply is never carried, so one loaded at or before the parent puts it in range.
+              // A loaded root proves nothing: it may itself be a carried parent.
+              !filtered.some((c) => c.cardId === msg.cardId && c.parentCommentId !== null && sortsBefore(c, parent, true))
+            : edge !== null && sortsBefore(parent, edge, false);
+        if (!remainingReplies && !(unloaded && belowEdge)) {
           return {
             ...state,
             comments: filtered.filter((c) => c.id !== parentId),
@@ -910,6 +931,9 @@ export function purgeArchivedCards(
     attachments: state.attachments.filter((attachment) => !purged.has(attachment.cardId)),
     comments: state.comments.filter((comment) => !purged.has(comment.cardId)),
     commentCounts: Object.fromEntries(Object.entries(state.commentCounts).filter(([cardId]) => !purged.has(cardId))),
+    ...(state.commentsLoadedTo && {
+      commentsLoadedTo: Object.fromEntries(Object.entries(state.commentsLoadedTo).filter(([cardId]) => !purged.has(cardId))),
+    }),
     relations,
     labels: state.labels,
     cardLabels: state.cardLabels.filter((join) => !purged.has(join.cardId)),

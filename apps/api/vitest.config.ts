@@ -1,11 +1,14 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
 import { defineConfig } from "vitest/config";
+import { unstable_readConfig } from "wrangler";
 
 // pool-workers >= 0.22 (the Vitest 4 line) is a Vite plugin, not the old
 // `defineWorkersConfig` + `test.poolOptions.workers` shape.
 // Tests get the real schema: D1 bindings in the pool start empty, so the
 // migrations are read here (Node side) and applied per test file.
 const migrations = await readD1Migrations("./migrations");
+// The deployed cron triggers, so a test can check `scheduled` answers each one.
+const crons = unstable_readConfig({ config: "../../wrangler.jsonc" }).triggers.crons ?? [];
 
 export default defineConfig({
   plugins: [
@@ -22,6 +25,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: migrations,
+          TEST_CRONS: crons,
           ADMIN_EMAILS: "*@wild.test, Mixed@Case.Test",
           GITHUB_OAUTH_BASE: "https://github.example",
           GITHUB_API_BASE: "https://api.github.example",
@@ -34,5 +38,6 @@ export default defineConfig({
     }),
   ],
   // The full suite runs ~760 tests in one pool; DO restarts under that load push some past the 5 s default.
-  test: { setupFiles: ["./test/admin-signups.ts"], testTimeout: 20_000 },
+  // A forgotten `.only` fails the run instead of skipping the rest (Vitest allows it off CI, and there is no CI).
+  test: { setupFiles: ["./test/admin-signups.ts"], testTimeout: 20_000, allowOnly: false },
 });

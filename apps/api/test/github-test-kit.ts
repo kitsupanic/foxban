@@ -1,6 +1,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect } from "vitest";
 import { createInstanceGitHubApp } from "../src/github-app";
+import { ORIGIN, PASSWORD } from "./http-kit";
 
 /**
  * Shared by the webhook suites (ADR 0064): the fake GitHub, signed deliveries and
@@ -11,13 +12,12 @@ import { createInstanceGitHubApp } from "../src/github-app";
  * A signup on `@foxban.test` is an admin (admin-signups.ts).
  * Call `useFakeGitHub()` once at the top of a test file.
  */
-export const ORIGIN = "https://foxban.test";
+export { ORIGIN, PASSWORD } from "./http-kit";
 export const API = "https://api.github.example";
 // The string GitHub's webhook docs use for their signature example.
 export const WEBHOOK_SECRET = "It's a Secret to Everybody";
 export const APP_ID = 424242;
 export const OWNER = "Fork-Org";
-export const PASSWORD = "correct horse battery";
 
 let appKey: { pem: string; publicKey: CryptoKey };
 

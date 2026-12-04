@@ -2,13 +2,12 @@ import { SELF, applyD1Migrations, createExecutionContext, env } from "cloudflare
 import { beforeAll, describe, expect, it } from "vitest";
 
 import worker from "../src/index";
+import { ORIGIN, PASSWORD } from "./http-kit";
 
 /**
  * Audit 31: revoking a workspace invite while a scope is held changes no row. If the scope is released before the
  * follow-up reads, the answer must not claim the link is revoked while it still works.
  */
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);

@@ -48,7 +48,14 @@ const NewPasswordSchema = PasswordSchema.min(PASSWORD_MIN_LENGTH).refine(
 );
 
 
-export const NameSchema = z.string().trim().min(1).max(200);
+// Something must show: a name of only invisible characters (U+200B, U+2060, U+3164, U+2800) would be a blank member.
+// Only checked, never stripped, so a joiner inside a real name (an emoji sequence, a Persian name) is kept.
+export const NameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((name) => name.replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}⠀\s]/gu, "").length > 0, { message: "name is blank" });
 
 const SignupSchema = z.object({
   email: EmailSchema,

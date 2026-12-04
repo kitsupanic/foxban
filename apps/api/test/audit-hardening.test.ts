@@ -1,18 +1,9 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
+import { ORIGIN, PASSWORD, cookieOf, request } from "./http-kit";
 
 /** Small hardening fixes from the ponytail audit: CSRF origin check (ADR 0083), bounded uploads, candidate scope, GitHub disconnect. */
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
-const request = (path: string, method: string, body?: unknown, cookie?: string, extra?: HeadersInit) =>
-  SELF.fetch(ORIGIN + path, {
-    method,
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}), ...extra },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-const cookieOf = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
 
 beforeAll(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
 

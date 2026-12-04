@@ -8,10 +8,9 @@
     "dev:web": "pnpm --filter @foxban/web dev",
     "build": "pnpm --filter @foxban/web build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm -r --if-present test && node --test scripts/*.test.mjs",
     "deploy": "node scripts/deploy.mjs",
-    "deploy:button": "pnpm build && wrangler d1 migrations apply DB --remote && wrangler deploy",
-    "test:scripts": "node --test scripts/*.test.mjs"
+    "deploy:button": "pnpm build && wrangler d1 migrations apply DB --remote && wrangler deploy"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

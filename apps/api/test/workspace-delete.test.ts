@@ -4,40 +4,15 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { PresenceServerMessageSchema, REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
 import { queriesOf, workerWithPausedD1 } from "./paused-d1";
-
-const ORIGIN = "https://foxban.test";
-const PASSWORD = "correct horse battery";
+import { ORIGIN, get, post, request, signup } from "./http-kit";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-function request(path: string, method: string, body?: unknown, session?: string) {
-  return SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(session ? { cookie: session } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-const post = (path: string, body: unknown, session?: string) => request(path, "POST", body, session);
-const get = (path: string, session?: string) => request(path, "GET", undefined, session);
 const del = (path: string, session?: string) => request(path, "DELETE", undefined, session);
 
 type Person = { cookie: string; id: string };
-
-async function signup(email: string, invite?: string): Promise<string> {
-  const response = await post("/auth/signup", {
-    email,
-    name: email.split("@")[0],
-    password: PASSWORD,
-    ...(invite ? { invite } : {}),
-  });
-  expect(response.status).toBe(200);
-  return response.headers.get("set-cookie")!.split(";")[0]!;
-}
 
 /** A signup on `@foxban.test` is an instance Admin (admin-signups.ts): an Operator wherever it is not a member. */
 let operator: Person;
@@ -55,7 +30,8 @@ async function person(): Promise<Person> {
   return { cookie, id: me.id };
 }
 
-async function createWorkspace(by: Person, name = "Team"): Promise<string> {
+// Its own name each time: the same name again within two minutes is a retry and answers the workspace already made.
+async function createWorkspace(by: Person, name = `Team ${crypto.randomUUID().slice(0, 8)}`): Promise<string> {
   const response = await post("/workspaces", { name }, by.cookie);
   expect(response.status).toBe(201);
   return (await response.json<{ workspace: { id: string } }>()).workspace.id;
@@ -437,7 +413,7 @@ describe("every gap between a request's own queries", () => {
     const admin = await person();
     const member = await person();
     const prepare = async () => {
-      const workspace = await createWorkspace(admin, "Gap create");
+      const workspace = await createWorkspace(admin, `Gap create ${crypto.randomUUID().slice(0, 8)}`);
       await add(admin, workspace, member);
       return workspace;
     };
@@ -476,7 +452,7 @@ describe("every gap between a request's own queries", () => {
     const admin = await person();
     const member = await person();
     const prepare = async () => {
-      const workspace = await createWorkspace(admin, "Gap create 2");
+      const workspace = await createWorkspace(admin, `Gap create 2 ${crypto.randomUUID().slice(0, 8)}`);
       await add(admin, workspace, member);
       return workspace;
     };
@@ -518,8 +494,8 @@ describe("every gap between a request's own queries", () => {
   it("never leaves a board without a workspace when a board is moved in at any point of the delete", async () => {
     const admin = await person();
     const prepare = async () => {
-      const source = await createWorkspace(admin, "Gap source");
-      const target = await createWorkspace(admin, "Gap target");
+      const source = await createWorkspace(admin, `Gap source ${crypto.randomUUID().slice(0, 8)}`);
+      const target = await createWorkspace(admin, `Gap target ${crypto.randomUUID().slice(0, 8)}`);
       return { source, target, board: await createBoard(admin, source) };
     };
     const gaps = await queriesOf(async (hooked) => hooked.fetch(`/workspaces/${(await prepare()).target}`, "DELETE", admin));
@@ -553,8 +529,8 @@ describe("every gap between a request's own queries", () => {
   it("never leaves a board without a workspace when the delete lands at any point of a board's move", async () => {
     const admin = await person();
     const prepare = async () => {
-      const source = await createWorkspace(admin, "Gap source 2");
-      const target = await createWorkspace(admin, "Gap target 2");
+      const source = await createWorkspace(admin, `Gap source 2 ${crypto.randomUUID().slice(0, 8)}`);
+      const target = await createWorkspace(admin, `Gap target 2 ${crypto.randomUUID().slice(0, 8)}`);
       return { source, target, board: await createBoard(admin, source) };
     };
     const move = (hooked: ReturnType<typeof workerWithPausedD1>, w: Awaited<ReturnType<typeof prepare>>, operationId = crypto.randomUUID()) =>

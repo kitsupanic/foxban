@@ -17,6 +17,8 @@ import {
   type AccessAttempt,
 } from "../lib/access-attempt";
 import {
+  deleteWorkspaceRequest,
+  requestFailureText,
   workspaceInvitesQuery,
   workspaceMembersQuery,
   workspaceQuery,
@@ -48,6 +50,8 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
       onClose();
       await navigate({ to: "/w/$workspaceId", params: { workspaceId: workspace.id } });
     },
+    // A create whose answer was lost may have landed: the list shows it.
+    onError: () => void queryClient.invalidateQueries({ queryKey: ["workspaces"] }),
   });
   useEscape(onClose, !mutation.isPending);
   // Read while rendering, before the name field takes focus: the button that opened the dialog gets it back.
@@ -57,7 +61,7 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
     <h2 id="create-workspace-title">Create workspace</h2><p>Group boards and people in a shared space.</p>
     <form className="boards-dialog-form" onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending && name.trim()) mutation.mutate(); }}>
       <label htmlFor="workspace-name">Workspace name</label><Input id="workspace-name" autoFocus required maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />
-      {mutation.error && <p role="alert" className="boards-dialog-error">{mutation.error.message}</p>}
+      {mutation.error && <p role="alert" className="boards-dialog-error">{requestFailureText(mutation.error)}</p>}
       <div className="boards-dialog-actions"><Button type="button" variant="outline" disabled={mutation.isPending} onClick={onClose}>Cancel</Button><Button type="submit" disabled={mutation.isPending || !name.trim()}>{mutation.isPending ? "Creating…" : "Create workspace"}</Button></div>
     </form>
   </div></div>;
@@ -326,7 +330,7 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
     onSuccess: async ({ workspace: saved }) => { seeded.current = { name: saved.name, access: saved.defaultBoardAccess }; setName(saved.name); setAccess(saved.defaultBoardAccess); await Promise.all([queryClient.invalidateQueries({ queryKey: ["workspaces"] }), queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId] })]); },
   });
   const remove = useMutation({
-    mutationFn: () => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, "DELETE"),
+    mutationFn: () => deleteWorkspaceRequest(queryClient, workspaceId),
     onSuccess: async () => {
       // Home must not list what is gone while the server's list loads, and this page's
       // own reads would only be refused now, so they go once the page has been left.
@@ -348,7 +352,7 @@ export function WorkspaceSettingsPage({ workspaceId }: { workspaceId: string }) 
     setName(data.name);
     setAccess(data.defaultBoardAccess);
   }, [workspace.data]);
-  return <AppShell breadcrumb="Settings" workspace={workspace.data} overlayOpen={deleting} overlays={deleting && <DeleteWorkspaceDialog workspaceName={workspace.data?.name ?? "this workspace"} isPending={remove.isPending} error={remove.error?.message ?? null} onCancel={closeDelete} onConfirm={() => { if (!remove.isPending) remove.mutate(); }} />}><div className="boards-heading"><div><h1>Workspace settings</h1><p>Changes to default access affect future boards only.</p></div></div>
+  return <AppShell breadcrumb="Settings" workspace={workspace.data} overlayOpen={deleting} overlays={deleting && <DeleteWorkspaceDialog workspaceName={workspace.data?.name ?? "this workspace"} isPending={remove.isPending} error={remove.error ? requestFailureText(remove.error) : null} onCancel={closeDelete} onConfirm={() => { if (!remove.isPending) remove.mutate(); }} />}><div className="boards-heading"><div><h1>Workspace settings</h1><p>Changes to default access affect future boards only.</p></div></div>
     <form className="workspace-settings" onSubmit={(event) => { event.preventDefault(); if (!save.isPending && name.trim() && (nameChanged || accessChanged)) save.mutate(); }}><label>Workspace name<Input required maxLength={40} value={name} disabled={save.isPending} onChange={(event) => setName(event.target.value)} /></label><label>Default access for new boards<select value={access} disabled={save.isPending} onChange={(event) => setAccess(event.target.value as typeof access)}><option value="workspace">{boardAccessChoice("workspace")}</option><option value="restricted">{boardAccessChoice("restricted")}</option></select></label><p>This does not change existing boards.</p>{save.error && <p role="alert">{workspaceErrorText(save.error.message)}</p>}<Button type="submit" disabled={save.isPending || !name.trim() || !(nameChanged || accessChanged)}>{save.isPending ? "Saving…" : "Save changes"}</Button></form>
     <WorkspaceInvites workspaceId={workspaceId} enabled={canManage(workspace.data?.role ?? null)} />
     {canManage(workspace.data?.role ?? null) && <section className="mt-12 max-w-[680px] border-t border-border pt-7" aria-labelledby="delete-workspace-heading"><h2 id="delete-workspace-heading" className="text-lg font-semibold">Delete workspace</h2><p className="mb-4 mt-2 text-xs text-muted-foreground">A workspace can be deleted once it has no boards. Its members and invitation links are removed with it. This cannot be undone.</p><Button ref={deleteTrigger} type="button" variant="destructive" onClick={() => { remove.reset(); setDeleting(true); }}>Delete workspace</Button></section>}
