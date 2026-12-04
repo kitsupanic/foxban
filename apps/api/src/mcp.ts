@@ -164,7 +164,7 @@ function failure(error: unknown): McpToolResult {
 
 /**
  * The schema as the SDK reads it, with its JSON Schema converted once per isolate: the SDK converts every tool's again for
- * each request, which alone took a cold `tools/list` past the free plan's 10 ms of CPU (ADR 0120).
+ * each request, which alone took a cold `tools/list` past the free plan's 10 ms of CPU.
  */
 const convertedSchemas = new Map<z.ZodType, z.ZodType>();
 function converted(schema: z.ZodType, io: "input" | "output"): z.ZodType {

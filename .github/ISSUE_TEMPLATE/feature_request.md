@@ -8,4 +8,4 @@ labels: enhancement
 
 **How would it work?**
 
-foxban stays small on purpose. See the non-goals in [docs/requirements.md](https://github.com/kitsupanic/foxban/blob/main/docs/requirements.md) before you ask for something big.
+foxban stays small on purpose.

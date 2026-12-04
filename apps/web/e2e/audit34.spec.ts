@@ -1,7 +1,7 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { addCard, addColumn, cardBody, cardIn, columnByTitle, createBoard, signup, uniqueEmail } from "./helpers";
 
-/** Browser regressions found by the thirty-fourth audit (ADR 0119). */
+/** Browser regressions found by the thirty-fourth audit. */
 async function boardWithCard(page: Page, suffix: string, cardTitle: string): Promise<void> {
   await signup(page, uniqueEmail(suffix), "Audit Author");
   const boardName = `Audit34 ${suffix} ${Date.now()}`;

@@ -1663,7 +1663,7 @@ async function reserveOperation(
     await env.DB.batch(statements);
   } catch {
     // A refusal, a commit whose response was lost, or a concurrent request with this id that reserved first:
-    // the journal row the caller reads next tells which (ADR 0118).
+    // the journal row the caller reads next tells which.
   }
 }
 

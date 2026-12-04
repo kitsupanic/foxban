@@ -2069,7 +2069,7 @@ export class BoardDO extends DurableObject<Env> {
           }
         }
 
-        // A link to an archived card shows nowhere, so nobody could remove it: it goes with the card (ADR 0118). Not asked
+        // A link to an archived card shows nowhere, so nobody could remove it: it goes with the card. Not asked
         // again under this transfer's own lock: that card may have been restored since, and the lock bars removing the link.
         const linked =
           !lockRow &&
@@ -2207,7 +2207,7 @@ export class BoardDO extends DurableObject<Env> {
           { status: bundle.status },
         );
       }
-      // Here, not in the Worker: parsing a long description takes longer than the free plan's 10 ms of CPU per request (ADR 0119).
+      // Here, not in the Worker: parsing a long description takes longer than the free plan's 10 ms of CPU per request.
       const { card: movedCard, comments: movedComments, attachments: movedAttachments } = bundle.bundle;
       const attachmentIds = movedAttachments.map((attachment) => attachment.id);
       const rewrite = (text: string) => rewriteAttachmentUrls(text, boardId, destinationBoardId, attachmentIds);

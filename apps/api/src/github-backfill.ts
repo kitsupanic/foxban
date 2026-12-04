@@ -341,7 +341,7 @@ async function afterFailure(env: Env, claimed: { repoId: number; attempts: numbe
  * plan also allows only 50 D1 queries per invocation, and past it every D1 call throws, the one that would end the run included.
  * A repo costs up to 9: three to claim it, a rename, the board keys, the two route reads, and the write that ends its run
  * (two after a failure). Four repos and the App read are 37, which leaves room for the webhook delivery a drain may share
- * its invocation with. The rest of the queue waits for the next drain, two minutes on (ADR 0128).
+ * its invocation with. The rest of the queue waits for the next drain, two minutes on.
  */
 const REPOS_PER_DRAIN = 4;
 
