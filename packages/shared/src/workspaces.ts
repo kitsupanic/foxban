@@ -8,7 +8,7 @@ export type BoardAccessMode = z.infer<typeof BoardAccessModeSchema>;
 
 export type WorkspaceAccess = "member" | "guest" | "operator";
 
-/** `canUseRepositories`: the instance's connected repositories are for an Operator or a member of the board's workspace, never a Guest (ADR 0102). */
+/** `canUseRepositories`: the instance's connected repositories are for an Operator or a member of the board's workspace, never a Guest. */
 export type BoardCapabilities = { canManageBoard: boolean; canUseRepositories: boolean };
 
 export type WorkspaceSummary = {

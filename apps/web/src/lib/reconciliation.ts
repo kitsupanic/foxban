@@ -318,7 +318,7 @@ export function isMutationPresentInBoardState(state: BoardState, msg: ClientMess
  * not the one this client had confirmed when it sent (`sentOver`), the card was written after the
  * send, maybe over this very update, so resending it would replace newer text. `sentOver` is recorded
  * only while the base card still holds the last snapshot's server stamp (frames are restamped with this
- * client's clock, ADR 0092), so both sides of the comparison come from the server.
+ * client's clock), so both sides of the comparison come from the server.
  *
  * Checklist items carry no stamp, so a `checklist.update`'s `sentOver.text` is the item's base text at
  * send: a snapshot text that is neither that nor the sent text was written by someone else since.

@@ -177,7 +177,7 @@ export function unlinkPullRequestFromCard(
   return { unlinked: removed };
 }
 
-/** An old association (ADR 0041) GitHub says can never be adopted: the pull request is gone, or not of that repo. */
+/** An old association GitHub says can never be adopted: the pull request is gone, or not of that repo. */
 export const LegacyPullRequestDropSchema = z.strictObject({
   repositoryId: z.number().int().positive(),
   number: z.number().int().positive(),
@@ -192,7 +192,7 @@ export function dropLegacyAssociation(sql: SqlStorage, cardId: string, repositor
 }
 
 /**
- * Pull requests an old per-board integration linked to the card (ADR 0041 section 6)
+ * Pull requests an old per-board integration linked to the card by hand
  * that the card's development info does not hold yet, and that nobody has unlinked.
  * The Worker reads each from GitHub and writes it back through the normal path, so a
  * manual link made before this model keeps working without a data migration.

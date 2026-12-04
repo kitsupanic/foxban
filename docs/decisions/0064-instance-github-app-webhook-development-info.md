@@ -1,7 +1,7 @@
 # 0064 — One instance GitHub App, key-linked development info, webhooks
 
 ## Status
-Accepted — 2026-11-13. Supersedes ADR 0041 (and the OAuth App half of 0024/0026). The per-board integration was removed by migration 0020; card fronts and the Development section read this model only.
+Accepted — 2026-11-13. Supersedes the earlier per-board GitHub App integration (and the separate OAuth App used for GitHub pictures in ADR 0026). The per-board integration was removed by migration 0020; card fronts and the Development section read this model only.
 
 ## Context
 Self-hosting foxban (ADR 0063) means making two GitHub apps by hand, an OAuth App for pictures and a GitHub App for repos, then connecting one repo per board. Issue #3 asked whether a per-board token would be simpler. Comparing with Jira's GitHub integration, the friction is the per-board model and the manual setup, not the App itself.

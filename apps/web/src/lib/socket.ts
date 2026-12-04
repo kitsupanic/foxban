@@ -579,7 +579,7 @@ export function useBoardSocket(
     };
 
     /**
-     * A deliberate resync (ADR 0069, 0096) usually targets a socket that is already dead (sleep, network
+     * A deliberate resync (ADR 0069) usually targets a socket that is already dead (sleep, network
      * change). Its close handshake never completes, so the browser fires onclose only much later, as a
      * 1006 charged to the budget, while edits keep failing on a CLOSING socket. Detach it and run the close
      * path now: an immediate free reconnect. Nothing from the old socket can run again.

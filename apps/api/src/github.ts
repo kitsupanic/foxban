@@ -9,7 +9,7 @@ interface GitHubRepositoryRef {
   defaultBranch: string;
   /** The repo's current `owner/name`: a stored name can be stale (renamed), and another repo may hold it now. */
   fullName: string;
-  /** `updated_at`, for `renameRepo`'s ordering (ADR 0104). */
+  /** `updated_at`, for `renameRepo`'s ordering. */
   updatedAt: string;
 }
 

@@ -4,7 +4,7 @@
 Accepted — 2026-09-04; column-delete timing narrowed by 0034; amended by 0048 and schema v19
 
 ## Context
-ADR 0027 kept deleted and failed-upload blobs in R2 so BoardDO mutations stayed synchronous, but that makes storage grow forever and leaves a retained raw URL readable after the UI says the attachment is gone.
+The earlier file-attachments decision kept deleted and failed-upload blobs in R2 so BoardDO mutations stayed synchronous, but that makes storage grow forever and leaves a retained raw URL readable after the UI says the attachment is gone.
 
 ## Decision
 - BoardDO schema v9 adds an internal object key on attachment rows plus a durable cleanup queue. The Worker registers a one-hour provisional lease in that board's DO before writing R2; `attachment.create` claims it atomically.

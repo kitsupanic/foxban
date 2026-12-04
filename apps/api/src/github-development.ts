@@ -146,7 +146,7 @@ export async function readPullRequest(
 }
 
 /**
- * A token that reads this one connected repo, and the repo under its current name, read by id (ADR 0106): the token
+ * A token that reads this one connected repo, and the repo under its current name, read by id: the token
  * still reads any public repo, so a stale stored name (renamed, and a public repo took the name) would read another
  * repo's pull request. A changed name is saved. Null when the instance has no App.
  */
@@ -185,7 +185,7 @@ function repoGone(error: unknown): boolean {
 }
 
 /**
- * Pull requests an old per-board integration linked by hand (ADR 0041 section 6) are
+ * Pull requests an old per-board integration linked by hand are
  * read from GitHub and written back as ordinary links, once their repo is connected:
  * the write goes through the same path as a webhook, naming the card by its task number.
  * The repo is read by id first, so a renamed repo's links are read at its new name, not dropped as missing.

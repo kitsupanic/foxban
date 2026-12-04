@@ -195,7 +195,7 @@ describe("repository events", () => {
   });
 
   // GitHub hangs up after 10 s, and the runtime may then cancel what the handler has not finished: the repair of a
-  // failed event must be part of the work held open, not run after it settled (ADR 0113).
+  // failed event must be part of the work held open, not run after it settled.
   it("queues a failed event's repo for repair within the work it holds open", async () => {
     const admin = await adminSession();
     const key = `W${crypto.randomUUID().replaceAll("-", "").slice(0, 5).toUpperCase()}`;

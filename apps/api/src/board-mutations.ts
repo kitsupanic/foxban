@@ -760,7 +760,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       sql.exec("DELETE FROM attachments WHERE id = ?", message.id);
       return NO_LIFECYCLE_CHANGES;
     }
-    // The wire's author and timestamps are kept for compatibility (ADR 0015);
+    // The wire's author and timestamps are kept for compatibility;
     // the gate holds them to the socket's user and the board's clock (ADR 0074, 0077).
     case "comment.create": {
       requireLiveCard(sql, message.cardId);

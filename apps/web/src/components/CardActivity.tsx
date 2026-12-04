@@ -40,7 +40,7 @@ export const ACTIVITY_TABS: readonly { view: ActivityView; label: string }[] = [
 ];
 
 /**
- * The card's activity (ADR 0015, 0043): the history, the comment thread with its one-level
+ * The card's activity (ADR 0043): the history, the comment thread with its one-level
  * replies, and the composer that adds a comment. The view and sort order stay the modal's, so
  * they survive the two shells remounting this body; the thread's drafts and writes are the
  * hook's.

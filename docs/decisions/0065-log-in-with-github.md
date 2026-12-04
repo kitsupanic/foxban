@@ -1,14 +1,14 @@
 # 0065 — Log in with GitHub
 
 ## Status
-Accepted — 2026-11-13. Reverses the "GitHub is never authentication" clause of ADRs 0008, 0024 and 0026.
+Accepted — 2026-11-13. Reverses the "GitHub is never authentication" clause of ADRs 0008 and 0026 and of the earlier GitHub avatar-linking decision.
 
 ## Context
 Issue #4. The instance now has one GitHub App that can also sign users in (ADR 0064). Signup is gated by invites (ADR 0012) and Admin status comes from configured emails.
 
 ## Decision
 - GitHub becomes a sign-in method next to email and password, which stays.
-- The sign-in key is GitHub's numeric user id, stored on the user. The login name is kept for the picture only. This reverses 0024's choice not to store the id. Existing links are cleared and people link again once with the new App.
+- The sign-in key is GitHub's numeric user id, stored on the user. The login name is kept for the picture only. This reverses the earlier choice not to store the id. Existing links are cleared and people link again once with the new App.
 - Signing up with GitHub still needs a valid invite.
 - GitHub sign-in never makes someone an Admin, even when their GitHub email is in the admin list. Such an account gets GitHub's no-reply address; if that exact address is on the admin list too, the signup is refused and nothing is created.
 - No automatic linking by email. If GitHub's email matches an existing account, the user is told to sign in with their password and link GitHub in Profile. Otherwise anyone who controls that email on GitHub could take over the account.

@@ -360,7 +360,7 @@ describe("the branch re-read", () => {
     expect(await branchesOn(board)).toHaveLength(1);
   });
 
-  // The token still reads any public repo (ADR 0106): a late event naming the repo's old name, which a public repo
+  // The token still reads any public repo: a late event naming the repo's old name, which a public repo
   // has since taken, must read the repo by id, not that other repo's branch (or its 404, which would delete the link).
   it("reads the repo at its live name, not a stale name the event carries", async () => {
     const board = await newBoard();
@@ -447,7 +447,7 @@ describe("a linked branch through the life of its card", () => {
   describe("when its card moves to another board", () => {
     it("goes with the card, and later events still reach it there", async () => {
       const source = await newBoard();
-      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator (ADR 0096).
+      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator.
       const destination = await newBoard(1, source.cookie);
       await connect();
       const cardId = source.cardIds[0]!;
@@ -476,7 +476,7 @@ describe("a linked branch through the life of its card", () => {
 
     it("moves its routing row to the destination board", async () => {
       const source = await newBoard();
-      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator (ADR 0096).
+      // Same admin: a transfer destination is a board the mover holds, not one they reach only as Operator.
       const destination = await newBoard(1, source.cookie);
       await connect();
       const name = `${source.key.toLowerCase()}-1-route`;

@@ -298,7 +298,7 @@ const REMOVE_AUTHORITY = `EXISTS(SELECT 1 FROM workspace_members x
   WHERE x.workspace_id=? AND x.user_id=? AND (x.role='admin' OR x.user_id=?))`;
 
 /**
- * Deletes `userId`'s rows on the workspace's boards whose chain of granters leads back to them (ADR 0115): their row
+ * Deletes `userId`'s rows on the workspace's boards whose chain of granters leads back to them: their row
  * was added by G1, G1's row on that board by G2, and so on until the chain reaches `userId`. Without it a mutual grant
  * (A adds B, B adds A) keeps A's boards open after the workspace access that let A grant them is gone. A chain that ends
  * at a row without a granter (a creator or move seat, or one from before migration 0035) or at someone with no row on
@@ -774,11 +774,11 @@ function commitStatements(
           destination,
           payload.ownerId as string,
         ),
-        // Every other manager seat was earned in the source and follows membership there (ADR 0094), which a removal or
-        // demotion in the source can no longer reach once the board has left; so it goes with the move (ADR 0113).
+        // Every other manager seat was earned in the source and follows membership there, which a removal or
+        // demotion in the source can no longer reach once the board has left; so it goes with the move.
         env.DB.prepare(`DELETE FROM board_members WHERE board_id=? AND role='manager' AND user_id<>?`).bind(boardId, op.actorId),
         // Not for an admin of the destination, who manages the board there through that role: a seat would outlive it.
-        // A seat is the move's, not a grant, so a row it upgrades loses its granter (ADR 0115).
+        // A seat is the move's, not a grant, so a row it upgrades loses its granter.
         ...(payload.grantManager
           ? [
               env.DB.prepare(
@@ -922,7 +922,7 @@ function commitStatements(
           `DELETE FROM board_members WHERE user_id=? AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
               AND (role='manager' OR board_id IN (SELECT id FROM boards WHERE owner_id=?))`,
         ).bind(userId, workspaceId, userId),
-        // Nor is a row granted back to them through someone they granted (ADR 0115).
+        // Nor is a row granted back to them through someone they granted.
         grantLoopDelete(env, workspaceId, userId, false),
         // A removal (not a self-leave) retires the workspace's invite links (ADR 0079): they are
         // multi-use, so the removed member could rejoin with the one they already used.
@@ -985,7 +985,7 @@ function commitStatements(
       const permissionBinds = [boardId, op.actorId, op.actorId, op.actorId];
       const write =
         op.kind === "board-member-add"
-          ? // The granter is recorded, so a removal or demotion can cut a loop of grants that leads back to its target (ADR 0115).
+          ? // The granter is recorded, so a removal or demotion can cut a loop of grants that leads back to its target.
             env.DB.prepare(
               `INSERT OR IGNORE INTO board_members(board_id,user_id,role,granted_by)
                SELECT ?,?,'member',? WHERE EXISTS(SELECT 1 FROM boards WHERE id=?)`,

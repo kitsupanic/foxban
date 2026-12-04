@@ -48,7 +48,7 @@ export async function renameRepo(env: Env, repoId: number, fullName: string, upd
 }
 
 /**
- * A connected repo as GitHub names it now, read by id (ADR 0106): a token scoped to this repo still reads any public
+ * A connected repo as GitHub names it now, read by id: a token scoped to this repo still reads any public
  * repo, so a stale `storedName` (renamed, and a public repo took the name) would reach another repo. A changed name is saved.
  */
 export async function readLiveRepo(env: Env, token: string, id: number, storedName: string) {

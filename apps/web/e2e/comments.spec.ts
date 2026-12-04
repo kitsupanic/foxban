@@ -63,7 +63,7 @@ async function boardWithCard(page: Page, suffix: string, cardTitle: string): Pro
   await addCard(page, "Todo", cardTitle);
 }
 
-test("audit 3: a server-rejected comment edit keeps the exact draft for correction", async ({ page }) => {
+test("a server-rejected comment edit keeps the exact draft for correction", async ({ page }) => {
   await boardWithCard(page, "edit-rejected", "Rejected edit");
   await cardIn(columnByTitle(page, "Todo"), "Rejected edit").click();
   const dialog = page.getByRole("dialog");
@@ -119,7 +119,7 @@ test("typing or posting a comment answers the discard question, and the card sta
 });
 
 for (const stored of [false, true]) {
-  test(`audit 3: disconnected comment edit verifies ${stored ? "acceptance" : "absence and explicit retry"} without losing raw text`, async ({ page }) => {
+  test(`disconnected comment edit verifies ${stored ? "acceptance" : "absence and explicit retry"} without losing raw text`, async ({ page }) => {
     let disconnectNextEdit = true;
     let holdSnapshot = false;
     let releaseSnapshot: (() => void) | undefined;

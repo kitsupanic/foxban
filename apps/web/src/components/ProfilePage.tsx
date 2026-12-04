@@ -571,7 +571,7 @@ function PasswordSection({
       return await response.json();
     },
     onSuccess: () => {
-      // A change also ends the GitHub link (ADR 0104); a first password keeps it.
+      // A change also ends the GitHub link; a first password keeps it.
       const updatedUser: User = settingFirst ? { ...user, hasPassword: true } : { ...user, githubLogin: null };
       queryClient.setQueryData(meQuery.queryKey, updatedUser);
       setCurrentPassword("");

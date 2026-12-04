@@ -1,5 +1,5 @@
 -- Migration number: 0020
--- The per-board GitHub repository (ADR 0041, migration 0008) is replaced by the
+-- The per-board GitHub repository (migration 0008) is replaced by the
 -- instance GitHub App and its connected repos (ADR 0064). Boards no longer own a
 -- repo, so the four binding columns and the table that held an unfinished connect
 -- go. Boards themselves are untouched; an Admin sets the new App up with the button.

@@ -4,11 +4,11 @@ Date: 2026-09-09
 
 ## Status
 
-Accepted; supersedes 0044
+Accepted; supersedes the earlier 44 px touch grip decision
 
 ## Context
 
-ADR 0044 made a 44 px `touch-action: none` grip the reliable advertised touch start surface, but that decorative leading rail consumed substantial card width on phones. The sortable `<li>` already owns dnd-kit's touch listeners and retains a 250 ms delay with 5 px movement tolerance.
+An earlier decision made a 44 px `touch-action: none` grip the reliable advertised touch start surface, but that decorative leading rail consumed substantial card width on phones. The sortable `<li>` already owns dnd-kit's touch listeners and retains a 250 ms delay with 5 px movement tolerance.
 
 ## Decision
 

@@ -1618,7 +1618,7 @@ describe("profile", () => {
     expect((await post("/auth/signup", { email: "never-moved-admin@foxban.test", name: "Fresh", password: PASSWORD })).status).toBe(200);
 
     // Admin access follows the address, so not even an invite opens it, and the invite stays unspent. It answers as a
-    // taken address does (audit 32), so the invite holder is not told the address is special.
+    // taken address does, so the invite holder is not told the address is special.
     const invite = await mintInvite(admin);
     const invited = await post("/auth/signup", { email: "moving-admin-old@foxban.test", name: "Invited", password: PASSWORD, invite });
     expect(invited.status).toBe(409);
@@ -2869,7 +2869,7 @@ describe("linking GitHub proves the account first (ADR 0081)", () => {
     const second = await linkState(await startGitHubLink(cookie, PASSWORD));
     expect((await githubLinkCallback(cookie, "octo", first)).headers.get("location")).toBe("https://app.example/profile?github=error");
     expect(await githubIdOf(cookie)).toBeNull();
-    // ...and a state that matches nothing spends nothing (audit 23), so the second one still works.
+    // ...and a state that matches nothing spends nothing, so the second one still works.
     expect((await githubLinkCallback(cookie, "octo", second)).headers.get("location")).toBe("https://app.example/profile");
   });
 
