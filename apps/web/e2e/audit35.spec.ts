@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { addCard, addColumn, cardIn, columnByTitle, createBoard, openBoardList, signup, uniqueEmail } from "./helpers";
 
-/** Browser regressions found by the thirty-fifth audit (ADR 0120). */
+/** Browser regressions found by the thirty-fifth audit. */
 test("a held Escape warns about unsaved text and does not discard it", async ({ page }) => {
   await signup(page, uniqueEmail("held-escape"), "Audit Author");
   const boardName = `Audit35 ${Date.now()}`;

@@ -7667,7 +7667,7 @@ describe("BoardDO internal card transfer endpoints", () => {
       size: 3,
     });
     await awaitBroadcast(client, "prep-att");
-    // The board rewrites the moved texts' attachment URLs to the destination's (ADR 0119).
+    // The board rewrites the moved texts' attachment URLs to the destination's.
     client.send({ type: "card.update", mutationId: "prep-desc", id: "card-1", description: `![shot](/boards/${board}/attachments/${attachmentId})` });
     await awaitBroadcast(client, "prep-desc");
 

@@ -934,7 +934,7 @@ describe("access change journal", () => {
         .sort((a, b) => a.boardId.localeCompare(b.boardId)),
     );
     for (const board of boards) expect(await readAccessState(board.id)).toEqual({ generation: 2, pendingOperationId: null, frozen: 0 });
-    // Six boards, asked four at a time: one write to prepare and one to release (ADR 0118).
+    // Six boards, asked four at a time: one write to prepare and one to release.
     expect(writes.filter((sql) => sql.includes("prepared=1"))).toHaveLength(1);
     expect(writes.filter((sql) => sql.includes("released=1"))).toHaveLength(1);
   });

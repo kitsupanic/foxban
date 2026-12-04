@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { addCard, addColumn, cardIn, columnByTitle, createBoard, generateAccountInvite, openBoardList, signup, uniqueEmail } from "./helpers";
 
-/** Browser regressions found by the thirty-eighth audit (ADR 0123). */
+/** Browser regressions found by the thirty-eighth audit. */
 async function openBoard(page: Page, suffix: string, ...cards: string[]): Promise<string> {
   await signup(page, uniqueEmail(suffix), "Audit Author");
   const boardName = `Audit38 ${suffix} ${Date.now()}`;

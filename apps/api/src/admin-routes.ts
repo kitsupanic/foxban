@@ -155,7 +155,7 @@ export const adminRouter = new Hono<AppEnv>()
   // redirect_url). Both the Admin session and the state cookie must match.
   // Not behind `requireAuth`: a session that ended while the Admin was on GitHub is a full-page navigation, so it gets
   // the error redirect rather than a JSON 401. The state cookie is kept: GitHub has made the App, and opening this
-  // same URL again after signing in (within the cookie's hour) still stores it (ADR 0128).
+  // same URL again after signing in (within the cookie's hour) still stores it.
   .get("/auth/github-app/manifest/callback", async (c) => {
     const adminPage = `${appOrigin(c.env, c.req.url)}${GITHUB_ADMIN_PAGE_PATH}`;
     const fail = () => c.redirect(`${adminPage}?githubApp=error`);
