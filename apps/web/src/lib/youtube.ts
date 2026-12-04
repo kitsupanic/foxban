@@ -57,7 +57,9 @@ export function parseYouTubeUrl(value: string): YouTubeVideo | null {
     startSeconds: parseStartSeconds(url),
   };
 }
-const YOUTUBE_HINT = /youtu/i;
+// A cheap test for "may hold a YouTube link", so most descriptions skip the parse. The host can also be spelled with a
+// character reference (`&#121;outube.com`) or percent-encoding (`%79outube.com`), which the modal's renderer decodes.
+const YOUTUBE_HINT = /youtu|&#?\w+;|%[0-9a-f]{2}/i;
 const GFM_EXTENSIONS = [gfm()];
 const GFM_MDAST_EXTENSIONS = [gfmFromMarkdown()];
 

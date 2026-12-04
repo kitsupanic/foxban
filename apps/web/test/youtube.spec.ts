@@ -5,6 +5,12 @@ test("a bare YouTube link on its own line is a video", () => {
   expect(hasYouTubeVideo("Intro\n\nhttps://youtu.be/dQw4w9WgXcQ")).toBe(true);
 });
 
+test("a link whose host is spelled with percent-encoding or a character reference is still a video, as the renderer decodes it", () => {
+  expect(hasYouTubeVideo("<https://www.%79outube.com/watch?v=dQw4w9WgXcQ>")).toBe(true);
+  expect(hasYouTubeVideo("[https://www.&#121;outube.com/watch?v=dQw4w9WgXcQ](https://www.&#121;outube.com/watch?v=dQw4w9WgXcQ)")).toBe(true);
+  expect(hasYouTubeVideo("50%25 done, R&amp;D")).toBe(false);
+});
+
 test("a bare YouTube link nested in a quote or a loose list item is a video, as the renderer embeds it", () => {
   expect(hasYouTubeVideo("> https://youtu.be/dQw4w9WgXcQ")).toBe(true);
   expect(hasYouTubeVideo("- https://youtu.be/dQw4w9WgXcQ\n\n- another item")).toBe(true);

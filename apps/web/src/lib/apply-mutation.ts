@@ -13,7 +13,7 @@ import type {
   Label,
 } from "@foxban/shared";
 import { byPosition, removeAttachmentReferences, type SubtaskHierarchy } from "@foxban/shared";
-import type { CommentCursor } from "./comment-pages";
+import { compareComments, type CommentCursor } from "./comment-pages";
 
 /** The shape held in the `["board", boardId]` query cache. Populated solely by WS snapshots. */
 export type BoardState = {
@@ -44,7 +44,8 @@ export type BoardState = {
 
 /** `a` before `b` in the server's comment page order, `(createdAt, id)`; `orEqual` counts the same place too. */
 function sortsBefore(a: CommentCursor, b: CommentCursor, orEqual: boolean): boolean {
-  return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && (a.id < b.id || (orEqual && a.id === b.id)));
+  const order = compareComments(a, b);
+  return order < 0 || (orEqual && order === 0);
 }
 
 /** The one position order, shared with the subtask hierarchy; re-exported for the board modules that sort by it. */
@@ -184,7 +185,7 @@ export function cardAttachments(state: BoardState, cardId: string): Attachment[]
 export function cardComments(state: BoardState, cardId: string): Comment[] {
   return state.comments
     .filter((comment) => comment.cardId === cardId)
-    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    .sort(compareComments);
 }
 
 /** Both sides: a card owns the relations that name it as source OR as target. */

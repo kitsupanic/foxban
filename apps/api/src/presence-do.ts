@@ -37,7 +37,7 @@ export const VISIBLE_TO_VIEWERS_SQL = `WITH open_boards AS (SELECT v.value AS vi
     WHERE ob.access_mode = 'restricted'`;
 
 /** The mirror image of `VISIBLE_TO_VIEWERS_SQL`: each pair of a subject in `?2` and a viewer among `?1` (JSON arrays of ids) who can open a board that shows the subject, as its owner or as a workspace member on it. */
-const VIEWERS_OF_SUBJECTS_SQL = `SELECT s.value AS subject, v.value AS id FROM json_each(?2) s, json_each(?1) v
+export const VIEWERS_OF_SUBJECTS_SQL = `SELECT s.value AS subject, v.value AS id FROM json_each(?2) s, json_each(?1) v
   WHERE EXISTS (SELECT 1 FROM boards b WHERE ${boardOpenSql("b", "v.value")} AND (b.owner_id = s.value
     OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = b.workspace_id AND wm.user_id = s.value
       AND (b.access_mode = 'workspace' OR EXISTS (SELECT 1 FROM board_members bm WHERE bm.board_id = b.id AND bm.user_id = s.value)))))`;

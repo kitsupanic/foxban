@@ -8,6 +8,8 @@ import {
   createInviteToken,
   hostCookie,
   INVITE_TTL_MS,
+  isAdminEmail,
+  readSessionUser,
   requireAdmin,
   requireAuth,
   sha256Hex,
@@ -151,9 +153,15 @@ export const adminRouter = new Hono<AppEnv>()
   )
   // GitHub sends the Admin's browser here after "Create GitHub App" (the manifest's
   // redirect_url). Both the Admin session and the state cookie must match.
-  .get("/auth/github-app/manifest/callback", requireAuth, requireAdmin, async (c) => {
+  // Not behind `requireAuth`: a session that ended while the Admin was on GitHub is a full-page navigation, so it gets
+  // the error redirect rather than a JSON 401. The state cookie is kept: GitHub has made the App, and opening this
+  // same URL again after signing in (within the cookie's hour) still stores it (ADR 0128).
+  .get("/auth/github-app/manifest/callback", async (c) => {
     const adminPage = `${appOrigin(c.env, c.req.url)}${GITHUB_ADMIN_PAGE_PATH}`;
     const fail = () => c.redirect(`${adminPage}?githubApp=error`);
+    const user = await readSessionUser(c);
+    if (!user) return fail();
+    if (!isAdminEmail(c.env, user.email)) return c.json({ error: "forbidden" } as const, 403);
     const state = c.req.query("state");
     const code = c.req.query("code");
     // Read, not taken: a made-up `state` (a cross-site navigation) must leave the setup in progress, its cookie included.

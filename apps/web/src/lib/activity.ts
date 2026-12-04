@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { Activity, ActivityDetail, Comment } from "@foxban/shared";
 import { api, type Member } from "./api";
+import { compareComments } from "./comment-pages";
 import { formatDueDate } from "./due-date";
 import { PRIORITY_META } from "./priority";
 import { TASK_TYPE_META } from "./task-type";
@@ -136,7 +137,7 @@ export function activityTimeline(
 
   // Sort replies oldest-first: createdAt, then id
   for (const list of repliesByParent.values()) {
-    list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    list.sort(compareComments);
   }
 
   const commentItems: ActivityTimelineItem[] = roots.map((root) => ({

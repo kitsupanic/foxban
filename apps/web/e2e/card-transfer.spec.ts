@@ -271,7 +271,7 @@ test.describe("cross-board card transfer end-to-end", () => {
     transferDialog = page.getByRole("dialog", { name: "Transfer card" });
     await expect(transferDialog).toBeVisible();
     await expect(
-      transferDialog.getByText("Save or discard title and description changes before transferring."),
+      transferDialog.getByText("Save or discard this card's unsaved drafts before transferring."),
     ).toBeVisible();
     await expect(transferDialog.getByRole("button", { name: "Transfer", exact: true })).toBeDisabled();
     await page.keyboard.press("Escape");

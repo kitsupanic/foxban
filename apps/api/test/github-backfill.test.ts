@@ -555,6 +555,19 @@ describe("a repo too big for one drain's subrequests", () => {
     expect(await queue()).toEqual([]);
   });
 
+  it("claims four repos a drain, so a long queue stays under the free plan's 50 D1 queries per invocation", async () => {
+    await env.DB.exec("DELETE FROM github_backfill_queue");
+    const ids = [201, 202, 203, 204, 205, 206];
+    await connectRepos(env, 7, ids.map((id) => ({ id, fullName: `${OWNER}/small-${id}`, private: false })));
+    await enqueueBackfill(env, ids);
+
+    await drainBackfill(env);
+    // The two left were never claimed: no attempt counted, still due.
+    expect(await queue()).toEqual([expect.objectContaining({ id: 205, attempts: 0, at: 0 }), expect.objectContaining({ id: 206, attempts: 0, at: 0 })]);
+    await drainBackfill(env);
+    expect(await queue()).toEqual([]);
+  });
+
   it("does not count an attempt against a repo that ran out of budget behind another repo", async () => {
     fake.pulls = Array.from({ length: 650 }, (_, index): FakePull => ({ number: index + 1, title: "open", state: "open", updated: daysAgo(100 + index / 100), repo: REPO_NAME }));
     const SMALL_ID = 102;

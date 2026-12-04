@@ -14,7 +14,8 @@ export function commentCursorParam(cursor: CommentCursor): string {
   return `${cursor.createdAt}:${cursor.id}`;
 }
 
-function compare(a: CommentCursor, b: CommentCursor): number {
+/** The server's comment order, `(createdAt, id)` with ids compared by code unit as SQLite does: the one copy of the rule on the client. */
+export function compareComments(a: CommentCursor, b: CommentCursor): number {
   return a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
@@ -46,7 +47,7 @@ export async function readCommentPages(
     const page = await fetchPage(before);
     comments = mergeComments(comments, page.comments);
     const cursor = pageCursor(page);
-    if (cursor === null || loadedTo === undefined || (loadedTo !== null && compare(cursor, loadedTo) <= 0)) {
+    if (cursor === null || loadedTo === undefined || (loadedTo !== null && compareComments(cursor, loadedTo) <= 0)) {
       return { comments, cursor };
     }
     before = cursor;

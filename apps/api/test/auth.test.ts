@@ -2435,8 +2435,7 @@ describe("GitHub-only accounts", () => {
   afterEach(() => github.restore());
 
   /** Someone who signed up with GitHub (`code` approves `account`): no password. Returns their session cookie and e-mail. */
-  async function githubOnly(code: string, account: { id: number; login: string }): Promise<{ cookie: string; email: string }> {
-    const email = `${account.login}@example.test`;
+  async function githubOnly(code: string, account: { id: number; login: string }, email = `${account.login}@example.test`): Promise<{ cookie: string; email: string }> {
     github.accounts[code] = account;
     github.emails[code] = [githubEmail(email)];
     const cookie = signedInCookie(await logInWithGitHub(code, undefined, await mintInvite(admin)));
@@ -2484,6 +2483,14 @@ describe("GitHub-only accounts", () => {
     expect(await login.json()).toMatchObject({ hasPassword: true });
     // GitHub still signs in too.
     expect(signedInCookie(await logInWithGitHub("solo"))).not.toBeNull();
+  });
+
+  it("signs in with the password when GitHub's address is one the signup form would refuse", async () => {
+    const solo = await githubOnly("solo", { id: 720031, login: "solo-tilde" }, "first~last@example.test");
+    await reauthWithGitHub(solo.cookie, "solo");
+    expect((await post("/auth/password", { newPassword: NEW_PASSWORD }, solo.cookie)).status).toBe(200);
+    expect((await post("/auth/login", { email: "First~Last@example.test", password: NEW_PASSWORD })).status).toBe(200);
+    expect((await post("/auth/login", { email: "first~last@example.test", password: "not the password" })).status).toBe(401);
   });
 
   it("validates the new password like a change, and a refusal leaves the account without one", async () => {
