@@ -7,7 +7,7 @@ import { resolveCardDrop } from "../src/lib/card-drop";
 const card = (id: string, position: string, columnId: string): Card => ({ id, title: id, position, columnId, description: "", taskNumber: 1, taskType: "task", priority: "medium", assigneeId: null, dueDate: null, subtaskDone: false, createdAt: 1, updatedAt: 1 });
 const sub = (parent: string, child: string) => ({ id: `${parent}>${child}`, kind: "subtask" as const, sourceCardId: parent, targetCardId: child });
 const board = (cards: Card[], relations: ReturnType<typeof sub>[]): BoardState => ({
-  columns: [{ id: "todo", title: "Todo", position: "a0", starting: true }, { id: "work", title: "Work", position: "a1" }, { id: "done", title: "Done", position: "a2", completed: true }],
+  workflowRolesExplicit: true, columns: [{ id: "todo", title: "Todo", position: "a0", starting: true }, { id: "work", title: "Work", position: "a1" }, { id: "done", title: "Done", position: "a2", completed: true }],
   cards, relations, archivedCards: [], checklistItems: [], attachments: [], comments: [], commentCounts: {}, labels: [], cardLabels: [],
 });
 

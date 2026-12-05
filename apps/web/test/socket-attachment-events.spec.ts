@@ -213,7 +213,7 @@ test("a short network loss does not halt the attachments module, and a long one 
 });
 
 for (const [name, fire] of [
-  ["online", () => g.dispatchEvent(new Event("online"))],
+  ["online", () => (g.dispatchEvent as EventTarget["dispatchEvent"])(new Event("online"))],
   ["visibilitychange", () => (g.document as EventTarget).dispatchEvent(new Event("visibilitychange"))],
 ] as const) {
   test(`a board socket that gave up reconnects on ${name}`, async () => {

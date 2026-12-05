@@ -1,21 +1,14 @@
 import { expect, test } from "@playwright/test";
 import type { ClientMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
-import { createDemoServer } from "../src/demo/server";
-import { memoryStorage, openDemoBoard as openWithHistory, snapshotOf, type DemoServer } from "./demo-helpers";
+import { demo, NOW, openDemoBoard as openWithHistory, snapshotOf, type DemoServer } from "./demo-helpers";
 
 // Service-free (ADR 0049): every board change a visitor can make, sent to the demo server as the web client sends it
 // (ADR 0132). What comes back is what the BoardDO would send: the echo, its server-only frames, or an error with the
 // mutation id. "After a reload" is a fresh demo server over the same storage. Which messages the rules refuse is the
 // shared parity table's (packages/shared/test/mutation-parity.ts); refusals here check what only the demo does.
 
-const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 const sample = createSampleBoard(NOW);
-
-function demo() {
-  const storage = memoryStorage();
-  return { storage, server: createDemoServer({ storage, now: () => NOW }), reload: () => createDemoServer({ storage, now: () => NOW }) };
-}
 
 /** The board socket without the card history it also sends: demo-history.spec.ts covers that. */
 async function openDemoBoard(server: DemoServer) {
@@ -271,7 +264,7 @@ test.describe("comments", () => {
     ...extra,
   });
 
-  async function listed(server: ReturnType<typeof createDemoServer>, cardId = "sample-card-drag") {
+  async function listed(server: DemoServer, cardId = "sample-card-drag") {
     const response = await server.fetch(new Request(`http://localhost/boards/demo-board/cards/${cardId}/comments`));
     return ((await response.json()) as { comments: { id: string; body: string; deleted: boolean }[] }).comments
       .map(({ id, body, deleted }) => ({ id, body, deleted }))

@@ -9,6 +9,7 @@
  */
 
 import type { ActivityDetail } from "../src/index";
+import type { ParityBoard } from "./parity-board";
 
 /** The sender: the demo's "You". */
 export const HISTORY_YOU = "sample-you";
@@ -47,7 +48,7 @@ export const HISTORY_BOARD = {
     { id: "join-archived", cardId: "card-archived", labelId: "label-bug" },
   ],
   nextTaskNumber: 6,
-} as const;
+} as const satisfies ParityBoard;
 
 export type HistoryCase = {
   name: string;

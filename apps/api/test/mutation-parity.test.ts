@@ -1,8 +1,10 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { ClientMessageSchema } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
-import { markRolesExplicit, runMutation } from "../src/board-mutations";
+import { socketRefusalMessage } from "../src/board-do";
+import { runMutation } from "../src/board-mutations";
 import { PARITY_BOARD, PARITY_CASES, PARITY_NOW, PARITY_YOU, parityFacts, type ParityRows } from "../../../packages/shared/test/mutation-parity";
+import { seed } from "./parity-board";
 
 /**
  * The shared accept/refuse table the demo's copy of these rules answers too (apps/web/test/mutation-parity.spec.ts,
@@ -10,34 +12,6 @@ import { PARITY_BOARD, PARITY_CASES, PARITY_NOW, PARITY_YOU, parityFacts, type P
  * follow fails there.
  */
 let boardCount = 0;
-function seed(sql: SqlStorage, workflowRolesExplicit: boolean): void {
-  for (const column of PARITY_BOARD.columns) {
-    sql.exec("INSERT INTO columns(id, title, position, starting, completed) VALUES (?, ?, ?, ?, ?)", column.id, column.title, column.position, Number(column.starting), Number(column.completed));
-  }
-  if (workflowRolesExplicit) markRolesExplicit(sql);
-  for (const card of PARITY_BOARD.cards) {
-    const title = card.archived ? PARITY_BOARD.columns.find((column) => column.id === card.columnId)!.title : null;
-    sql.exec(
-      "INSERT INTO cards(id, column_id, title, position, task_number, task_type, created_at, updated_at, archived_at, archived_column_title) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)",
-      card.id, card.columnId, card.title, card.position, card.taskNumber, card.taskType, card.archived ? 1 : null, title,
-    );
-  }
-  for (const relation of PARITY_BOARD.relations) {
-    sql.exec("INSERT INTO card_relations(id, source_card_id, target_card_id, kind) VALUES (?, ?, ?, ?)", relation.id, relation.sourceCardId, relation.targetCardId, relation.kind);
-  }
-  for (const item of PARITY_BOARD.checklistItems) {
-    sql.exec("INSERT INTO checklist_items(id, card_id, text, done, position) VALUES (?, ?, ?, ?, ?)", item.id, item.cardId, item.text, Number(item.done), item.position);
-  }
-  for (const comment of PARITY_BOARD.comments) {
-    sql.exec(
-      "INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)",
-      comment.id, comment.cardId, comment.authorId, comment.parentCommentId, Number(comment.deleted), comment.deleted ? "" : "Hello",
-    );
-  }
-  for (const label of PARITY_BOARD.labels) sql.exec("INSERT INTO labels(id, name, color) VALUES (?, ?, ?)", label.id, label.name, label.color);
-  for (const join of PARITY_BOARD.cardLabels) sql.exec("INSERT INTO card_labels(id, card_id, label_id) VALUES (?, ?, ?)", join.id, join.cardId, join.labelId);
-  sql.exec("UPDATE meta SET value = ? WHERE key = 'next_task_number'", PARITY_BOARD.nextTaskNumber);
-}
 
 /** The board's rows a case's `after` reads. */
 function readRows(sql: SqlStorage): ParityRows {
@@ -62,7 +36,7 @@ describe("mutation rules the demo shares", () => {
       const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(`mutation-parity-${++boardCount}`));
       await runInDurableObject(stub, (_instance, state) => {
         const sql = state.storage.sql;
-        seed(sql, workflowRolesExplicit);
+        seed(sql, { ...PARITY_BOARD, workflowRolesExplicit });
         // A message the protocol schema rejects never reaches the pipeline: the socket refuses it the same way.
         const run = () => state.storage.transactionSync(() => runMutation(sql, ClientMessageSchema.parse(message), { actorId: PARITY_YOU, boardId: null, canManageColumns: true }, PARITY_NOW));
         if (accepted) {
@@ -75,8 +49,7 @@ describe("mutation rules the demo shares", () => {
           run();
         } catch (error) {
           // What the socket sends for it (`webSocketMessage` in board-do.ts).
-          detail = error instanceof Error ? error.message : String(error);
-          if (detail.includes("UNIQUE constraint failed")) detail = "That item already exists.";
+          detail = socketRefusalMessage(error instanceof Error ? error.message : String(error));
         }
         expect(detail, "refused").toBeDefined();
         if (refusal !== undefined) expect(detail).toBe(refusal);

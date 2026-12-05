@@ -40,7 +40,7 @@ function initialState(description = originalDescription): BoardState {
     size: 100,
   };
   return {
-    columns: [{ id: "col-1", title: "Tasks", position: "a0" }],
+    workflowRolesExplicit: true, columns: [{ id: "col-1", title: "Tasks", position: "a0" }],
     cards: [
       owner,
       { ...owner, id: "card-2", title: "Other card", position: "a1", description: originalDescription },
@@ -173,7 +173,7 @@ test.describe("attachment deletion reducer and rollback state transitions", () =
     const session = createBoardReconciler(boardId, state);
     session.sendOptimistic(deleteMutation);
     const authoritativeOwner: ArchivedCard = { ...state.cards[0], archivedAt: 9000, archivedColumnTitle: "Tasks" };
-    session.applyServerMessage({ type: "cards.archived", cards: [authoritativeOwner] });
+    session.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: [authoritativeOwner] });
     session.applyServerMessage({ type: "archive.purged", cardIds: ["card-1"] });
     const ownerPurged = session.getCacheState()!;
     const restored = session.rollback(deleteMutation.mutationId).cacheState!;
@@ -189,7 +189,7 @@ test.describe("attachment deletion reducer and rollback state transitions", () =
     const session = createBoardReconciler(boardId, state);
     session.sendOptimistic(deleteMutation);
     const authoritativeOwner: ArchivedCard = { ...state.cards[0], title: "Authoritative archived title", description: cleanedDescription, updatedAt: 9000, archivedAt: 9000, archivedColumnTitle: "Tasks" };
-    session.applyServerMessage({ type: "cards.archived", cards: [authoritativeOwner] });
+    session.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: [authoritativeOwner] });
     const restored = session.rollback(deleteMutation.mutationId).cacheState!;
 
     expect(restored.cards.some((card) => card.id === "card-1")).toBe(false);

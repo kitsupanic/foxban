@@ -156,7 +156,7 @@ test("linking a subtask restamps the child card like the server does", () => {
   };
   const next = applyMutation(state, {
     type: "relation.create", mutationId: crypto.randomUUID(), id: "r1", sourceCardId: "P", targetCardId: "C", kind: "subtask",
-  });
+  }, "board-1");
   const child = next.cards.find((c) => c.id === "C")!;
   expect(child.taskType).toBe("subtask");
   expect(child.updatedAt).toBeGreaterThan(1000);

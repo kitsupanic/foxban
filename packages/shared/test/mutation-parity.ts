@@ -11,6 +11,8 @@
  * outside the mutation pipeline.
  */
 
+import type { ParityBoard } from "./parity-board";
+
 /** The sender: the demo's "You". */
 export const PARITY_YOU = "sample-you";
 /** A teammate, who wrote one comment. */
@@ -67,7 +69,7 @@ export const PARITY_BOARD = {
     { id: "card-label-archived", cardId: "card-archived", labelId: "label-1" },
   ],
   nextTaskNumber: 6,
-} as const;
+} as const satisfies ParityBoard;
 
 /** One card as a case expects it after the change. */
 export type ParityCard = { columnId?: string; taskType?: string; archived?: boolean };

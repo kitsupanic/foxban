@@ -46,7 +46,7 @@ function createInitialState(): BoardState {
   const cardLabel: CardLabel = { id: "cl-1", cardId: "card-1", labelId: "lbl-1" };
 
   return {
-    columns: [col1, col2, col3],
+    workflowRolesExplicit: true, columns: [col1, col2, col3],
     cards: [card1],
     archivedCards: [],
     checklistItems: [checklistItem],
@@ -62,11 +62,11 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
   test("clearing pending on a gave-up socket leaves the cache at confirmed state", () => {
     const session = createBoardReconciler(createInitialState(), "board-test");
     session.sendOptimistic({ type: "card.move", mutationId: "mut-lost", id: "card-1", columnId: "col-2", position: "a1" });
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-2");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-2");
 
     expect(session.clearPending()).toHaveLength(1);
     expect(session.getCacheState()).toBe(session.getBaseState());
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-1");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-1");
   });
 
   test("peer-before-own interleaving converges client cache to authoritative DO order", () => {
@@ -81,7 +81,7 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
       position: "a1",
     };
     session.sendOptimistic(aliceMove);
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-2");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-2");
 
     // DO received Bob's move to Col 3 first, then Alice's move to Col 2 second.
     // Bob's broadcast arrives at Alice before Alice's echo:
@@ -95,15 +95,15 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
     session.receiveServerMessage(bobMoveServer);
 
     // With baseState + optimistic rebase, Alice's unconfirmed move to Col 2 stays active in cache
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-2");
-    expect(session.getBaseState().cards[0]?.columnId).toBe("col-3");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-2");
+    expect(session.getBaseState()!.cards[0]?.columnId).toBe("col-3");
 
     // Alice's echo arrives from server (processed second by DO, making Col 2 final)
     session.receiveServerMessage(aliceMove as unknown as ServerMessage);
 
     // Final convergence: both baseState and cacheState match DO order (col-2)
-    expect(session.getBaseState().cards[0]?.columnId).toBe("col-2");
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-2");
+    expect(session.getBaseState()!.cards[0]?.columnId).toBe("col-2");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-2");
   });
 
   test("own-before-peer interleaving converges client cache to authoritative DO order", () => {
@@ -122,7 +122,7 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
     // DO received Alice's move first, Bob's move to Col 3 second.
     // Alice's echo arrives first:
     session.receiveServerMessage(aliceMove as unknown as ServerMessage);
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-2");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-2");
 
     // Bob's move arrives second:
     const bobMoveServer: ServerMessage = {
@@ -135,8 +135,8 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
     session.receiveServerMessage(bobMoveServer);
 
     // Final convergence: card is in Column 3 (DO last-write-wins)
-    expect(session.getBaseState().cards[0]?.columnId).toBe("col-3");
-    expect(session.getCacheState().cards[0]?.columnId).toBe("col-3");
+    expect(session.getBaseState()!.cards[0]?.columnId).toBe("col-3");
+    expect(session.getCacheState()!.cards[0]?.columnId).toBe("col-3");
   });
 
   test("multiple pending mutations interleaved with peer updates converge accurately", () => {
@@ -159,8 +159,8 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
     session.sendOptimistic(mut1);
     session.sendOptimistic(mut2);
 
-    expect(session.getCacheState().cards[0]?.priority).toBe("highest");
-    expect(session.getCacheState().cards[0]?.title).toBe("Alice Title");
+    expect(session.getCacheState()!.cards[0]?.priority).toBe("highest");
+    expect(session.getCacheState()!.cards[0]?.title).toBe("Alice Title");
 
     // DO processed mut1, then peer mut3 (priority low), then mut2
     session.receiveServerMessage(mut1 as unknown as ServerMessage);
@@ -173,17 +173,17 @@ test.describe("F3: realtime last-write-wins convergence and mutation interleavin
     session.receiveServerMessage(peerMut3);
 
     // Alice still has pending mut2 for title, while priority updated to peer's low
-    expect(session.getBaseState().cards[0]?.priority).toBe("low");
-    expect(session.getCacheState().cards[0]?.priority).toBe("low");
-    expect(session.getCacheState().cards[0]?.title).toBe("Alice Title");
+    expect(session.getBaseState()!.cards[0]?.priority).toBe("low");
+    expect(session.getCacheState()!.cards[0]?.priority).toBe("low");
+    expect(session.getCacheState()!.cards[0]?.title).toBe("Alice Title");
 
     // Alice's mut2 echo arrives
     session.receiveServerMessage(mut2 as unknown as ServerMessage);
 
-    expect(session.getBaseState().cards[0]?.priority).toBe("low");
-    expect(session.getBaseState().cards[0]?.title).toBe("Alice Title");
-    expect(session.getCacheState().cards[0]?.priority).toBe("low");
-    expect(session.getCacheState().cards[0]?.title).toBe("Alice Title");
+    expect(session.getBaseState()!.cards[0]?.priority).toBe("low");
+    expect(session.getBaseState()!.cards[0]?.title).toBe("Alice Title");
+    expect(session.getCacheState()!.cards[0]?.priority).toBe("low");
+    expect(session.getCacheState()!.cards[0]?.title).toBe("Alice Title");
   });
 });
 
@@ -342,7 +342,7 @@ test.describe("F10: partial-update rollbacks preserve unrelated accepted fields 
 test.describe("Subtask settlement through the reconciler", () => {
   function linkedBoard(): BoardState {
     return {
-      columns: [
+      workflowRolesExplicit: true, columns: [
         { id: "col-1", title: "Todo", position: "a0", starting: true, completed: false },
         { id: "col-2", title: "Doing", position: "a1", starting: false, completed: true },
       ],
@@ -462,7 +462,7 @@ test.describe("Subtask settlement through the reconciler", () => {
 test.describe("Creation settlement through the reconciler", () => {
   function emptyBoard(): BoardState {
     return {
-      columns: [{ id: "col-1", title: "Todo", position: "a0" }],
+      workflowRolesExplicit: true, columns: [{ id: "col-1", title: "Todo", position: "a0" }],
       cards: [],
       archivedCards: [],
       checklistItems: [],

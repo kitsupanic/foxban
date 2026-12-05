@@ -1,11 +1,55 @@
 import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
-import type { createDemoServer } from "../src/demo/server";
+import { createDemoServer } from "../src/demo/server";
+import { memoryStorage, sampleDemoBoard, type DemoBoard } from "../src/demo/storage";
+import { parityCard, parityComment, type ParityBoard } from "../../../packages/shared/test/parity-board";
 
 /** Drives the demo server (ADR 0132) the way the web client does: socket messages and REST requests in, frames and answers out. */
 
 export type DemoServer = ReturnType<typeof createDemoServer>;
 
-export { memoryStorage } from "../src/demo/storage";
+export { memoryStorage };
+
+export const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
+
+/** A demo server over fresh storage at `NOW`; `reload()` is a fresh demo server over the same storage. */
+export function demo() {
+  const storage = memoryStorage();
+  return { storage, server: createDemoServer({ storage, now: () => NOW }), reload: () => createDemoServer({ storage, now: () => NOW }) };
+}
+
+/** A parity table's starting board (packages/shared/test/parity-board.ts) as a stored demo board, its rows shaped like the sample board's. */
+export function demoBoardFrom(board: ParityBoard): DemoBoard {
+  const sample = sampleDemoBoard(NOW);
+  const { cards: [cardShape], comments: [commentShape] } = sample.state;
+  const columns = board.columns.map((column) => ({ ...column }));
+  const card = (row: ParityBoard["cards"][number]) => {
+    const { archived: _archived, ...fields } = parityCard(row);
+    return { ...cardShape!, ...fields, subtaskDone: false };
+  };
+  const comments = board.comments.map(parityComment);
+  return {
+    state: {
+      ...sample.state,
+      workflowRolesExplicit: board.workflowRolesExplicit ?? true,
+      columns,
+      cards: board.cards.filter((row) => !row.archived).map(card),
+      archivedCards: board.cards
+        .filter((row) => row.archived)
+        .map((row) => ({ ...card(row), archivedAt: 1, archivedColumnTitle: columns.find((column) => column.id === row.columnId)!.title })),
+      checklistItems: board.checklistItems.map((item) => ({ ...item })),
+      attachments: [],
+      relations: board.relations.map((relation) => ({ ...relation })),
+      labels: board.labels.map((label) => ({ ...label })),
+      cardLabels: board.cardLabels.map((join) => ({ ...join })),
+      comments: comments.map((comment) => ({ ...commentShape!, ...comment })),
+      commentCounts: Object.fromEntries(
+        board.cards.map((row) => [row.id, comments.filter((comment) => comment.cardId === row.id && !comment.deleted).length] as const).filter(([, count]) => count),
+      ),
+    },
+    nextTaskNumber: board.nextTaskNumber,
+    history: [],
+  };
+}
 
 /** The demo board's id, read the way the board page reads it. */
 export async function demoBoardId(server: DemoServer): Promise<string> {

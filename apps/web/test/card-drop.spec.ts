@@ -6,7 +6,7 @@ import type { BoardState } from "../src/lib/apply-mutation";
 const card = (id: string, position: string, columnId = "todo"): Card => ({ id, title: id, position, columnId, description: "", taskNumber: 1, taskType: "task", priority: "medium", assigneeId: null, dueDate: null, subtaskDone: false, createdAt: 1, updatedAt: 1 });
 function fixture() {
   const state: BoardState = {
-    columns: [{ id: "todo", title: "Todo", position: "a0", starting: true }, { id: "work", title: "Work", position: "a1" }, { id: "done", title: "Done", position: "a2", completed: true }],
+    workflowRolesExplicit: true, columns: [{ id: "todo", title: "Todo", position: "a0", starting: true }, { id: "work", title: "Work", position: "a1" }, { id: "done", title: "Done", position: "a2", completed: true }],
     // Keys deliberately interleave while the board groups P,C1,C2 then R.
     cards: [card("P", "a0"), card("R", "a2"), card("C1", "a4"), card("C2", "a6"), card("return", "a8", "work"), card("G", "a9")],
     relations: [{ id: "r1", kind: "subtask", sourceCardId: "P", targetCardId: "C1" }, { id: "r2", kind: "subtask", sourceCardId: "P", targetCardId: "C2" }, { id: "r3", kind: "subtask", sourceCardId: "P", targetCardId: "return" }, { id: "r4", kind: "subtask", sourceCardId: "C2", targetCardId: "G" }],
