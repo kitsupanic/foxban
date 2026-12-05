@@ -184,6 +184,7 @@ Each update can change the database. You do not need to do anything for that. Ev
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md).
 - Run it on your computer with `pnpm dev:api` and `pnpm dev:web`.
+- Want a board with cards on it? While `pnpm dev:api` runs, `FOXBAN_SEED_PASSWORD=<a password> pnpm seed` loads the sample board through the API. The first run creates a local admin account with that password. To use your own local account, set `FOXBAN_SEED_EMAIL` too.
 - Check your work with `pnpm typecheck` and `pnpm test`.
 - [docs/architecture.md](docs/architecture.md) shows how foxban works.
 - [docs/decisions/](docs/decisions/) says why it works that way.
