@@ -4,8 +4,9 @@
  * own way, sends one case's message as `PARITY_YOU` at `PARITY_NOW`, and checks only accepted or refused, not the
  * wording: apps/api/test/mutation-parity.test.ts and apps/web/test/mutation-parity.spec.ts.
  *
- * Rules the demo does not keep are not here: the comment clock (ADR 0077) and the size and row bounds past the protocol
- * schema. Nor is an assignee's board membership, which the BoardDO checks outside the mutation pipeline.
+ * Rules the demo does not keep are not here: the comment clock (ADR 0077), the size and row bounds past the protocol
+ * schema, transfer locks and the column-manager check. Nor is an assignee's board membership, which the BoardDO checks
+ * outside the mutation pipeline. docs/testing.md lists what the cases cover.
  */
 
 /** The sender: the demo's "You". */
@@ -14,29 +15,64 @@ export const PARITY_YOU = "sample-you";
 export const PARITY_PEER = "sample-mira";
 export const PARITY_NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 
-/** The starting board: two columns, a live card and an archived one, comments on each, one label. */
+/**
+ * The starting board: three columns whose workflow roles an admin chose, a live card, an archived one, a parent with
+ * one subtask and one checklist item, a card in the middle column, comments on two cards, one label.
+ */
 export const PARITY_BOARD = {
   columns: [
     { id: "col-todo", title: "To do", position: "a0", starting: true, completed: false },
-    { id: "col-done", title: "Done", position: "a1", starting: false, completed: true },
+    { id: "col-doing", title: "Doing", position: "a1", starting: false, completed: false },
+    { id: "col-done", title: "Done", position: "a2", starting: false, completed: true },
   ],
+  /** The roles stay where the admin put them: a role's column is not deleted until another column takes the role. */
+  workflowRolesExplicit: true,
   /** `archived` cards were archived from their `columnId`. */
   cards: [
-    { id: "card-live", columnId: "col-todo", title: "Live", position: "a0", taskNumber: 1, archived: false },
-    { id: "card-archived", columnId: "col-todo", title: "Archived", position: "a1", taskNumber: 2, archived: true },
+    { id: "card-live", columnId: "col-todo", title: "Live", position: "a0", taskNumber: 1, taskType: "task", archived: false },
+    { id: "card-archived", columnId: "col-todo", title: "Archived", position: "a1", taskNumber: 2, taskType: "task", archived: true },
+    { id: "card-parent", columnId: "col-todo", title: "Parent", position: "a2", taskNumber: 3, taskType: "task", archived: false },
+    { id: "card-child", columnId: "col-todo", title: "Child", position: "a3", taskNumber: 4, taskType: "subtask", archived: false },
+    { id: "card-doing", columnId: "col-doing", title: "Doing", position: "a0", taskNumber: 5, taskType: "task", archived: false },
   ],
+  relations: [{ id: "relation-child", sourceCardId: "card-parent", targetCardId: "card-child", kind: "subtask" }],
+  checklistItems: [{ id: "item-1", cardId: "card-parent", text: "Step one", done: false, position: "a0" }],
   comments: [
     { id: "comment-mine", cardId: "card-live", authorId: PARITY_YOU },
     { id: "comment-peer", cardId: "card-live", authorId: PARITY_PEER },
     { id: "comment-archived", cardId: "card-archived", authorId: PARITY_YOU },
   ],
   labels: [{ id: "label-1", name: "Bug", color: "red" }],
-  nextTaskNumber: 3,
+  nextTaskNumber: 6,
 } as const;
 
-export type ParityCase = { name: string; message: Record<string, unknown>; accepted: boolean };
+export type ParityCase = {
+  name: string;
+  message: Record<string, unknown>;
+  /** The BoardDO's answer: the rule. */
+  accepted: boolean;
+  /**
+   * Set while the demo is known to answer the other way, saying why. The demo suite then asserts that wrong answer,
+   * so fixing the demo fails it until this note goes.
+   */
+  knownMismatch?: string;
+};
 
 const m = (type: string, fields: Record<string, unknown>) => ({ type, mutationId: `m-${type}`, ...fields });
+/** Finishing card-parent as reviewed: its one subtask open in the starting column. */
+const finish = (fields: Record<string, unknown>) =>
+  m("card.finish", {
+    id: "card-parent", columnId: "col-done", position: "a0", scope: "parent",
+    expectedParentColumnId: "col-todo", expectedParentPosition: "a2",
+    expectedFamily: [{ id: "card-child", parentId: "card-parent", columnId: "col-todo", position: "a3" }],
+    children: [],
+    ...fields,
+  });
+const subtask = (fields: Record<string, unknown>) =>
+  m("subtask.create", { id: "card-sub-new", parentCardId: "card-parent", relationId: "relation-new", title: "New", position: "a9", ...fields });
+const link = (sourceCardId: string, targetCardId: string, kind = "subtask") => m("relation.create", { id: "relation-new", sourceCardId, targetCardId, kind });
+const workflow = (fields: Record<string, unknown>) =>
+  m("workflow.configure", { expectedStartingColumnId: "col-todo", expectedCompletedColumnId: "col-done", startingColumnId: "col-doing", completedColumnId: "col-done", ...fields });
 const comment = (fields: Record<string, unknown>) =>
   m("comment.create", { id: "comment-new", cardId: "card-live", authorId: PARITY_YOU, parentCommentId: null, body: "Hi", createdAt: PARITY_NOW, ...fields });
 
@@ -53,6 +89,47 @@ export const PARITY_CASES: readonly ParityCase[] = [
   { name: "a checklist item cannot be added to an archived card", message: m("checklist.create", { id: "item-new", cardId: "card-archived", text: "Step", position: "a0" }), accepted: false },
   { name: "a missing label cannot be assigned", message: m("label.assign", { id: "card-label-new", cardId: "card-live", labelId: "label-gone" }), accepted: false },
   { name: "a card cannot be linked to itself", message: m("relation.create", { id: "relation-new", sourceCardId: "card-live", targetCardId: "card-live", kind: "relates" }), accepted: false },
+
+  // Finishing a parent (ADR 0059): accepted only against the family the sender reviewed
+  { name: "a parent finishes alone, leaving its open subtask", message: finish({}), accepted: true },
+  { name: "a parent finishes with its open subtask", message: finish({ scope: "family", children: [{ id: "card-child", position: "a1" }] }), accepted: true },
+  { name: "finishing the family takes every open subtask", message: finish({ scope: "family" }), accepted: false },
+  { name: "finishing the parent alone takes no subtask", message: finish({ children: [{ id: "card-child", position: "a1" }] }), accepted: false },
+  { name: "a finish against a stale family is refused", message: finish({ expectedFamily: [] }), accepted: false },
+  { name: "a finish against a stale parent placement is refused", message: finish({ expectedParentPosition: "a5" }), accepted: false },
+  { name: "a finish lands in the completed column", message: finish({ columnId: "col-doing" }), accepted: false },
+  { name: "an archived card cannot be finished", message: finish({ id: "card-archived", expectedParentPosition: "a1", expectedFamily: [] }), accepted: false },
+
+  // Subtasks
+  { name: "a subtask is created under a parent", message: subtask({}), accepted: true },
+  { name: "a retried subtask creation is answered again", message: subtask({ id: "card-child", relationId: "relation-child", title: "Child" }), accepted: true },
+  { name: "a retry with another title is not the same creation", message: subtask({ id: "card-child", relationId: "relation-child", title: "Other" }), accepted: false },
+  { name: "a new subtask cannot take a link id in use", message: subtask({ relationId: "relation-child" }), accepted: false },
+  { name: "a subtask cannot have subtasks", message: subtask({ parentCardId: "card-child" }), accepted: false },
+  { name: "an archived card cannot get a subtask", message: subtask({ parentCardId: "card-archived" }), accepted: false },
+  { name: "a missing card cannot get a subtask", message: subtask({ parentCardId: "card-gone" }), accepted: false },
+  { name: "a checklist item becomes a subtask", message: subtask({ checklistItemId: "item-1", title: "Step one" }), accepted: true },
+  { name: "a checklist item that changed is not converted", message: subtask({ checklistItemId: "item-1", title: "Step two" }), accepted: false },
+  { name: "another card's checklist item is not converted", message: subtask({ parentCardId: "card-live", checklistItemId: "item-1", title: "Step one" }), accepted: false },
+
+  // Links
+  { name: "two cards are linked", message: link("card-live", "card-doing", "relates"), accepted: true },
+  { name: "a card becomes another's subtask", message: link("card-parent", "card-live"), accepted: true },
+  { name: "a subtask cannot be a parent", message: link("card-child", "card-live"), accepted: false },
+  { name: "a subtask cannot take a second parent", message: link("card-live", "card-child"), accepted: false },
+  { name: "a parent cannot become a subtask", message: link("card-live", "card-parent"), accepted: false },
+  { name: "an archived card cannot become a subtask", message: link("card-live", "card-archived"), accepted: false },
+
+  // Workflow roles
+  { name: "an admin moves the starting role", message: workflow({}), accepted: true },
+  { name: "a workflow change against stale roles is refused", message: workflow({ expectedStartingColumnId: "col-doing" }), accepted: false },
+  { name: "a workflow change that saw no roles is refused", message: workflow({ expectedStartingColumnId: null, expectedCompletedColumnId: null }), accepted: false },
+  { name: "the two roles need two columns", message: workflow({ startingColumnId: "col-done" }), accepted: false },
+  { name: "a role needs an existing column", message: workflow({ completedColumnId: "col-gone" }), accepted: false },
+  { name: "a column without a role is deleted, archiving its cards", message: m("column.delete", { id: "col-doing" }), accepted: true },
+  { name: "deleting a missing column is a no-op", message: m("column.delete", { id: "col-gone" }), accepted: true },
+  { name: "the starting column cannot be deleted while it holds the role", message: m("column.delete", { id: "col-todo" }), accepted: false },
+  { name: "the completed column cannot be deleted while it holds the role", message: m("column.delete", { id: "col-done" }), accepted: false },
 
   // Comments
   { name: "a comment is posted as yourself", message: comment({}), accepted: true },

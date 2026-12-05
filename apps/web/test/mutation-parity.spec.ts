@@ -12,21 +12,21 @@ function parityBoard(): DemoBoard {
   const sample = sampleDemoBoard(PARITY_NOW);
   const { cards: [cardShape], comments: [commentShape] } = sample.state;
   const columns = PARITY_BOARD.columns.map((column) => ({ ...column }));
-  const card = ({ id, columnId, title, position, taskNumber }: (typeof PARITY_BOARD.cards)[number]) => ({
-    ...cardShape!, id, columnId, title, position, taskNumber, description: "", assigneeId: null, dueDate: null, subtaskDone: false,
+  const card = ({ id, columnId, title, position, taskNumber, taskType }: (typeof PARITY_BOARD.cards)[number]) => ({
+    ...cardShape!, id, columnId, title, position, taskNumber, taskType, description: "", assigneeId: null, dueDate: null, subtaskDone: false,
   });
   return {
     state: {
       ...sample.state,
-      workflowRolesExplicit: false,
+      workflowRolesExplicit: PARITY_BOARD.workflowRolesExplicit,
       columns,
       cards: PARITY_BOARD.cards.filter((row) => !row.archived).map(card),
       archivedCards: PARITY_BOARD.cards
         .filter((row) => row.archived)
         .map((row) => ({ ...card(row), archivedAt: 1, archivedColumnTitle: columns.find((column) => column.id === row.columnId)!.title })),
-      checklistItems: [],
+      checklistItems: PARITY_BOARD.checklistItems.map((item) => ({ ...item })),
       attachments: [],
-      relations: [],
+      relations: PARITY_BOARD.relations.map((relation) => ({ ...relation })),
       labels: PARITY_BOARD.labels.map((label) => ({ ...label })),
       cardLabels: [],
       comments: PARITY_BOARD.comments.map(({ id, cardId, authorId }) => ({ ...commentShape!, id, cardId, authorId, parentCommentId: null, deleted: false, body: "Hello" })),
@@ -39,8 +39,10 @@ function parityBoard(): DemoBoard {
   };
 }
 
-for (const { name, message, accepted } of PARITY_CASES) {
-  test(`${name}: ${accepted ? "accepted" : "refused"}`, async () => {
+for (const { name, message, accepted: rule, knownMismatch } of PARITY_CASES) {
+  // A known mismatch asserts the demo's current, wrong answer, so its fix shows up here as a failure.
+  const accepted = knownMismatch === undefined ? rule : !rule;
+  test(`${name}: ${accepted ? "accepted" : "refused"}${knownMismatch === undefined ? "" : ` (known mismatch: ${knownMismatch})`}`, async () => {
     const storage = memoryStorage();
     saveDemoBoard(storage, parityBoard());
     const board = await openDemoBoard(createDemoServer({ storage, now: () => PARITY_NOW }));
