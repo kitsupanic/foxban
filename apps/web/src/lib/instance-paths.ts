@@ -7,8 +7,11 @@ export const INSTANCE_PATHS = ["me", "boards", "workspaces", "users", "invites",
 /** The instance paths that also open a WebSocket. */
 export const SOCKET_PATHS: readonly (typeof INSTANCE_PATHS)[number][] = ["boards", "presence"];
 
-/** Matches `/<segment>` alone or followed by `/`, so `/mcp` is the instance's and `/mcp-server` the app's. */
-export const instancePathPattern = (segment: string) => `^/${segment}(?:/|$)`;
+/**
+ * Matches `/<segment>` alone or followed by `/` or a query string, so `/mcp` is the instance's and `/mcp-server`
+ * the app's. Vite matches proxy keys against the URL with its query, so `?` must end a segment too.
+ */
+export const instancePathPattern = (segment: string) => `^/${segment}(?:[/?]|$)`;
 
 const INSTANCE_PATH = new RegExp(`^/(${INSTANCE_PATHS.join("|")})(?:/|$)`);
 
