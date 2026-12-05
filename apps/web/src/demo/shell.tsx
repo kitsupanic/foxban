@@ -1,0 +1,30 @@
+import type { DemoShell } from "../lib/demo-shell";
+import { demoServer } from "./instance";
+import { DEMO_BOARD_KEY } from "./rest";
+
+/** The project's own repository, whose README explains self-hosting: a project link, not instance config (ADR 0132). */
+const RUN_YOUR_OWN_URL = "https://github.com/kitsupanic/foxban#readme";
+
+function DemoBanner() {
+  const startOver = () => {
+    demoServer.startOver();
+    // A fresh page drops every cache of the old board (comments, history) along with it.
+    window.location.reload();
+  };
+  return (
+    <div role="region" aria-label="Demo" className="flex items-center justify-center gap-3 bg-secondary px-3 py-1 text-xs text-secondary-foreground">
+      <p>
+        This is a demo. Changes stay in this browser.{" "}
+        <a href={RUN_YOUR_OWN_URL} className="font-medium underline underline-offset-2" target="_blank" rel="noreferrer">
+          Run your own →
+        </a>
+      </p>
+      <button type="button" onClick={startOver} className="rounded-md border border-input bg-background px-2 py-0.5 font-medium hover:bg-accent">
+        Start over
+      </button>
+    </div>
+  );
+}
+
+/** The demo build's `src/lib/demo-shell.ts` (aliased in by `vite --mode demo`). */
+export const demoShell: DemoShell = { boardKey: DEMO_BOARD_KEY, Banner: DemoBanner };

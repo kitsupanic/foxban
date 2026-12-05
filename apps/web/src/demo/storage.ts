@@ -1,0 +1,66 @@
+import { SnapshotSchema, type ServerMessage } from "@foxban/shared";
+import { createSampleBoard } from "@foxban/shared/sample-board";
+import type { BoardState } from "../lib/apply-mutation";
+
+/** The part of `localStorage` the demo uses; tests pass an in-memory one. */
+export type DemoStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** The one localStorage key the demo board lives under (ADR 0132). */
+export const DEMO_STORAGE_KEY = "foxban-demo-board";
+/**
+ * Bump when the stored shape changes: a board saved under another version is dropped for a
+ * fresh copy of the sample board instead of being read as something it is not.
+ */
+export const DEMO_STORAGE_VERSION = 1;
+
+/**
+ * Everything one demo board is: the board state a snapshot is cut from (its `comments` are all of
+ * the board's comments, not a read cache) and the task number the next new card takes.
+ */
+export type DemoBoard = { state: BoardState; nextTaskNumber: number };
+
+type Stored = { version: number; board: DemoBoard };
+
+/** A fresh copy of the sample board, as of `now`. */
+export function sampleDemoBoard(now: number): DemoBoard {
+  const { snapshot, comments, nextTaskNumber } = createSampleBoard(now);
+  const { type: _type, ...state } = snapshot;
+  return { state: { ...state, comments }, nextTaskNumber };
+}
+
+/** The board's snapshot frame: the stored state without its comments (the snapshot carries only their counts). */
+export function snapshotOf({ state }: DemoBoard): Extract<ServerMessage, { type: "snapshot" }> {
+  const { comments: _comments, commentsLoadedTo: _loadedTo, ...rest } = state;
+  return { type: "snapshot", ...rest };
+}
+
+/**
+ * The visitor's saved board. Nothing saved, a board from another storage version, or one that no
+ * longer parses as a snapshot is replaced by the sample board, saved, so the demo never crashes on it.
+ */
+export function loadDemoBoard(storage: DemoStorage, now: number): DemoBoard {
+  const stored = readStored(storage);
+  if (stored) return stored;
+  const board = sampleDemoBoard(now);
+  saveDemoBoard(storage, board);
+  return board;
+}
+
+function readStored(storage: DemoStorage): DemoBoard | null {
+  try {
+    const raw = storage.getItem(DEMO_STORAGE_KEY);
+    if (raw === null) return null;
+    const stored = JSON.parse(raw) as Partial<Stored> | null;
+    if (stored?.version !== DEMO_STORAGE_VERSION || !stored.board) return null;
+    if (!SnapshotSchema.safeParse(snapshotOf(stored.board)).success) return null;
+    if (!Array.isArray(stored.board.state.comments) || !Number.isInteger(stored.board.nextTaskNumber)) return null;
+    return stored.board;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDemoBoard(storage: DemoStorage, board: DemoBoard): void {
+  const stored: Stored = { version: DEMO_STORAGE_VERSION, board };
+  storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
+}

@@ -21,6 +21,7 @@ import { queryClient } from "./lib/query-client";
 import { loadBoardMetaByKey, rekeyTaskKey } from "./lib/boards";
 import { workspaceQuery } from "./lib/workspaces";
 import { buttonVariants, Button } from "./components/ui/button";
+import { demoShell } from "./lib/demo-shell";
 
 function workspaceContinuation(): { workspaceId: string; token: string } | null {
   if (typeof location === "undefined") return null;
@@ -31,8 +32,15 @@ function workspaceContinuation(): { workspaceId: string; token: string } | null 
   return { workspaceId: raw.slice(0, split), token: raw.slice(split + 1) };
 }
 
-const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root, errorComponent: RootError });
-function Root() { const { data: user } = useQuery(meQuery); usePresenceSocket(user); return <Outlet />; }
+/** In the demo build the board is the only page: every other route lands on it (ADR 0132). */
+function demoRedirect(pathname: string): void {
+  if (!demoShell) return;
+  const boardPath = `/board/${demoShell.boardKey}`;
+  if (pathname.toUpperCase() !== boardPath.toUpperCase()) throw redirect({ to: "/board/$boardKey", params: { boardKey: demoShell.boardKey }, replace: true });
+}
+
+const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { demoRedirect(location.pathname); if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root, errorComponent: RootError });
+function Root() { const { data: user } = useQuery(meQuery); usePresenceSocket(user); return <>{demoShell && <demoShell.Banner />}<Outlet /></>; }
 /**
  * Routes below have no error screen of their own, so every route error lands here. Only a failed sign-in check or a
  * dropped network says "could not reach": a refused workspace read does not. A failed query caches no data, so the
