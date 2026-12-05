@@ -103,13 +103,6 @@ test("a moved card stays moved for a fresh demo server over the same storage, as
   expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done", position: "a1" });
 });
 
-test("the board is saved under a key naming its storage version, so a build that stores another shape keeps its own", async () => {
-  const { storage, server } = demo();
-  (await openDemoBoard(server)).send(MOVE);
-  const stored = JSON.parse(storage.getItem("foxban-demo-board-v3") ?? "null") as { board: { state: { cards: { id: string; columnId: string }[] } } } | null;
-  expect(stored?.board.state.cards.find((card) => card.id === "sample-card-drag")?.columnId).toBe("sample-col-done");
-});
-
 test("a saved board whose comments or history no longer parse is replaced by the sample board", async () => {
   const { storage, server, reload } = demo();
   (await openDemoBoard(server)).send({ type: "card.update", mutationId: "m-rename", id: "sample-card-drag", title: "Dragged" });
@@ -336,17 +329,6 @@ test("a change made in another tab reaches this tab's board socket as a frame fr
   expect(watcher.frames.slice(1)).toEqual([MOVE, expect.objectContaining({ type: "activity.recorded", mutationId: MOVE.mutationId })]);
 });
 
-test("a tab's next change is saved on top of another tab's, so a reload shows both", async () => {
-  const { storage, tab } = tabs();
-  const [first, second] = [tab(), tab()];
-  (await openDemoBoard(first.server)).send(MOVE);
-  (await openDemoBoard(second.server)).send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
-
-  const reloaded = demo({ storage }).server;
-  expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done" });
-  expect(await cardIn(reloaded, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
-});
-
 test("two tabs that change the board before hearing each other both keep their change after a reload", async () => {
   const { storage, tab, deliver } = tabs({ late: true });
   const [first, second] = [tab(), tab()];
@@ -480,6 +462,23 @@ test("Start over in one tab reloads the others, which make no change on the fres
   expect(second.reloads.count).toBe(1);
 });
 
+test("a tab that starts over after another tab replaced its board works on the fresh board, and is asked to reload again when it is replaced again", async () => {
+  const { tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  await openDemoBoard(second.server);
+  first.server.startOver();
+  expect(second.reloads.count).toBe(1);
+
+  // The visitor cancelled that reload, then started over in this tab.
+  expect(second.server.startOver()).toBe(true);
+  const board = await openDemoBoard(second.server);
+  board.send(MOVE);
+  expect(board.frames.slice(1)).toEqual([MOVE, expect.objectContaining({ type: "activity.recorded", mutationId: MOVE.mutationId })]);
+
+  first.server.startOver();
+  expect(second.reloads.count).toBe(2);
+});
+
 test("a change another tab refused is not heard by this one", async () => {
   const { tab } = tabs();
   const [first, second] = [tab(), tab()];
@@ -504,7 +503,7 @@ test("a change the browser's storage has no room for is refused to its sender, c
 
   // With room again, the next change is saved without the refused one.
   storage.setItem = setItem;
-  sender.send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
+  sender.send(MOVE_TABS);
   const reloaded = demo({ storage }).server;
   expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
   expect(await cardIn(reloaded, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });

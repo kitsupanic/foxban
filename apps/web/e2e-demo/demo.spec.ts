@@ -52,6 +52,24 @@ test("a move in one tab shows live in another, and Start over in one resets both
   }
 });
 
+test("a tab that stays on a board another tab replaced says so in the banner, and its Reload shows the fresh board", async ({ page, context }) => {
+  await page.goto("/board/DEMO");
+  const other = await context.newPage();
+  await other.goto("/board/DEMO");
+  const banner = other.getByRole("region", { name: "Demo" });
+  await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+  // The visitor keeps this page (a card draft open): its leave prompt, needing a click first, is dismissed.
+  await banner.getByText("This is a demo.").click({ position: { x: 2, y: 2 } });
+  await other.evaluate(() => window.addEventListener("beforeunload", (event) => event.preventDefault(), { once: true }));
+  other.once("dialog", (dialog) => void dialog.dismiss());
+
+  await page.getByRole("button", { name: "Start over" }).click();
+  await expect(banner.getByRole("alert")).toHaveText("This demo board was replaced in another tab or by clearing site data. Reload");
+  await banner.getByRole("button", { name: "Reload" }).click();
+  await expect(banner.getByRole("alert")).toHaveCount(0);
+  await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+});
+
 test("a board link with a trailing slash keeps the card it opens", async ({ page }) => {
   await page.goto("/board/DEMO/?card=DEMO-1");
   await expect(page.getByRole("dialog")).toBeVisible();
