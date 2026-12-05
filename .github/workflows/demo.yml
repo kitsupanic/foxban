@@ -1,0 +1,69 @@
+name: demo
+
+# The browser-only demo (ADR 0132). Every pull request and push to main runs its
+# smoke test and checks that the production bundle has no demo code. A push to
+# main then deploys it from the `demo` GitHub Environment; without that
+# environment's DEMO_DOMAIN variable (a fork) the deploy step does nothing.
+'on':
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v1
+        with:
+          runtime: node@24
+          cache: true
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm --filter @foxban/web exec playwright install --with-deps chromium
+
+      - name: No demo code in the production bundle
+        run: pnpm --filter @foxban/web check:no-demo
+
+      - name: Demo smoke test
+        run: pnpm test:demo
+
+  deploy:
+    needs: smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: demo
+    concurrency:
+      group: foxban-demo-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v1
+        with:
+          runtime: node@24
+          cache: true
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Deploy
+        env:
+          DEMO_DOMAIN: ${{ vars.DEMO_DOMAIN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm run deploy:demo
