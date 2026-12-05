@@ -3,6 +3,7 @@ import { SAMPLE_YOU } from "@foxban/shared/sample-board";
 import { DEMO_BOARD_ID, handleClientMessage } from "./board-messages";
 import { answerRest } from "./rest";
 import { loadDemoBoard, sampleDemoBoard, saveDemoBoard, snapshotOf, type DemoBoard, type DemoStorage } from "./storage";
+import type { DemoChannel } from "./tabs";
 
 export type { DemoStorage };
 
@@ -11,7 +12,8 @@ export type DemoConnection = { receive(data: string): void; close(): void };
 
 /**
  * The demo's stand-in for an instance (ADR 0132): it answers what the web client sends over the
- * wire, REST requests and socket messages, from the demo board kept in `storage`.
+ * wire, REST requests and socket messages, from the demo board kept in `storage`. A change applied in
+ * one tab reaches the others' board sockets as any other client's change does.
  */
 export type DemoServer = {
   /** Answers one REST request the way the Worker would. */
@@ -21,11 +23,25 @@ export type DemoServer = {
    * a snapshot first. Null for a socket the demo has no server for.
    */
   connect(url: string, send: (frame: string) => void): DemoConnection | null;
-  /** Replaces the demo board with a fresh copy of the sample board. */
+  /** Replaces the demo board with a fresh copy of the sample board, in every tab. */
   startOver(): void;
 };
 
-export function createDemoServer({ storage, now = Date.now }: { storage: DemoStorage; now?: () => number }): DemoServer {
+/**
+ * `channel` links the visitor's other tabs, whose demo servers share `storage`; without one this
+ * server is alone. `onOtherTabStartedOver` is what the page does when another tab starts over.
+ */
+export function createDemoServer({
+  storage,
+  channel,
+  now = Date.now,
+  onOtherTabStartedOver,
+}: {
+  storage: DemoStorage;
+  channel?: DemoChannel;
+  now?: () => number;
+  onOtherTabStartedOver?: () => void;
+}): DemoServer {
   let board: DemoBoard = loadDemoBoard(storage, now());
   const boardSockets = new Set<(frame: ServerMessage) => void>();
 
@@ -33,6 +49,17 @@ export function createDemoServer({ storage, now = Date.now }: { storage: DemoSto
     board = next;
     saveDemoBoard(storage, board);
   };
+  const toBoardSockets = (frames: ServerMessage[]) => {
+    for (const socket of boardSockets) for (const frame of frames) socket(frame);
+  };
+
+  // The other tab saved the board already. This one only catches its copy up, before anything else
+  // it does, so its own next save keeps the other tab's change.
+  channel?.listen((message) => {
+    board = message.board;
+    if (message.type === "changed") toBoardSockets(message.frames);
+    else onOtherTabStartedOver?.();
+  });
 
   const connectBoard = (send: (frame: string) => void): DemoConnection => {
     const deliver = (frame: ServerMessage) => send(JSON.stringify(frame));
@@ -58,7 +85,8 @@ export function createDemoServer({ storage, now = Date.now }: { storage: DemoSto
           return;
         }
         commit(outcome.board);
-        for (const socket of boardSockets) for (const frame of outcome.frames) socket(frame);
+        toBoardSockets(outcome.frames);
+        channel?.post({ type: "changed", board, frames: outcome.frames });
       },
       close() {
         boardSockets.delete(deliver);
@@ -85,6 +113,7 @@ export function createDemoServer({ storage, now = Date.now }: { storage: DemoSto
     },
     startOver() {
       commit(sampleDemoBoard(now()));
+      channel?.post({ type: "started-over", board });
     },
   };
 }

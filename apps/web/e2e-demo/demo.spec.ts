@@ -33,3 +33,20 @@ test("open the demo, move a card, reload, and start over", async ({ page }) => {
   await expect(cardIn(todo, "Drag me to Done")).toBeVisible();
   await expect(cardIn(done, "Drag me to Done")).toHaveCount(0);
 });
+
+test("a move in one tab shows live in another, and Start over in one resets both", async ({ page, context }) => {
+  await page.goto("/board/DEMO");
+  const other = await context.newPage();
+  await other.goto("/board/DEMO");
+  await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+
+  await dragCardTo(page, cardIn(columnByTitle(page, "To do"), "Drag me to Done"), columnByTitle(page, "Done").locator("ul"));
+  await expect(cardIn(columnByTitle(other, "Done"), "Drag me to Done")).toBeVisible();
+  await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toHaveCount(0);
+
+  await other.getByRole("button", { name: "Start over" }).click();
+  for (const tab of [other, page]) {
+    await expect(cardIn(columnByTitle(tab, "To do"), "Drag me to Done")).toBeVisible();
+    await expect(cardIn(columnByTitle(tab, "Done"), "Drag me to Done")).toHaveCount(0);
+  }
+});

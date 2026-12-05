@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
 import { createDemoServer, type DemoStorage } from "../src/demo/server";
+import type { DemoChannel, TabMessage } from "../src/demo/tabs";
 
 // Service-free (ADR 0049): the demo server driven the way the web client drives it (ADR 0132). Socket messages
 // and REST requests go in; frames, REST answers and what a fresh demo server over the same storage sees come out.
@@ -17,6 +18,29 @@ function memoryStorage(): DemoStorage & { items: Map<string, string> } {
     setItem: (key, value) => void items.set(key, value),
     removeItem: (key) => void items.delete(key),
   };
+}
+
+/**
+ * The visitor's tabs, as `BroadcastChannel` links them: each tab's end hears a copy of what every other
+ * tab posts, never its own. `tab()` is one more tab's demo server over the shared storage.
+ */
+function tabs() {
+  const storage = memoryStorage();
+  const ends = new Set<{ receive?: (message: TabMessage) => void }>();
+  const tab = () => {
+    const end: { receive?: (message: TabMessage) => void } = {};
+    ends.add(end);
+    const channel: DemoChannel = {
+      post: (message) => {
+        for (const other of ends) if (other !== end) other.receive?.(structuredClone(message));
+      },
+      listen: (receive) => void (end.receive = receive),
+    };
+    const startedOverElsewhere = { count: 0 };
+    const server = createDemoServer({ storage, channel, now: () => NOW, onOtherTabStartedOver: () => void startedOverElsewhere.count++ });
+    return { server, startedOverElsewhere };
+  };
+  return { storage, tab };
 }
 
 /** Opens the board socket the way `useBoardSocket` does and collects every frame the server sends. */
@@ -146,4 +170,48 @@ test("the board page's REST reads answer as the instance would", async () => {
   expect((await get(`/boards/${id}/development`)).body).toEqual({ cards: [] });
   expect((await get(`/boards/${id}/connected-repos`)).body).toEqual({ repos: [] });
   expect((await get(`/boards/${id}/cards/sample-card-drag/development`)).body).toEqual({ pullRequests: [], branches: [] });
+});
+
+test("a change made in another tab reaches this tab's board socket as a frame from another client", async () => {
+  const { tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  const id = await boardId(first.server);
+  const mover = openBoard(first.server, id);
+  const watcher = openBoard(second.server, id);
+  mover.send(MOVE);
+  // The move's own mutation id, which this tab never sent: its client applies it as someone else's change.
+  expect(watcher.frames.slice(1)).toEqual([MOVE]);
+});
+
+test("a tab's next change is saved on top of another tab's, so a reload shows both", async () => {
+  const { storage, tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  const id = await boardId(first.server);
+  openBoard(first.server, id).send(MOVE);
+  openBoard(second.server, id).send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
+
+  const reloaded = openBoard(createDemoServer({ storage, now: () => NOW }), id);
+  expect(cardIn(reloaded.frames, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done" });
+  expect(cardIn(reloaded.frames, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
+});
+
+test("Start over in one tab reloads the others, which serve the sample board until the reload lands", async () => {
+  const { tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  const id = await boardId(first.server);
+  openBoard(first.server, id).send(MOVE);
+  first.server.startOver();
+  expect(second.startedOverElsewhere.count).toBe(1);
+  // The tab that started over reloads itself (the banner does).
+  expect(first.startedOverElsewhere.count).toBe(0);
+  expect(snapshotOf(openBoard(second.server, id).frames)).toEqual(sample.snapshot);
+});
+
+test("a change another tab refused is not heard by this one", async () => {
+  const { tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  const id = await boardId(first.server);
+  const watcher = openBoard(second.server, id);
+  openBoard(first.server, id).send({ type: "card.move", mutationId: "m-bad-1", id: "sample-card-drag" });
+  expect(watcher.frames.slice(1)).toEqual([]);
 });
