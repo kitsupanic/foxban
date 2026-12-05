@@ -118,6 +118,16 @@ test("its tutorial cards cover the features, and the last card points to self-ho
   expect(last.title).toBe("Run your own: see the README");
 });
 
+test("its columns carry the roles of a board whose roles follow its ends: the first starts work, the last completes it", () => {
+  // What the BoardDO's snapshot sends for such a board (`workflowRolesExplicit: false`).
+  expect(board.snapshot.workflowRolesExplicit).toBe(false);
+  expect(board.snapshot.columns.map(({ title, starting, completed }) => ({ title, starting, completed }))).toEqual([
+    { title: "To do", starting: true, completed: false },
+    { title: "Doing", starting: false, completed: false },
+    { title: "Done", starting: false, completed: true },
+  ]);
+});
+
 test("cards in the completed column are done and due dates follow the given time", () => {
   const { snapshot } = board;
   const lastColumnId = snapshot.columns.at(-1)!.id;

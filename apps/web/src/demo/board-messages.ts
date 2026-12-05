@@ -2,13 +2,14 @@ import type { ClientMessage, ServerMessage } from "@foxban/shared";
 import type { BoardState } from "../lib/apply-mutation";
 import { BoardReconciler } from "../lib/reconciliation";
 import { rebalanceLongKeys, ruleOn } from "./board-mutations";
+import { historyDrafts, recordHistory } from "./card-history";
 import type { DemoBoard } from "./storage";
 
 /**
  * What the demo does with one validated client message, as the BoardDO would: either the change is
  * applied and `frames` go to every board socket (the message's own echo first, which the client
- * confirms and applies with its own `applyMutation`, then any server-only frames), or it is refused
- * and only the sender hears an `error` with the mutation id.
+ * confirms and applies with its own `applyMutation`, then any server-only frames, its card history among
+ * them), or it is refused and only the sender hears an `error` with the mutation id.
  */
 export type MessageOutcome =
   | { kind: "applied"; board: DemoBoard; frames: ServerMessage[] }
@@ -34,8 +35,10 @@ export function handleClientMessage(board: DemoBoard, msg: ClientMessage, now: n
     ...(restoredCard ? [{ type: "card.restored" as const, ...restoredCard }] : []),
   ];
   let state = applyFrames(board.state, frames);
-  // Card history belongs here: the BoardDO derives it from the board before the change (`board.state`) and `msg`,
-  // records none for a replay, and sends its `activity.recorded` after the lifecycle frames and before a rebalance.
+  // The BoardDO derives history from the board before the change and records none for a replay. Its
+  // `activity.recorded` follows the lifecycle frames and comes before a rebalance.
+  const { history, recorded } = recordHistory(board.history, ruling.replay ? [] : historyDrafts(board.state, msg), now);
+  if (recorded.length) frames.push({ type: "activity.recorded", mutationId: msg.mutationId, activities: recorded });
   // A replay wrote no key either.
   const rebalanced = ruling.replay ? null : rebalanceLongKeys(state, msg);
   if (rebalanced) {
@@ -47,6 +50,8 @@ export function handleClientMessage(board: DemoBoard, msg: ClientMessage, now: n
     board: {
       ...board,
       state,
+      // A purged card's history goes with it: nothing reads it again.
+      history: purgedCardIds.length ? history.filter((activity) => !purgedCardIds.includes(activity.cardId)) : history,
       // Past every number handed out, so a retried creation that kept its number takes no new one.
       nextTaskNumber: Math.max(board.nextTaskNumber, (numberedCard?.taskNumber ?? 0) + 1),
     },

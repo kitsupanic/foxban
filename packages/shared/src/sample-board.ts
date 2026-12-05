@@ -210,7 +210,13 @@ export function createSampleBoard(now: number): SampleBoard {
     snapshot: {
       type: "snapshot",
       workflowRolesExplicit: false,
-      columns: COLUMNS.map((column, index) => ({ ...column, position: position(index) })),
+      // Roles as the BoardDO's snapshot sends them while they follow the board's ends: the first column starts work, the last completes it.
+      columns: COLUMNS.map((column, index) => ({
+        ...column,
+        position: position(index),
+        completed: column.id === completedColumnId,
+        starting: index === 0,
+      })),
       cards,
       archivedCards: [],
       checklistItems,

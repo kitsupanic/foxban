@@ -1,4 +1,4 @@
-import { SnapshotSchema, type ServerMessage } from "@foxban/shared";
+import { SnapshotSchema, type Activity, type ServerMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
 import type { BoardState } from "../lib/apply-mutation";
 
@@ -11,13 +11,14 @@ export const DEMO_STORAGE_KEY = "foxban-demo-board";
  * Bump when the stored shape changes: a board saved under another version is dropped for a
  * fresh copy of the sample board instead of being read as something it is not.
  */
-export const DEMO_STORAGE_VERSION = 1;
+export const DEMO_STORAGE_VERSION = 2;
 
 /**
  * Everything one demo board is: the board state a snapshot is cut from (its `comments` are all of
- * the board's comments, not a read cache) and the task number the next new card takes.
+ * the board's comments, not a read cache), the task number the next new card takes, and the cards' history
+ * in the order it was recorded.
  */
-export type DemoBoard = { state: BoardState; nextTaskNumber: number };
+export type DemoBoard = { state: BoardState; nextTaskNumber: number; history: Activity[] };
 
 type Stored = { version: number; board: DemoBoard };
 
@@ -25,7 +26,7 @@ type Stored = { version: number; board: DemoBoard };
 export function sampleDemoBoard(now: number): DemoBoard {
   const { snapshot, comments, nextTaskNumber } = createSampleBoard(now);
   const { type: _type, ...state } = snapshot;
-  return { state: { ...state, comments }, nextTaskNumber };
+  return { state: { ...state, comments }, nextTaskNumber, history: [] };
 }
 
 /** The board's snapshot frame: the stored state without its comments (the snapshot carries only their counts). */
@@ -53,7 +54,7 @@ function readStored(storage: DemoStorage): DemoBoard | null {
     const stored = JSON.parse(raw) as Partial<Stored> | null;
     if (stored?.version !== DEMO_STORAGE_VERSION || !stored.board) return null;
     if (!SnapshotSchema.safeParse(snapshotOf(stored.board)).success) return null;
-    if (!Array.isArray(stored.board.state.comments) || !Number.isInteger(stored.board.nextTaskNumber)) return null;
+    if (!Array.isArray(stored.board.state.comments) || !Number.isInteger(stored.board.nextTaskNumber) || !Array.isArray(stored.board.history)) return null;
     return stored.board;
   } catch {
     return null;

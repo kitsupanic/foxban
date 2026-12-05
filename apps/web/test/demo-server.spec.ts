@@ -81,7 +81,8 @@ test("a card move is echoed to the sender as its confirmation", async () => {
   const server = createDemoServer({ storage: memoryStorage(), now: () => NOW });
   const board = openBoard(server, await boardId(server));
   board.send(MOVE);
-  expect(board.frames.slice(1)).toEqual([MOVE]);
+  // Its card history follows (demo-history.spec.ts).
+  expect(board.frames.slice(1)).toEqual([MOVE, expect.objectContaining({ type: "activity.recorded", mutationId: MOVE.mutationId })]);
 });
 
 test("a moved card stays moved for a fresh demo server over the same storage, as after a reload", async () => {
@@ -183,8 +184,8 @@ test("a change made in another tab reaches this tab's board socket as a frame fr
   const mover = openBoard(first.server, id);
   const watcher = openBoard(second.server, id);
   mover.send(MOVE);
-  // The move's own mutation id, which this tab never sent: its client applies it as someone else's change.
-  expect(watcher.frames.slice(1)).toEqual([MOVE]);
+  // The move's own mutation id, which this tab never sent: its client applies it as someone else's change, and records its history.
+  expect(watcher.frames.slice(1)).toEqual([MOVE, expect.objectContaining({ type: "activity.recorded", mutationId: MOVE.mutationId })]);
 });
 
 test("a tab's next change is saved on top of another tab's, so a reload shows both", async () => {
@@ -218,6 +219,29 @@ test("a change another tab refused is not heard by this one", async () => {
   const watcher = openBoard(second.server, id);
   openBoard(first.server, id).send({ type: "card.move", mutationId: "m-bad-1", id: "sample-card-drag" });
   expect(watcher.frames.slice(1)).toEqual([]);
+});
+
+test("a change the browser's storage has no room for is refused to its sender, changes nothing and reaches no other tab", async () => {
+  const { storage, tab } = tabs();
+  const [first, second] = [tab(), tab()];
+  const id = await boardId(first.server);
+  const sender = openBoard(first.server, id);
+  const watcher = openBoard(second.server, id);
+  const setItem = storage.setItem;
+  storage.setItem = () => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  };
+  sender.send(MOVE);
+  expect(sender.frames.slice(1)).toEqual([{ type: "error", mutationId: MOVE.mutationId, message: "The demo's browser storage is full. Use Start over." }]);
+  expect(watcher.frames.slice(1)).toEqual([]);
+  expect(cardIn(openBoard(first.server, id).frames, "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
+
+  // With room again, the next change is saved without the refused one.
+  storage.setItem = setItem;
+  sender.send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
+  const reloaded = openBoard(createDemoServer({ storage, now: () => NOW }), id);
+  expect(cardIn(reloaded.frames, "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
+  expect(cardIn(reloaded.frames, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
 });
 
 test("a REST write is refused as not available in the demo, and changes nothing", async () => {

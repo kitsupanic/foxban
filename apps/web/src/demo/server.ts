@@ -7,6 +7,9 @@ import type { DemoChannel } from "./tabs";
 
 export type { DemoStorage };
 
+/** A change the browser's storage has no room for is refused with this: Start over brings the board back to its small sample. */
+const STORAGE_FULL = "The demo's browser storage is full. Use Start over.";
+
 /** One open socket, from the server's side: what the client sends goes to `receive`. */
 export type DemoConnection = { receive(data: string): void; close(): void };
 
@@ -45,9 +48,10 @@ export function createDemoServer({
   let board: DemoBoard = loadDemoBoard(storage, now());
   const boardSockets = new Set<(frame: ServerMessage) => void>();
 
+  /** Saves `next`, then serves it. A save that throws (the browser's storage is full) leaves the board as it was. */
   const commit = (next: DemoBoard) => {
+    saveDemoBoard(storage, next);
     board = next;
-    saveDemoBoard(storage, board);
   };
   const toBoardSockets = (frames: ServerMessage[]) => {
     for (const socket of boardSockets) for (const frame of frames) socket(frame);
@@ -84,7 +88,12 @@ export function createDemoServer({
           deliver({ type: "error", mutationId: parsed.data.mutationId, message: outcome.message });
           return;
         }
-        commit(outcome.board);
+        try {
+          commit(outcome.board);
+        } catch {
+          deliver({ type: "error", mutationId: parsed.data.mutationId, message: STORAGE_FULL });
+          return;
+        }
         toBoardSockets(outcome.frames);
         channel?.post({ type: "changed", board, frames: outcome.frames });
       },

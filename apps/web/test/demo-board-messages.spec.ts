@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { ClientMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
 import { createDemoServer } from "../src/demo/server";
-import { memoryStorage, openDemoBoard, snapshotOf } from "./demo-helpers";
+import { memoryStorage, openDemoBoard as openWithHistory, snapshotOf, type DemoServer } from "./demo-helpers";
 
 // Service-free (ADR 0049): every board change a visitor can make, sent to the demo server as the web client sends it
 // (ADR 0132). What comes back is what the BoardDO would send: the echo, its server-only frames, or an error with the
@@ -16,7 +16,13 @@ function demo() {
   return { storage, server: createDemoServer({ storage, now: () => NOW }), reload: () => createDemoServer({ storage, now: () => NOW }) };
 }
 
-const refusal = (mutationId: string | null) => [{ type: "error", mutationId, message: expect.any(String) }];
+/** The board socket without the card history it also sends: demo-history.spec.ts covers that. */
+async function openDemoBoard(server: DemoServer) {
+  const board = await openWithHistory(server);
+  return { ...board, send: (msg: Parameters<typeof board.send>[0]) => board.send(msg).filter((frame) => frame.type !== "activity.recorded") };
+}
+
+const refusal =(mutationId: string | null) => [{ type: "error", mutationId, message: expect.any(String) }];
 
 test("a message the shared schemas reject is answered with an error, with its mutation id when it has one", async () => {
   const { server } = demo();
