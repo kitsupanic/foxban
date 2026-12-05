@@ -102,11 +102,15 @@ test("Start over restores the sample board, for this demo server and after a rel
   expect(snapshotOf(openBoard(reloaded, id).frames)).toEqual(sample.snapshot);
 });
 
-test("a message the demo does not handle yet is refused with its mutation id", async () => {
+test("attachments are refused with their mutation id as not available in the demo", async () => {
   const server = createDemoServer({ storage: memoryStorage(), now: () => NOW });
   const board = openBoard(server, await boardId(server));
-  board.send({ type: "column.rename", mutationId: "m-rename-1", id: "sample-col-todo", title: "Backlog" });
-  expect(board.frames.slice(1)).toEqual([{ type: "error", mutationId: "m-rename-1", message: expect.any(String) }]);
+  board.send({ type: "attachment.create", mutationId: "m-attach-1", id: "attachment-1", cardId: "sample-card-drag", fileName: "notes.txt", contentType: "text/plain", size: 12 });
+  board.send({ type: "attachment.delete", mutationId: "m-attach-2", id: "attachment-1" });
+  expect(board.frames.slice(1)).toEqual([
+    { type: "error", mutationId: "m-attach-1", message: expect.stringContaining("not available in the demo") },
+    { type: "error", mutationId: "m-attach-2", message: expect.stringContaining("not available in the demo") },
+  ]);
 });
 
 test("an invalid message is refused with its mutation id and changes nothing", async () => {
