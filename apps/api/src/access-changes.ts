@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { Identifier } from "@foxban/shared";
 import { z } from "zod";
 
@@ -303,7 +303,7 @@ const REMOVE_AUTHORITY = `EXISTS(SELECT 1 FROM workspace_members x
  * (A adds B, B adds A) keeps A's boards open after the workspace access that let A grant them is gone. A chain that ends
  * at a row without a granter (a creator or move seat, or one from before migration 0035) or at someone with no row on
  * the board stays: that access is not A's (ADR 0066). UNION, not UNION ALL, ends a loop that does not pass through
- * `userId`. `demotion` applies it only while the target is still an admin, as the demotion's other deletes are.
+ * `userId`. `demotion` applies it only while the target is still an admin, as the demotion's invite revocation is.
  */
 function grantLoopDelete(env: Env, workspaceId: string, userId: string, demotion: boolean): D1PreparedStatement {
   return env.DB.prepare(
@@ -323,8 +323,73 @@ function grantLoopDelete(env: Env, workspaceId: string, userId: string, demotion
  * its inviter is demoted or removed, so a role taken away cannot be handed back
  * through a link kept from before. Spliced where the invite row is aliased `wi`.
  */
-export const INVITER_IS_ADMIN = `EXISTS(SELECT 1 FROM workspace_members im
+const INVITER_IS_ADMIN = `EXISTS(SELECT 1 FROM workspace_members im
   WHERE im.workspace_id=wi.workspace_id AND im.user_id=wi.invited_by AND im.role='admin')`;
+
+/**
+ * An invite that still works: not revoked, not expired, and its inviter still an admin. Every read that lists,
+ * inspects or accepts invites splices it where the invite row is aliased `wi`. Binds: now.
+ */
+export const LIVE_INVITE = `wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}`;
+
+/**
+ * The actor's authority for an attempt, as one condition and its binds. The reservation asserts it while the scopes
+ * are held (the routes check the same authority first, but outside the lock), and the commit batch asserts it again,
+ * so the two cannot drift apart. Two commits do not: a board delete's runs past its point of no return, once the
+ * board's content is gone, and an invite accept's membership insert reads the live invite itself. `ops` is 1 when
+ * the actor is an Operator.
+ */
+function authorityPredicate(
+  kind: AccessChangeKind,
+  actorId: string,
+  payload: Record<string, unknown>,
+  ops: number,
+): { sql: string; binds: unknown[] } {
+  const workspaceId = payload.workspaceId as string;
+  const boardId = payload.boardId as string;
+  const userId = payload.userId as string;
+  const board = [boardId, actorId, actorId, actorId];
+  switch (kind) {
+    case "workspace-member-add":
+      // The admin and the target account. The scope row itself is the workspace's transition lock: its primary key
+      // is what makes a reservation on an already-locked workspace fail, exactly as the settings route reads it.
+      return {
+        sql: `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
+           AND EXISTS(SELECT 1 FROM users t WHERE t.id=?)`,
+        binds: [workspaceId, actorId, userId],
+      };
+    case "workspace-member-role":
+      return {
+        sql: `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
+           AND EXISTS(SELECT 1 FROM workspace_members t WHERE t.workspace_id=? AND t.user_id=?)`,
+        binds: [workspaceId, actorId, workspaceId, userId],
+      };
+    case "workspace-member-remove":
+      return { sql: REMOVE_AUTHORITY, binds: [workspaceId, actorId, userId] };
+    case "workspace-invite-accept":
+      return {
+        sql: `EXISTS(SELECT 1 FROM workspace_invites wi WHERE wi.id=? AND wi.workspace_id=? AND wi.token_hash=? AND ${LIVE_INVITE})`,
+        binds: [payload.inviteId, workspaceId, payload.inviteHash, Date.now()],
+      };
+    case "board-move":
+      return {
+        sql: `${boardManagementPredicate("?", ops)} AND EXISTS(SELECT 1 FROM workspace_members d WHERE d.workspace_id=? AND d.user_id=?)`,
+        binds: [...board, payload.destinationWorkspaceId, actorId],
+      };
+    case "board-delete":
+      return { sql: boardManagementPredicate("?", ops), binds: board };
+    case "board-member-add":
+      // Nobody grants themselves a row: it would outlive the workspace access that let them open the board.
+      return { sql: `${boardAccessPredicate("?", ops)} AND ?<>?`, binds: [...board, actorId, userId] };
+    case "board-member-remove":
+      // Removing a grant the target does not hold is an idempotent success, not a policy change: the postcondition
+      // the commit checks is already true.
+      return {
+        sql: `${boardAccessPredicate("?", ops)} AND NOT ${OWNER_IN_WORKSPACE} AND ${managerRemovalGuard(ops)}`,
+        binds: [...board, boardId, userId, boardId, userId, ...board],
+      };
+  }
+}
 
 function parseCapturedRecipients(raw: string): CapturedRecipient[] {
   let decoded: unknown;
@@ -459,6 +524,44 @@ async function ensurePrepared(
 type Evaluation = { ok: true; operator: boolean } | { ok: false; reason: string };
 
 /**
+ * The board an attempt acts on, as `evaluateCommit` decides on it: its placement, version and pending operation, and
+ * the actor's access facts for `canOpenBoard` / `canManageBoard`. `extra` reads one more fact through its own join
+ * (its binds go between the actor's and the board's). Null when the board is gone.
+ */
+async function readBoardFacts(
+  env: Env,
+  op: OperationRow,
+  boardId: string,
+  operator: boolean,
+  extra: { column: string; join: string; binds: unknown[] } = { column: "NULL", join: "", binds: [] },
+) {
+  const row = await env.DB.prepare(
+    `SELECT b.owner_id AS ownerId,b.workspace_id AS workspaceId,b.access_version AS accessVersion,
+            b.access_mode AS accessMode,b.pending_access_operation_id AS pendingOperationId,
+            bm.role AS explicitRole,wm.role AS workspaceRole,${extra.column} AS extra
+       FROM boards b
+       LEFT JOIN board_members bm ON bm.board_id=b.id AND bm.user_id=?
+       LEFT JOIN workspace_members wm ON wm.workspace_id=b.workspace_id AND wm.user_id=?
+       ${extra.join}
+      WHERE b.id=?`,
+  )
+    .bind(op.actorId, op.actorId, ...extra.binds, boardId)
+    .first<{
+      ownerId: string;
+      workspaceId: string;
+      accessVersion: number;
+      accessMode: string;
+      pendingOperationId: string | null;
+      explicitRole: string | null;
+      workspaceRole: string | null;
+      extra: string | null;
+    }>();
+  if (!row) return null;
+  const { ownerId, accessMode, explicitRole, workspaceRole, ...board } = row;
+  return { ...board, access: { operator, owner: ownerId === op.actorId, accessMode, explicitRole, workspaceRole } };
+}
+
+/**
  * Re-reads the current authority for an attempt. Runs before the guarded commit
  * batch and again if that batch fails, which is what tells a real precondition
  * failure apart from a transient storage error without sniffing error text. A pass
@@ -482,83 +585,29 @@ async function evaluateCommit(
 
   switch (op.kind) {
     case "board-move": {
-      const boardId = payload.boardId as string;
-      const row = await env.DB.prepare(
-        `SELECT b.owner_id AS ownerId,b.workspace_id AS workspaceId,b.access_version AS accessVersion,
-                b.access_mode AS accessMode,
-                b.pending_access_operation_id AS pendingOperationId,bm.role AS explicitRole,
-                wm.role AS workspaceRole,dm.user_id AS destinationMember
-           FROM boards b
-           LEFT JOIN board_members bm ON bm.board_id=b.id AND bm.user_id=?
-           LEFT JOIN workspace_members wm ON wm.workspace_id=b.workspace_id AND wm.user_id=?
-           LEFT JOIN workspace_members dm ON dm.workspace_id=? AND dm.user_id=?
-          WHERE b.id=?`,
-      )
-        .bind(
-          op.actorId,
-          op.actorId,
-          payload.destinationWorkspaceId as string,
-          op.actorId,
-          boardId,
-        )
-        .first<{
-          ownerId: string;
-          workspaceId: string;
-          accessVersion: number;
-          accessMode: string;
-          pendingOperationId: string | null;
-          explicitRole: string | null;
-          workspaceRole: string | null;
-          destinationMember: string | null;
-        }>();
-      if (!row) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
+      const board = await readBoardFacts(env, op, payload.boardId as string, operator, {
+        column: "dm.user_id",
+        join: "LEFT JOIN workspace_members dm ON dm.workspace_id=? AND dm.user_id=?",
+        binds: [payload.destinationWorkspaceId as string, op.actorId],
+      });
+      if (!board) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
       if (
-        row.workspaceId !== payload.expectedWorkspaceId ||
-        row.accessVersion !== payload.expectedAccessVersion ||
-        row.pendingOperationId !== op.id
+        board.workspaceId !== payload.expectedWorkspaceId ||
+        board.accessVersion !== payload.expectedAccessVersion ||
+        board.pendingOperationId !== op.id
       )
         return { ok: false, reason: ACCESS_CHANGE_ABORT.staleContext };
-      const permitted = canManageBoard({
-        operator,
-        owner: row.ownerId === op.actorId,
-        accessMode: row.accessMode,
-        explicitRole: row.explicitRole,
-        workspaceRole: row.workspaceRole,
-      });
-      if (!permitted || !row.destinationMember)
+      // `extra` is the actor's membership of the destination.
+      if (!canManageBoard(board.access) || !board.extra)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       return { ok: true, operator };
     }
     case "board-delete": {
-      const row = await env.DB.prepare(
-        `SELECT b.owner_id AS ownerId,b.workspace_id AS workspaceId,b.access_mode AS accessMode,
-                b.pending_access_operation_id AS pendingOperationId,bm.role AS explicitRole,
-                wm.role AS workspaceRole
-           FROM boards b
-           LEFT JOIN board_members bm ON bm.board_id=b.id AND bm.user_id=?
-           LEFT JOIN workspace_members wm ON wm.workspace_id=b.workspace_id AND wm.user_id=?
-          WHERE b.id=?`,
-      )
-        .bind(op.actorId, op.actorId, payload.boardId as string)
-        .first<{
-          ownerId: string;
-          workspaceId: string;
-          accessMode: string;
-          pendingOperationId: string | null;
-          explicitRole: string | null;
-          workspaceRole: string | null;
-        }>();
-      if (!row) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
-      if (row.pendingOperationId !== op.id)
+      const board = await readBoardFacts(env, op, payload.boardId as string, operator);
+      if (!board) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
+      if (board.pendingOperationId !== op.id)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.staleContext };
-      const permitted = canManageBoard({
-        operator,
-        owner: row.ownerId === op.actorId,
-        accessMode: row.accessMode,
-        explicitRole: row.explicitRole,
-        workspaceRole: row.workspaceRole,
-      });
-      return permitted ? { ok: true, operator } : { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
+      return canManageBoard(board.access) ? { ok: true, operator } : { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
     }
     case "workspace-member-add": {
       const row = await env.DB.prepare(
@@ -616,8 +665,7 @@ async function evaluateCommit(
       const row = await env.DB.prepare(
         `SELECT w.id AS workspaceId,wi.id AS inviteId,wi.role AS inviteRole,wm.role AS actorRole
            FROM workspaces w
-           LEFT JOIN workspace_invites wi ON wi.id=? AND wi.workspace_id=w.id AND wi.token_hash=?
-                AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN}
+           LEFT JOIN workspace_invites wi ON wi.id=? AND wi.workspace_id=w.id AND wi.token_hash=? AND ${LIVE_INVITE}
            LEFT JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=?
           WHERE w.id=?`,
       )
@@ -640,41 +688,21 @@ async function evaluateCommit(
     }
     case "board-member-add":
     case "board-member-remove": {
-      const row = await env.DB.prepare(
-        `SELECT b.owner_id AS ownerId,b.access_mode AS accessMode,
-                b.pending_access_operation_id AS pendingOperationId,bm.role AS explicitRole,
-                wm.role AS workspaceRole,t.role AS targetRole
-           FROM boards b
-           LEFT JOIN board_members bm ON bm.board_id=b.id AND bm.user_id=?
-           LEFT JOIN workspace_members wm ON wm.workspace_id=b.workspace_id AND wm.user_id=?
-           LEFT JOIN board_members t ON t.board_id=b.id AND t.user_id=?
-          WHERE b.id=?`,
-      )
-        .bind(op.actorId, op.actorId, payload.userId as string, payload.boardId as string)
-        .first<{
-          ownerId: string;
-          accessMode: string;
-          pendingOperationId: string | null;
-          explicitRole: string | null;
-          workspaceRole: string | null;
-          targetRole: string | null;
-        }>();
-      if (!row) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
-      if (row.pendingOperationId !== op.id)
+      const board = await readBoardFacts(env, op, payload.boardId as string, operator, {
+        column: "t.role",
+        join: "LEFT JOIN board_members t ON t.board_id=b.id AND t.user_id=?",
+        binds: [payload.userId as string],
+      });
+      if (!board) return { ok: false, reason: ACCESS_CHANGE_ABORT.boardNotFound };
+      if (board.pendingOperationId !== op.id)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.staleContext };
-      const facts = {
-        operator,
-        owner: row.ownerId === op.actorId,
-        accessMode: row.accessMode,
-        explicitRole: row.explicitRole,
-        workspaceRole: row.workspaceRole,
-      };
-      if (!canOpenBoard(facts)) return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
+      if (!canOpenBoard(board.access)) return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       // Nobody adds themselves (the reservation and the commit assert it too).
       if (op.kind === "board-member-add" && payload.userId === op.actorId)
         return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
-      // Taking a board manager away is itself a management act (the owner is protected by the reservation).
-      if (op.kind === "board-member-remove" && row.targetRole === "manager" && !canManageBoard(facts))
+      // Taking a board manager away (`extra`: the target's role) is itself a management act (the owner is protected
+      // by the reservation).
+      if (op.kind === "board-member-remove" && board.extra === "manager" && !canManageBoard(board.access))
         return { ok: false, reason: ACCESS_CHANGE_ABORT.forbidden };
       return { ok: true, operator };
     }
@@ -722,6 +750,13 @@ function commitStatements(
      =(SELECT COUNT(*) FROM access_change_boards WHERE operation_id=?)`,
     [op.id, op.id],
   );
+  const authority = authorityPredicate(op.kind, op.actorId, payload, ops);
+  const authorized = assertion(env, authority.sql, authority.binds);
+  // Only a board delete commits after its effect started (`stageBoardDeletion`); every other kind before any did.
+  const markCommitted = env.DB.prepare(
+    `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
+      WHERE id=? AND phase='preparing' AND effect_started=${op.kind === "board-delete" ? 1 : 0}`,
+  ).bind(resultJson, now, op.id);
 
   switch (op.kind) {
     case "board-move": {
@@ -730,19 +765,7 @@ function commitStatements(
       const next = participants[0]!.nextVersion;
       return [
         preparedAck,
-        assertion(
-          env,
-          `${boardManagementPredicate("?", ops)}
-           AND EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=?)`,
-          [
-            boardId,
-            op.actorId,
-            op.actorId,
-            op.actorId,
-            destination,
-            op.actorId,
-          ],
-        ),
+        authorized,
         env.DB.prepare(
           `UPDATE boards SET workspace_id=?,access_mode='restricted',access_version=?
             WHERE id=? AND workspace_id=? AND access_version=? AND pending_access_operation_id=?`,
@@ -774,11 +797,16 @@ function commitStatements(
           destination,
           payload.ownerId as string,
         ),
-        // Every other manager seat was earned in the source and follows membership there, which a removal or
-        // demotion in the source can no longer reach once the board has left; so it goes with the move.
-        env.DB.prepare(`DELETE FROM board_members WHERE board_id=? AND role='manager' AND user_id<>?`).bind(boardId, op.actorId),
-        // Not for an admin of the destination, who manages the board there through that role: a seat would outlive it.
-        // A seat is the move's, not a grant, so a row it upgrades loses its granter.
+        // Every other manager seat was earned in the source and follows membership there, which a removal in the source
+        // can no longer reach once the board has left; so it goes with the move. So does the mover's own when they
+        // administer the destination: they manage the board there through that role, and a seat kept beside it would
+        // outlive a later demotion, which takes no seat (ADR 0130).
+        env.DB.prepare(
+          `DELETE FROM board_members WHERE board_id=? AND role='manager'
+              AND (user_id<>? OR EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin'))`,
+        ).bind(boardId, op.actorId, destination, op.actorId),
+        // Nor is one given to an admin of the destination, for the same reason. A seat is the move's, not a grant, so a
+        // row it upgrades loses its granter.
         ...(payload.grantManager
           ? [
               env.DB.prepare(
@@ -788,10 +816,7 @@ function commitStatements(
               ).bind(boardId, op.actorId, destination, op.actorId),
             ]
           : []),
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(
           env,
           `EXISTS(SELECT 1 FROM boards WHERE id=? AND workspace_id=? AND access_mode='restricted' AND access_version=?)
@@ -812,10 +837,7 @@ function commitStatements(
           boardId,
           op.id,
         ),
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=1`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(env, `NOT EXISTS(SELECT 1 FROM boards WHERE id=?) AND ${committed}`, [
           boardId,
           op.id,
@@ -828,12 +850,7 @@ function commitStatements(
       const role = payload.role as string;
       return [
         preparedAck,
-        assertion(
-          env,
-          `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
-           AND EXISTS(SELECT 1 FROM users t WHERE t.id=?)`,
-          [workspaceId, op.actorId, userId],
-        ),
+        authorized,
         // A membership that already exists is left exactly as it is: the add is
         // idempotent, and it never replaces a role the caller did not set.
         env.DB.prepare(
@@ -841,10 +858,7 @@ function commitStatements(
            VALUES(?,?,?,?,?)`,
         ).bind(workspaceId, userId, role, now, now),
         versionBump,
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(
           env,
           `EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?) AND ${committed}`,
@@ -859,12 +873,7 @@ function commitStatements(
       const role = payload.role as string;
       return [
         preparedAck,
-        assertion(
-          env,
-          `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
-           AND EXISTS(SELECT 1 FROM workspace_members t WHERE t.workspace_id=? AND t.user_id=?)`,
-          [workspaceId, op.actorId, workspaceId, userId],
-        ),
+        authorized,
         // A demotion retires the workspace's admin links (ADR 0080): otherwise the demoted
         // admin could leave and rejoin as admin through one they already hold. It runs before
         // the role change so it can see the target is still an admin: setting a member to
@@ -876,14 +885,9 @@ function commitStatements(
                   WHERE workspace_id=? AND role='admin' AND revoked_at IS NULL
                     AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')`,
               ).bind(now, workspaceId, workspaceId, userId),
-              // And the board manager seats they hold on this workspace's boards: a board move grants one to the
-              // source workspace's admin who moved it, and it would keep a Private board open and managed after the role is gone.
-              env.DB.prepare(
-                `DELETE FROM board_members WHERE user_id=? AND role='manager'
-                    AND board_id IN (SELECT id FROM boards WHERE workspace_id=?)
-                    AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='admin')`,
-              ).bind(userId, workspaceId, workspaceId, userId),
-              // And the rows granted back to them through someone they granted, which outlive the role the same way.
+              // And the rows granted back to them through someone they granted, which would outlive the role. A manager
+              // seat stays: no move leaves one with an admin of the board's workspace, so any they hold was earned as a
+              // plain member before a promotion (ADR 0130).
               grantLoopDelete(env, workspaceId, userId, true),
             ]
           : []),
@@ -893,10 +897,7 @@ function commitStatements(
           `UPDATE workspace_members SET role=?,updated_at=? WHERE workspace_id=? AND user_id=?`,
         ).bind(role, now, workspaceId, userId),
         versionBump,
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(
           env,
           `EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role=?) AND ${committed}`,
@@ -910,7 +911,7 @@ function commitStatements(
       const userId = payload.userId as string;
       return [
         preparedAck,
-        assertion(env, REMOVE_AUTHORITY, [workspaceId, op.actorId, userId]),
+        authorized,
         env.DB.prepare(`DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?`).bind(
           workspaceId,
           userId,
@@ -930,10 +931,7 @@ function commitStatements(
           ? [env.DB.prepare(`UPDATE workspace_invites SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL`).bind(now, workspaceId)]
           : []),
         versionBump,
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(env, committed, [op.id]),
         assertion(
           env,
@@ -950,8 +948,7 @@ function commitStatements(
         env.DB.prepare(
           `INSERT OR IGNORE INTO workspace_members(workspace_id,user_id,role,created_at,updated_at)
            SELECT ?,?,wi.role,?,? FROM workspace_invites wi
-            WHERE wi.id=? AND wi.workspace_id=? AND wi.token_hash=? AND wi.revoked_at IS NULL AND wi.expires_at>?
-              AND ${INVITER_IS_ADMIN}`,
+            WHERE wi.id=? AND wi.workspace_id=? AND wi.token_hash=? AND ${LIVE_INVITE}`,
         ).bind(
           workspaceId,
           op.actorId,
@@ -963,10 +960,7 @@ function commitStatements(
           now,
         ),
         versionBump,
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         // The actor now holds the invite's role (or admin): a member who raced in
         // before this batch would otherwise commit as a promotion that never happened.
         assertion(
@@ -982,7 +976,6 @@ function commitStatements(
     case "board-member-remove": {
       const boardId = payload.boardId as string;
       const userId = payload.userId as string;
-      const permissionBinds = [boardId, op.actorId, op.actorId, op.actorId];
       const write =
         op.kind === "board-member-add"
           ? // The granter is recorded, so a removal or demotion can cut a loop of grants that leads back to its target.
@@ -1000,19 +993,10 @@ function commitStatements(
           : `NOT EXISTS(SELECT 1 FROM board_members WHERE board_id=? AND user_id=?)`;
       return [
         preparedAck,
-        assertion(
-          env,
-          `${boardAccessPredicate("?", ops)}${op.kind === "board-member-remove" ? ` AND NOT ${OWNER_IN_WORKSPACE} AND ${managerRemovalGuard(ops)}` : " AND ?<>?"}`,
-          op.kind === "board-member-remove"
-            ? [...permissionBinds, boardId, userId, boardId, userId, ...permissionBinds]
-            : [...permissionBinds, op.actorId, userId],
-        ),
+        authorized,
         write,
         versionBump,
-        env.DB.prepare(
-          `UPDATE access_change_operations SET phase='committed',outcome='committed',result_json=?,updated_at=?
-            WHERE id=? AND phase='preparing' AND effect_started=0`,
-        ).bind(resultJson, now, op.id),
+        markCommitted,
         assertion(env, `${postcondition} AND ${committed}`, [boardId, userId, op.id]),
         versionHeld,
       ];
@@ -1150,7 +1134,11 @@ async function deleteBoardContent(env: Env, payload: Record<string, unknown>): P
   return boardClient(env, payload.boardId as string).deleteBoard(PARTICIPANT_CALL_TIMEOUT_MS);
 }
 
-async function releaseParticipants(env: Env, op: OperationRow): Promise<boolean> {
+/**
+ * Lifts every participant's fence. Like `ensurePrepared`, it asks no participant once the budget has run out and
+ * answers false (still pending), so a foreground request does not wait far past its budget; recovery finishes it.
+ */
+async function releaseParticipants(env: Env, op: OperationRow, budget: Budget): Promise<boolean> {
   const participants = (await loadParticipants(env, op.id)).filter((row) => row.released === 0);
   if (participants.length === 0) return true;
   if (op.kind === "board-delete" && op.outcome === "committed") {
@@ -1166,11 +1154,17 @@ async function releaseParticipants(env: Env, op: OperationRow): Promise<boolean>
       .run();
     return true;
   }
-  const { complete } = await acknowledgeParticipants(env, op.id, participants, "released", (participant) =>
-    boardClient(env, participant.boardId).releaseAccess(
-      { operationId: op.id, generation: participant.nextVersion },
-      PARTICIPANT_CALL_TIMEOUT_MS,
-    ),
+  const { complete } = await acknowledgeParticipants(
+    env,
+    op.id,
+    participants,
+    "released",
+    async (participant) =>
+      !budget.expired &&
+      (await boardClient(env, participant.boardId).releaseAccess(
+        { operationId: op.id, generation: participant.nextVersion },
+        PARTICIPANT_CALL_TIMEOUT_MS,
+      )),
   );
   return complete;
 }
@@ -1382,7 +1376,7 @@ async function driveOperation(
   if (phase === "committed" || phase === "aborted") {
     const current = await readOperation(env, op.id);
     if (!current) return pendingOf(phase, op.id);
-    if (!(await releaseParticipants(env, current))) return pendingOf(phase, op.id);
+    if (!(await releaseParticipants(env, current, budget))) return pendingOf(phase, op.id);
     await completeOperation(env, current);
     phase = "completed";
   }
@@ -1468,100 +1462,6 @@ function journalOperationWithCapture(
 }
 
 /**
- * The actor's authority for this attempt, re-asserted inside the reservation
- * transaction. The routes check the same authority before calling, but their read
- * happens outside the lock: only here does it still hold while the scopes are held.
- */
-function authorityAssertions(
-  env: Env,
-  actor: SessionUser,
-  kind: AccessChangeKind,
-  payload: Record<string, unknown>,
-): D1PreparedStatement[] {
-  const ops = isAdminEmail(env, actor.email) ? 1 : 0;
-  const workspaceId = payload.workspaceId as string;
-  const boardId = payload.boardId as string;
-  const boardPermission = boardAccessPredicate("?", ops);
-  const boardManagement = boardManagementPredicate("?", ops);
-  switch (kind) {
-    case "workspace-member-add":
-      // The manager predicate and the existence of the target account are
-      // re-asserted while the workspace scope is held. The scope row itself is the
-      // workspace's transition lock: its primary key is what makes a reservation on
-      // an already-locked workspace fail, exactly as the settings route reads it.
-      return [
-        assertion(
-          env,
-          `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
-           AND EXISTS(SELECT 1 FROM users t WHERE t.id=?)`,
-          [workspaceId, actor.id, payload.userId as string],
-        ),
-      ];
-    case "workspace-member-role":
-      return [
-        assertion(
-          env,
-          `EXISTS(SELECT 1 FROM workspace_members x WHERE x.workspace_id=? AND x.user_id=? AND x.role='admin')
-           AND EXISTS(SELECT 1 FROM workspace_members t WHERE t.workspace_id=? AND t.user_id=?)`,
-          [workspaceId, actor.id, workspaceId, payload.userId as string],
-        ),
-      ];
-    case "workspace-member-remove":
-      return [
-        assertion(env, REMOVE_AUTHORITY, [workspaceId, actor.id, payload.userId as string]),
-      ];
-    case "workspace-invite-accept":
-      return [
-        assertion(
-          env,
-          `EXISTS(SELECT 1 FROM workspace_invites wi WHERE wi.id=? AND wi.workspace_id=? AND wi.token_hash=?
-              AND wi.revoked_at IS NULL AND wi.expires_at>? AND ${INVITER_IS_ADMIN})`,
-          [
-            payload.inviteId as string,
-            workspaceId,
-            payload.inviteHash as string,
-            Date.now(),
-          ],
-        ),
-      ];
-    case "board-move":
-      return [
-        assertion(
-          env,
-          `${boardManagement} AND EXISTS(SELECT 1 FROM workspace_members d WHERE d.workspace_id=? AND d.user_id=?)`,
-          [
-            boardId,
-            actor.id,
-            actor.id,
-            actor.id,
-            payload.destinationWorkspaceId as string,
-            actor.id,
-          ],
-        ),
-      ];
-    case "board-delete":
-      return [
-        assertion(env, boardManagement, [boardId, actor.id, actor.id, actor.id]),
-      ];
-    case "board-member-add":
-      // Nobody grants themselves a row: it would outlive the workspace access that let them open the board.
-      return [
-        assertion(env, `${boardPermission} AND ?<>?`, [boardId, actor.id, actor.id, actor.id, actor.id, payload.userId as string]),
-      ];
-    case "board-member-remove":
-      // Removing a grant the target does not hold is an idempotent success, not a
-      // policy change: the postcondition the commit checks is already true.
-      return [
-        assertion(
-          env,
-          `${boardPermission} AND NOT ${OWNER_IN_WORKSPACE} AND ${managerRemovalGuard(ops)}`,
-          [boardId, actor.id, actor.id, actor.id, boardId, payload.userId as string, boardId, payload.userId as string, boardId, actor.id, actor.id, actor.id],
-        ),
-      ];
-  }
-}
-
-/**
  * Reserves an attempt in one guarded transaction: locks every workspace scope,
  * fences and materializes its boards, re-asserts the actor's authority, and
  * journals the attempt together with its recipient snapshot. The trailing
@@ -1584,6 +1484,7 @@ async function reserveOperation(
     (id): id is string => typeof id === "string" && id.length > 0,
   );
   const boards = input.boards ?? [];
+  const authority = authorityPredicate(input.kind, actor.id, payload, isAdminEmail(env, actor.email) ? 1 : 0);
   const inheritedWorkspaceIds = input.inheritWorkspaceBoards ? input.workspaceIds : [];
   const participantInsert = (where: string) =>
     `INSERT INTO access_change_boards(operation_id,board_id,expected_version,next_version,prepared,released)
@@ -1642,7 +1543,7 @@ async function reserveOperation(
         [input.operationId, workspaceId, workspaceId],
       ),
     ),
-    ...authorityAssertions(env, actor, input.kind, payload),
+    assertion(env, authority.sql, authority.binds),
     journalOperationWithCapture(
       env,
       input.operationId,
@@ -1726,6 +1627,21 @@ export async function runAccessChange(
   )
     throw new AccessChangeConflict();
   return driveOperation(env, operation, Budget.foreground());
+}
+
+/**
+ * A policy route's answer to an attempt, run now or replayed from the journal: 202 with the envelope while it is
+ * still running, the route's refusal for an abort, its success for a commit. Generic over the two, so each route's
+ * RPC client still sees the literal responses that route gives.
+ */
+export function answerAttempt<Refusal, Success>(
+  c: Context<AppEnv>,
+  attempt: AccessChangeResult | AccessChangePending,
+  refused: (reason: unknown) => Refusal,
+  succeeded: (attempt: AccessChangeResult) => Success,
+) {
+  if (attempt.state !== "completed") return c.json(attempt, 202);
+  return attempt.outcome === "aborted" ? refused(attempt.result) : succeeded(attempt);
 }
 
 export const OperationIdSchema = z.string().uuid();

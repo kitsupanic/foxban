@@ -59,7 +59,8 @@
     // GITHUB_APP_ENCRYPTION_KEY is a secret too: scripts/deploy.mjs generates it
     // once and never overwrites it. It seals the instance GitHub App's secrets in D1.
   },
-  // Thirty password attempts per minute per IP (an IPv6 client by its /48): a team behind one office address
+  // Thirty password attempts per minute per IP (an IPv6 client by its /48), counted per Cloudflare
+  // location, which one address rarely leaves: a team behind one office address
   // shares it, so it is sized for a room of people, not one; guessing at a single
   // account is held by the per-account limit below. The same binding also keys the
   // per-user email lookups and access changes. Two instances on one account need
@@ -70,10 +71,17 @@
       "namespace_id": "1001",
       "simple": { "limit": 30, "period": 60 }
     },
-    // Password attempts per account (keyed by email), across all IPs. Each address bucket
-    // (an IPv4 address or an IPv6 /48) is capped at 30 above, so it takes four separate
-    // buckets to fill this and lock the account out; an attacker with four or more
-    // networks still can. It stays a cap, so guessing spread across addresses is held too.
+    // Password attempts per account (keyed by email), across all IPs. Like every rate
+    // limiting binding it counts per Cloudflare location, so an attacker spread over N
+    // locations gets N×100 a minute from it: it is the cheap first gate. The cap that holds
+    // everywhere is the count of password checks per account in D1, also 100 a minute, taken
+    // before each check (`password_attempts`, ADR 0129). Each address bucket (an IPv4 address
+    // or an IPv6 /48) is capped at 30 above, so it takes four separate buckets to fill either;
+    // a full D1 count locks the account out in every location for the rest of the minute, and
+    // an attacker with four or more networks still can fill it. Each attempt past the per-IP
+    // limit is a D1 row write (two with its prune), so a few buckets guessing around the clock
+    // can use up the Workers Free plan's 100,000 a day. They stay caps, so guessing spread
+    // across addresses is held too.
     {
       "name": "ACCOUNT_RATE_LIMITER",
       "namespace_id": "1002",

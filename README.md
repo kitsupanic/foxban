@@ -26,7 +26,7 @@ foxban is a Kanban board that you run on your own Cloudflare account. When a tea
 
 ## What you need
 
-- A Cloudflare account. The free plan works.
+- A Cloudflare account. The free plan works. One catch: someone who keeps guessing passwords from a few networks can use up its daily database writes, and then nobody can sign in until midnight UTC.
 - R2 turned on in that account. R2 is free for small use, but Cloudflare asks you to add a payment method and start a $0 R2 plan first.
 - To deploy from your own computer, you also need [Node.js](https://nodejs.org) 22 or newer and [pnpm](https://pnpm.io).
 

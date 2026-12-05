@@ -2,7 +2,7 @@ import type { BoardAccessMode, BoardCapabilities, BoardColor, BoardIcon, Workspa
 import { createMiddleware } from "hono/factory";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Context } from "hono";
-import { GITHUB_FETCH_TIMEOUT_MS, GITHUB_LOGIN_RE } from "./github";
+import { GITHUB_FETCH_TIMEOUT_MS, GITHUB_LOGIN_RE, githubFetch } from "./github";
 import { boardClient } from "./board-client";
 import { base64Url, fromBase64, toBase64 } from "./base64url";
 import { REVOKE_SESSIONS_PATH, type SessionRevocation } from "./session-revocation";
@@ -351,21 +351,12 @@ export async function fetchGitHubUser(
     // never the secret or the sign-in code.
     if (typeof error === "string") console.warn(`GitHub refused the sign-in code exchange: ${error.slice(0, 64)}`);
     if (!access_token) return null;
-    const headers = {
-      Authorization: `Bearer ${access_token}`,
-      Accept: "application/vnd.github+json",
-      // GitHub's API rejects requests without a User-Agent.
-      "User-Agent": "foxban",
-    };
-    const userResponse = await fetch(`${env.GITHUB_API_BASE}/user`, { headers, signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) });
-    if (!userResponse.ok) return null;
-    const { id, login } = (await userResponse.json()) as { id?: unknown; login?: unknown };
+    // Any failure throws into the catch below, which answers null.
+    const { id, login } = await githubFetch<{ id?: unknown; login?: unknown }>(`${env.GITHUB_API_BASE}/user`, { token: access_token });
     if (typeof login !== "string" || !GITHUB_LOGIN_RE.test(login) || !Number.isSafeInteger(id) || (id as number) <= 0) return null;
     const verifiedEmails = async () => {
       try {
-        const response = await fetch(`${env.GITHUB_API_BASE}/user/emails`, { headers, signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) });
-        if (!response.ok) return null;
-        const list = (await response.json()) as unknown;
+        const list = await githubFetch<unknown>(`${env.GITHUB_API_BASE}/user/emails`, { token: access_token });
         if (!Array.isArray(list)) return null;
         const verified = list.filter(
           (item): item is { email: string; primary?: unknown } =>
@@ -873,25 +864,83 @@ export function underIpLimit(c: Context<AppEnv>): Promise<boolean> {
 }
 
 /**
- * Caps password attempts on one account across every IP (`ACCOUNT_RATE_LIMITER`, 100 a minute). At 30 a minute per
- * address bucket (an IPv4 address or an IPv6 /48) it takes four separate buckets to fill it and lock the owner out of
- * login, email and password change and credential issuing; an attacker with four or more networks still can. A
- * mitigation: the limit also caps guessing spread across addresses. Login, email change and password change share it.
+ * Caps password attempts on one account across every IP (`ACCOUNT_RATE_LIMITER`, 100 a minute). The binding counts
+ * per Cloudflare location, so an attacker spread over N locations gets N×100 a minute from it: it is the cheap first
+ * gate, and the cap that holds everywhere is `reservePasswordAttempt`, attempts counted in D1 (ADR 0129). At 30 a
+ * minute per address bucket (an IPv4 address or an IPv6 /48) it takes four separate buckets to fill either; filling the
+ * D1 count locks the owner out of login, email and password change, GitHub linking and credential issuing in every
+ * location for the rest of the minute, and an attacker with four or more networks can fill it. A mitigation: the limit
+ * also caps guessing spread across addresses. Those routes share it, and so do a GitHub reauthorization and a GitHub
+ * disconnect, which check no password.
  */
 export function underAccountLimit(c: Context<AppEnv>, email: string): Promise<boolean> {
   return underAuthLimit(c, `account:${email.trim().toLowerCase()}`, c.env.ACCOUNT_RATE_LIMITER);
 }
 
+/** Password checks one account may have in a window, counted in D1 across every location (ADR 0129). */
+export const PASSWORD_ATTEMPT_CAP = 100;
+/** An attempt window: fixed, begun by the first attempt after the previous window is over. */
+const PASSWORD_ATTEMPT_WINDOW_MS = 60_000;
+/**
+ * The most finished windows one `pruneLoginFailures` pass deletes. It runs from the minute cron, and one address can
+ * add at most 30 rows a minute, so this keeps up with over thirty attacking addresses. A backlog drains over passes.
+ */
+const PASSWORD_ATTEMPT_PRUNE_BATCH = 1_000;
+
+/** The `password_attempts` key of `email`'s account: the hash of the normalised address, so no string a client sends is stored. */
+function passwordAttemptKey(email: string): Promise<string> {
+  return sha256Hex(email.trim().toLowerCase());
+}
+
+/**
+ * The global cap on password checks (ADR 0129): counts one attempt on `email`'s account and answers false once the
+ * current window holds more than `PASSWORD_ATTEMPT_CAP`, and the caller answers 429 without checking the password. Call
+ * it after `underAccountLimit`, right before the check, whatever the check then finds. One statement that adds to the
+ * count and returns it, so concurrent attempts each take their own place under the cap and a burst cannot pass it: it
+ * starts a window at the first attempt, adds to a current one, and starts a new one in place of one that is over. A
+ * refused attempt is counted too (it is the same statement), which keeps the window where it began. An address with no
+ * account is counted like any other, so neither the answer nor its timing says which accounts exist. Not skipped for
+ * local requests, unlike the bindings: it is one write, and no dev loop checks a password 100 times a minute.
+ */
+export async function reservePasswordAttempt(env: Env, email: string, now = Date.now()): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `INSERT INTO password_attempts (key_hash, window_start, attempts) VALUES (?1, ?2, 1)
+     ON CONFLICT (key_hash) DO UPDATE SET
+       attempts = CASE WHEN window_start > ?3 THEN attempts + 1 ELSE 1 END,
+       window_start = CASE WHEN window_start > ?3 THEN window_start ELSE ?2 END
+     RETURNING attempts`,
+  )
+    .bind(await passwordAttemptKey(email), now, now - PASSWORD_ATTEMPT_WINDOW_MS)
+    .first<{ attempts: number }>();
+  return row !== null && row.attempts <= PASSWORD_ATTEMPT_CAP;
+}
+
+/**
+ * Deletes up to `PASSWORD_ATTEMPT_PRUNE_BATCH` rows whose window is over, for the cron. A row past its window refuses
+ * nothing and the next attempt starts over in it, so deleting one changes no answer; it only keeps every address ever
+ * tried from staying in the table.
+ */
+export async function pruneLoginFailures(env: Env, now = Date.now()): Promise<void> {
+  await env.DB.prepare(
+    `DELETE FROM password_attempts WHERE key_hash IN
+       (SELECT key_hash FROM password_attempts WHERE window_start <= ? LIMIT ${PASSWORD_ATTEMPT_PRUNE_BATCH})`,
+  )
+    .bind(now - PASSWORD_ATTEMPT_WINDOW_MS)
+    .run();
+}
+
 /**
  * The step-up before a credential-granting action: one account-limit attempt, then the current password if the
- * account has one (a password-less account has nothing to prove, ADR 0081). The refusal to answer, or the stored hash it
- * checked, which the caller's write asserts again so a password change in between wins.
+ * account has one (a password-less account has nothing to prove, ADR 0081), under the global cap on password checks
+ * (ADR 0129). The refusal to answer, or the stored hash it checked, which the caller's write asserts again so a
+ * password change in between wins.
  */
 export async function requireCurrentPassword(c: Context<AppEnv>, user: SessionUser, currentPassword: string | undefined) {
   if (!(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
   if (!user.hasPassword) return NO_PASSWORD_HASH;
-  const verifiedHash = currentPassword === undefined ? null : await verifyUserPassword(c.env, user.id, currentPassword);
-  return verifiedHash ?? c.json({ error: "invalid credentials" } as const, 401);
+  if (currentPassword === undefined) return c.json({ error: "invalid credentials" } as const, 401);
+  if (!(await reservePasswordAttempt(c.env, user.email))) return c.json({ error: "too many requests" } as const, 429);
+  return (await verifyUserPassword(c.env, user.id, currentPassword)) ?? c.json({ error: "invalid credentials" } as const, 401);
 }
 
 /**

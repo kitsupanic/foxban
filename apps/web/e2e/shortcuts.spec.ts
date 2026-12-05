@@ -404,6 +404,8 @@ test("an uncertain creation recovers through the connection Retry", async ({ pag
     ws.onMessage((message) => server.send(message));
   });
 
+  // Faked before the board loads (it still runs at real speed), so the reconnect give-up window can be jumped.
+  await page.clock.install();
   await openBoard(page, "creation-terminal");
   const todo = columnByTitle(page, "Todo");
   await todo.getByRole("button", { name: "Add card", exact: true }).click();
@@ -414,7 +416,13 @@ test("an uncertain creation recovers through the connection Retry", async ({ pag
 
   transportDown = true;
   await openSocket?.close();
-  await expect(dialog.getByText("Could not connect.")).toBeVisible({ timeout: 40_000 });
+  // The loop stops only once three or more failures outlast the 30 s window (ADR 0131): jump the
+  // clock until it has, each jump firing the retry then scheduled.
+  const couldNotConnect = dialog.getByText("Could not connect.");
+  await expect(async () => {
+    await page.clock.fastForward(12_000);
+    await expect(couldNotConnect).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
 
   // Terminal failure must not strand the reader: the transport retry stays usable
   // while the submitted values stay locked.

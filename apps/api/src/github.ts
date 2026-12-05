@@ -136,7 +136,7 @@ const PULL_REQUEST_LIST_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * Executes a GitHub REST API request with standard headers and bounded JSON parsing.
  */
-async function githubFetch<T>(
+export async function githubFetch<T>(
   url: string,
   options: {
     method?: string;
@@ -263,12 +263,37 @@ export async function getAppOwner(apiBase: string, appId: string, privateKeyPem:
   return data.owner?.login ? { login: data.owner.login, isOrganization: data.owner.type === "Organization" } : null;
 }
 
+/**
+ * The App's installation on its owner's account, asked for directly with the App JWT (`GET /orgs/{org}/installation`,
+ * or `/users/{user}/installation`): an account holds at most one, and the paged list of every installation can be cut
+ * short for a public App. Null when the owner has not installed it (GitHub answers 404).
+ */
+export async function getOwnerInstallation(
+  apiBase: string,
+  appId: string,
+  privateKeyPem: string,
+  owner: { login: string; isOrganization: boolean },
+): Promise<{ id: number; suspended: boolean } | null> {
+  const jwt = await createGitHubAppJwt(appId, privateKeyPem);
+  try {
+    const item = await githubFetch<{ id: number; suspended_at?: string | null }>(
+      `${apiBase}/${owner.isOrganization ? "orgs" : "users"}/${encodeURIComponent(owner.login)}/installation`,
+      { token: jwt },
+    );
+    return { id: item.id, suspended: Boolean(item.suspended_at) };
+  } catch (err) {
+    if (err instanceof GitHubApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 const INSTALLATIONS_PAGE_SIZE = 100;
 const MAX_INSTALLATION_PAGES = 10;
 
 /**
  * `GET /app/installations` with the App JWT: every account the App is installed on, suspended ones flagged.
- * `truncated` is true when the page cap stopped the read, so the list may be missing accounts.
+ * `truncated` is true when the page cap stopped the read, so the list may be missing accounts. Only for reporting
+ * the other accounts: the owner's installation is read with `getOwnerInstallation`, which no cap cuts short.
  */
 export async function listAppInstallations(
   apiBase: string,

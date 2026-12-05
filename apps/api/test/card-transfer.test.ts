@@ -6,6 +6,7 @@ import {
   MAX_TRANSFER_ATTACHMENT_BYTES,
   MAX_TRANSFER_ATTACHMENTS,
   MAX_TRANSFER_BUNDLE_CHARS,
+  MISSING_ATTACHMENT_FILE,
   run,
   settle,
   type DestinationParticipant,
@@ -33,7 +34,7 @@ const bundle = () =>
 type Step =
   | "receipt" | "columns" | "prepare" | "bounds" | "stage" | "copy" | "import" | "finalize" | "release" | "abort"
   | "sourceLinks" | "destinationLinks" | "writePullRequest" | "writeBranch";
-type Answer = Reply<any> | "throw" | boolean | object | null;
+type Answer = Reply<any> | "throw" | "missing" | boolean | object | null;
 const noLinks = { pullRequests: [], branches: [] };
 const r = (status: number, body: object = {}): Reply<any> => ({ status, body });
 
@@ -117,6 +118,8 @@ describe("CardTransfer.run", () => {
     { name: "stage: access changing", inject: { stage: r(503, { code: "access_change_pending" }) }, outcome: refused(503, "Board access is changing. Please retry.", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
     { name: "stage: forbidden", inject: { stage: r(403) }, outcome: refused(403, "forbidden", TRANSFER_TERMINAL_CODE), calls: [...compensated("stage"), "release"] },
     { name: "copy fails: fence and release", inject: { copy: false }, outcome: refused(500, "could not transfer attachments", TRANSFER_TERMINAL_CODE), calls: [...compensated("copy"), "release"] },
+    // No retry brings a deleted file back: a 409 that says what to do, not a 500 that reads as temporary.
+    { name: "copy finds the source file missing: refused for good", inject: { copy: "missing" }, outcome: refused(409, MISSING_ATTACHMENT_FILE, TRANSFER_TERMINAL_CODE), calls: [...compensated("copy"), "release"] },
 
     // Bundle bounds: refused before anything is staged, and the lock released
     {

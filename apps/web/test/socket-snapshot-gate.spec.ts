@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Card, ClientMessage, ServerMessage } from "@foxban/shared";
+import { RECONNECT_GIVE_UP_MS } from "../src/lib/access-attempt";
 import type { BoardState } from "../src/lib/apply-mutation";
 import type { MutationSettledStatus } from "../src/lib/socket";
 
@@ -280,12 +281,19 @@ test("a resync does not wait for a dead socket's close: it reconnects at once an
   const reconnected = FakeSocket.last!;
   expect(reconnected).not.toBe(ws);
 
-  // The resync was free: two transport failures in a row still retry (the third would stop).
+  // The resync was free: two transport failures in a row still retry, even past the reconnect window
+  // (a third, past it, would stop).
   await act(async () => reconnected.onclose?.({ code: 1006 }));
   await wait(600);
   const again = FakeSocket.last!;
   expect(again).not.toBe(reconnected);
-  await act(async () => again.onclose?.({ code: 1006 }));
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + RECONNECT_GIVE_UP_MS;
+    await act(async () => again.onclose?.({ code: 1006 }));
+  } finally {
+    Date.now = realNow;
+  }
   await wait(1_100);
   expect(FakeSocket.last).not.toBe(again);
   expect(socket.current!.handshakeFailed).toBe(false);

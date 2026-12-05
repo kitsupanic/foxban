@@ -1,4 +1,5 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
+import { REALTIME_PROTOCOL_VERSION } from "@foxban/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, PASSWORD, cookieOf, request } from "./http-kit";
@@ -45,6 +46,22 @@ describe("CSRF origin check", () => {
     const { cookie } = await admin();
     const upgrade = await SELF.fetch(`${ORIGIN}/presence/ws`, { headers: { cookie, upgrade: "websocket", origin: "https://sibling.foxban.test" } });
     expect(upgrade.status).toBe(403);
+  });
+
+  it("refuses a board socket upgrade from another origin, before any route runs", async () => {
+    const { cookie } = await admin();
+    const workspaceId = await firstWorkspaceId(cookie);
+    const board = await (await request("/boards", "POST", { name: "Socket", key: `S${crypto.randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`, workspaceId }, cookie)).json<{ id: string }>();
+    const upgrade = await SELF.fetch(`${ORIGIN}/boards/${board.id}/ws?realtimeVersion=${REALTIME_PROTOCOL_VERSION}`, { headers: { cookie, Upgrade: "WebSocket", origin: "https://sibling.foxban.test" } });
+    expect(upgrade.status).toBe(403);
+    expect(await upgrade.json()).toEqual({ error: "cross-origin request refused" });
+    // Signed out, the origin is refused first too: no route (and no auth check) runs for it.
+    expect((await SELF.fetch(`${ORIGIN}/boards/${board.id}/ws`, { headers: { upgrade: "websocket", origin: "https://sibling.foxban.test" } })).status).toBe(403);
+    // The same upgrade from the app's own origin opens.
+    const same = await SELF.fetch(`${ORIGIN}/boards/${board.id}/ws?realtimeVersion=${REALTIME_PROTOCOL_VERSION}`, { headers: { cookie, upgrade: "websocket", origin: ORIGIN } });
+    expect(same.status).toBe(101);
+    same.webSocket?.accept();
+    same.webSocket?.close();
   });
 });
 

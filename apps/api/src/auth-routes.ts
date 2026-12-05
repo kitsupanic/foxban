@@ -19,6 +19,7 @@ import {
   requestSessionHash,
   requireAuth,
   requireCurrentPassword,
+  reservePasswordAttempt,
   sha256Hex,
   signUpWithGitHub,
   startSession,
@@ -245,8 +246,12 @@ export const authRouter = new Hono<AppEnv>()
   })
   .post("/auth/login", rateLimitAuth, zValidator("json", LoginSchema), async (c) => {
     const { email, password } = c.req.valid("json");
-    // The per-IP limit alone lets many addresses guess one account's password together.
-    if (!(await underAccountLimit(c, email))) return c.json({ error: "too many requests" } as const, 429);
+    // The per-IP limit alone lets many addresses guess one account's password together. The binding is the cheap
+    // per-location gate; the attempt counted in D1 before the check holds the cap across locations (ADR 0129), for an
+    // unknown email too, so its 429 does not say which accounts exist either.
+    if (!(await underAccountLimit(c, email)) || !(await reservePasswordAttempt(c.env, email))) {
+      return c.json({ error: "too many requests" } as const, 429);
+    }
     const row = await c.env.DB.prepare(`SELECT ${SESSION_USER_COLS}, password_hash AS passwordHash FROM users WHERE email = ?`)
       .bind(email)
       .first<SessionUserRow & { passwordHash: string }>();
@@ -282,6 +287,7 @@ export const authRouter = new Hono<AppEnv>()
       // Current password must be verified before any admin or duplicate inspection,
       // so an invalid password cannot be used to probe whether an address is taken
       // or configured as an admin.
+      if (!(await reservePasswordAttempt(c.env, user.email))) return c.json({ error: "too many requests" } as const, 429);
       const verifiedHash = await verifyUserPassword(c.env, user.id, currentPassword);
       if (!verifiedHash) {
         return c.json({ error: "invalid credentials" }, 401);
@@ -349,6 +355,10 @@ export const authRouter = new Hono<AppEnv>()
       // The compare-and-set against the marker lets only one first password win. Anything else must present the current one.
       const unconfirmed = await refuseWithoutGitHubReauth(c, user, sessionHash);
       if (unconfirmed) return unconfirmed;
+      // Only a password that is checked is counted against the cap on password checks (ADR 0129), before the check.
+      if (user.hasPassword && currentPassword !== undefined && !(await reservePasswordAttempt(c.env, user.email))) {
+        return c.json({ error: "too many requests" } as const, 429);
+      }
       const verifiedHash = user.hasPassword
         ? currentPassword === undefined ? null : await verifyUserPassword(c.env, user.id, currentPassword)
         : NO_PASSWORD_HASH;
@@ -512,6 +522,7 @@ export const authRouter = new Hono<AppEnv>()
   })
   // Signing in with the instance GitHub App (ADR 0065): public, so the callback is rate limited per IP like login; the start only reads the App summary and redirects, so it is not.
   // A script sets its own state cookie, so the cookie does not bound the callback: each junk request would cost a D1 read, decrypts and a POST to GitHub.
+  // The limit is spent only once the query's state matches the cookie, since a mismatch stops before any of that.
   // Both are full-page navigations, so every outcome, the limit included, is a redirect to /login, where `?github=` carries the reason.
   // `?invite=` is the signup page's link: an unknown GitHub account may sign up with it (ADR 0065).
   // `?workspaceInvite=<workspaceId>.<token>` is the login or signup page's pending workspace invitation: the person lands on its join page once signed in.
@@ -545,9 +556,13 @@ export const authRouter = new Hono<AppEnv>()
       );
     };
     const signedIn = () => c.redirect(joining ? `${origin}/join-workspace/${joining[1]}#invite=${joining[2]}` : `${origin}/`);
-    // Its own reason, so people behind one busy office address are told to wait rather than that GitHub failed.
-    if (!(await underIpLimit(c))) return fail("rate-limited");
+    // A state that does not match costs nothing past this line, so it spends no limit: any site can load this URL (as an
+    // image, say), and that must not use up the per-address sign-in limit of everyone behind the visitor's address.
     if (!state || !expected || state !== expected) return fail();
+    // A matching pair still spends it (a script sets its own state cookie), before the flow cookies are taken, so a
+    // rate-limited callback leaves the sign-in to retry. Its own reason, so people behind one busy office address are
+    // told to wait rather than that GitHub failed.
+    if (!(await underIpLimit(c))) return fail("rate-limited");
     // The state matched: this callback spends the flow, whatever comes of the rest.
     for (const name of [GITHUB_LOGIN_STATE_COOKIE, GITHUB_LOGIN_INVITE_COOKIE, GITHUB_LOGIN_WORKSPACE_INVITE_COOKIE]) takeFlowCookie(c, name);
     // GitHub sends `error=access_denied` when the person presses Cancel on its approval page.

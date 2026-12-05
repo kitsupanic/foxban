@@ -14,8 +14,10 @@ import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
   readAccessAttempt,
+  RECONNECT_GIVE_UP_MS,
   requestAccessChange,
   resetAccessAttempts,
+  type AccessProbe,
 } from "../src/lib/access-attempt";
 import { boardPrivateCacheKeys, clearBoardAccessCaches } from "../src/lib/board-cache";
 
@@ -259,11 +261,36 @@ test("a server refusal clears the attempt while a transport failure keeps it rec
 /** A random source that makes the jitter factor exactly 1. */
 const noJitter = () => 0.5;
 
+/** What a socket keeps between closes: each plan is fed back in, as `useBoardSocket` and `usePresenceSocket` do. */
+type ReconnectLoop = { attempt: number; failures: number; failingSince: number; inTransition: boolean };
+const freshLoop = (inTransition = false): ReconnectLoop => ({ attempt: 0, failures: 0, failingSince: 0, inTransition });
+
+/** One close at `now` (ms on the socket's clock), with the plan threaded back into `loop`. */
+function closeAt(loop: ReconnectLoop, now: number, code = 1006, probe: AccessProbe = "ready", random = noJitter) {
+  const plan = planBoardReconnect({ code, probe, now, ...loop }, random);
+  Object.assign(loop, { attempt: plan.attempt, failures: plan.failures, failingSince: plan.failingSince, inTransition: plan.inTransition });
+  return plan;
+}
+
+/** Closes every reconnect at once, the moment its retry fires (a server that never answers), from `start` until the loop stops. */
+function failUntilStopped(loop: ReconnectLoop, start: number, random = noJitter) {
+  const delays: number[] = [];
+  let now = start;
+  for (let close = 0; close < 50; close += 1) {
+    const plan = closeAt(loop, now, 1006, "ready", random);
+    if (plan.delayMs === null) return { delays, stoppedAt: now };
+    delays.push(plan.delayMs);
+    now += plan.delayMs;
+  }
+  throw new Error("the reconnect loop never stopped");
+}
+
 test("reconnect delays are jittered between half and one and a half times the base delay", () => {
+  const at = { failingSince: 0, now: 0 };
   const cases = [
-    { input: { code: 1006, attempt: 2, failures: 0, inTransition: false, probe: "ready" as const }, base: 2000 },
-    { input: { code: 4010, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const }, base: ACCESS_ATTEMPT_POLL_MS },
-    { input: { code: BOARD_AUTHORED_RESYNC_CLOSE, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const }, base: 500 },
+    { input: { code: 1006, attempt: 2, failures: 0, inTransition: false, probe: "ready" as const, ...at }, base: 2000 },
+    { input: { code: 4010, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const, ...at }, base: ACCESS_ATTEMPT_POLL_MS },
+    { input: { code: BOARD_AUTHORED_RESYNC_CLOSE, attempt: 0, failures: 0, inTransition: false, probe: "ready" as const, ...at }, base: 500 },
   ];
   for (const { input, base } of cases) {
     expect(planBoardReconnect(input, () => 0).delayMs).toBe(base * 0.5);
@@ -277,94 +304,107 @@ test("reconnect delays are jittered between half and one and a half times the ba
 });
 
 test("a pending access change never consumes the transport failure budget", () => {
-  let attempt = 0;
-  let failures = 0;
-  let inTransition = false;
-  for (let close = 0; close < 8; close += 1) {
-    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe: "pending" }, noJitter);
+  const loop = freshLoop();
+  // Well past the window: a transition is free however long it lasts.
+  for (let close = 0; close < 30; close += 1) {
+    const plan = closeAt(loop, close * ACCESS_ATTEMPT_POLL_MS, 1006, "pending");
     expect(plan.mode).toBe("transition");
     expect(plan.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
     expect(plan.failures).toBe(0);
-    ({ attempt, failures, inTransition } = plan);
   }
 });
 
 test("4010 enters transition and a later successful read restores the ordinary budget", () => {
-  const closed = planBoardReconnect({ code: 4010, attempt: 0, failures: 2, inTransition: false, probe: "ready" }, noJitter);
+  const loop = { ...freshLoop(), failures: 2 };
+  const closed = closeAt(loop, 0, 4010);
   expect(closed).toMatchObject({ mode: "transition", inTransition: true, failures: 0 });
   expect(closed.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
 
   // The metadata read succeeded after the transition began: this is a real
   // transport failure again, so the unsynchronized-failure budget applies.
-  const first = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "ready" }, noJitter);
-  expect(first).toMatchObject({ mode: "transport", inTransition: false, failures: 1 });
+  const first = closeAt(loop, 2_000);
+  expect(first).toMatchObject({ mode: "transport", inTransition: false, failures: 1, failingSince: 2_000 });
   expect(first.delayMs).toBe(500);
-
-  const second = planBoardReconnect({ code: 1006, attempt: 1, failures: 1, inTransition: false, probe: "ready" });
-  expect(second).toMatchObject({ mode: "transport", failures: 2 });
-
-  const third = planBoardReconnect({ code: 1006, attempt: 2, failures: 2, inTransition: false, probe: "ready" });
-  expect(third).toMatchObject({ mode: "stopped", delayMs: null });
+  expect(closeAt(loop, 2_500)).toMatchObject({ mode: "transport", failures: 2 });
+  expect(closeAt(loop, 3_500)).toMatchObject({ mode: "transport", failures: 3 });
+  expect(closeAt(loop, 2_000 + RECONNECT_GIVE_UP_MS)).toMatchObject({ mode: "stopped", delayMs: null });
 });
 
 test("a stale metadata read cannot claim the board is ready during a transition", () => {
   // "unknown" means no read has landed since the transition began, so the close
   // is still a transition close rather than a transport one.
-  const plan = planBoardReconnect({ code: 1006, attempt: 0, failures: 0, inTransition: true, probe: "unknown" }, noJitter);
+  const plan = closeAt(freshLoop(true), 0, 1006, "unknown");
   expect(plan).toMatchObject({ mode: "transition", inTransition: true });
   expect(plan.delayMs).toBe(ACCESS_ATTEMPT_POLL_MS);
 });
 
-test("a transition no read ever confirms (offline) stops polling once the budget runs out", () => {
+test("a transition no read ever confirms (offline) is charged, then retried as a transport failure until the window passes", () => {
   // The metadata read never lands while the network is down, so the probe stays
-  // "unknown"; polling every 2s forever is what this prevents.
-  let attempt = 0;
-  let failures = 0;
-  let inTransition = true;
-  const modes: string[] = [];
-  for (let close = 0; close < 3; close += 1) {
-    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe: "unknown" });
-    modes.push(plan.mode);
-    ({ attempt, failures, inTransition } = plan);
-  }
-  expect(modes).toEqual(["transition", "transition", "stopped"]);
-  expect(inTransition).toBe(false);
+  // "unknown"; polling every 2s forever is what the charge prevents.
+  const loop = freshLoop(true);
+  const modes = [0, 2_000, 4_000].map((now) => closeAt(loop, now, 1006, "unknown").mode);
+  // The budget is spent within seconds, but a short loss is not a refusal: it keeps reconnecting.
+  expect(modes).toEqual(["transition", "transition", "transport"]);
+  expect(loop.inTransition).toBe(false);
+  expect(closeAt(loop, RECONNECT_GIVE_UP_MS, 1006, "unknown")).toMatchObject({ mode: "stopped", delayMs: null });
 
   // A confirmed pending change in between resets the budget, so a genuine one never runs out.
-  ({ attempt, failures, inTransition } = { attempt: 0, failures: 0, inTransition: true });
-  for (const probe of ["unknown", "unknown", "pending", "unknown", "unknown", "pending", "unknown", "unknown"] as const) {
-    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition, probe });
-    expect(plan.mode).toBe("transition");
-    ({ attempt, failures, inTransition } = plan);
-  }
-  expect(planBoardReconnect({ code: 4010, attempt: 0, failures: 2, inTransition: true, probe: "unknown" })).toMatchObject({
-    mode: "transition",
-    failures: 0,
+  const confirmed = freshLoop(true);
+  const probes = ["unknown", "unknown", "pending", "unknown", "unknown", "pending", "unknown", "unknown"] as const;
+  probes.forEach((probe, close) => {
+    expect(closeAt(confirmed, close * 10_000, 1006, probe).mode).toBe("transition");
   });
+  expect(closeAt({ ...freshLoop(true), failures: 2 }, 60_000, 4010, "unknown")).toMatchObject({ mode: "transition", failures: 0 });
 });
 
 test("a deliberate resync close never exhausts the failure budget", () => {
-  let attempt = 0;
-  let failures = 0;
+  const loop = freshLoop();
   for (let close = 0; close < 5; close += 1) {
-    const plan = planBoardReconnect({ code: BOARD_AUTHORED_RESYNC_CLOSE, attempt, failures, inTransition: false, probe: "ready" });
+    const plan = closeAt(loop, close * RECONNECT_GIVE_UP_MS, BOARD_AUTHORED_RESYNC_CLOSE);
     expect(plan.mode).toBe("transport");
     expect(plan.delayMs).not.toBeNull();
-    ({ attempt, failures } = plan);
   }
-  expect(failures).toBe(0);
+  expect(loop.failures).toBe(0);
 });
 
-test("three ordinary closes still stop reconnecting", () => {
-  let attempt = 0;
-  let failures = 0;
-  let mode = "";
-  for (let close = 0; close < 3; close += 1) {
-    const plan = planBoardReconnect({ code: 1006, attempt, failures, inTransition: false, probe: "ready" });
-    mode = plan.mode;
-    ({ attempt, failures } = plan);
+test("three transport failures within a couple of seconds keep reconnecting", () => {
+  // A phone in a tunnel: every reconnect fails at once, as soon as it is tried.
+  const loop = freshLoop();
+  const plans = [0, 500, 1_500].map((now) => closeAt(loop, now));
+  expect(plans.map((plan) => plan.mode)).toEqual(["transport", "transport", "transport"]);
+  expect(plans.map((plan) => plan.delayMs)).toEqual([500, 1_000, 2_000]);
+  expect(loop.failures).toBe(3);
+  expect(loop.failingSince).toBe(0);
+});
+
+test("reconnect delays double up to 8 s, and the loop stops at the first failure once the budget is spent and the window has passed", () => {
+  const { delays, stoppedAt } = failUntilStopped(freshLoop(), 0);
+  expect(delays).toEqual([500, 1_000, 2_000, 4_000, 8_000, 8_000, 8_000]);
+  // The close after the 23.5 s one is the first at or past 30 s.
+  expect(stoppedAt).toBe(31_500);
+  // Whatever the jitter, it stops within one longest delay (8 s × 1.5) past the window.
+  for (const random of [() => 0, () => 0.999999]) {
+    const jittered = failUntilStopped(freshLoop(), 0, random);
+    expect(Math.max(...jittered.delays)).toBeLessThanOrEqual(12_000);
+    expect(jittered.stoppedAt).toBeGreaterThanOrEqual(RECONNECT_GIVE_UP_MS);
+    expect(jittered.stoppedAt).toBeLessThan(RECONNECT_GIVE_UP_MS + 12_000);
   }
-  expect(mode).toBe("stopped");
+});
+
+test("the breaker needs both a spent budget and an old enough run of failures", () => {
+  // Two failures a long way apart are still under the budget.
+  const sparse = freshLoop();
+  expect(closeAt(sparse, 0).mode).toBe("transport");
+  expect(closeAt(sparse, 2 * RECONNECT_GIVE_UP_MS)).toMatchObject({ mode: "transport", failures: 2, failingSince: 0 });
+  expect(closeAt(sparse, 2 * RECONNECT_GIVE_UP_MS + 500).mode).toBe("stopped");
+
+  // A stable connection reset the budget (failures and attempt back to 0): the old run's start is ignored,
+  // and the next failure starts a new window.
+  const reset = { ...freshLoop(), failingSince: 1_000 };
+  const later = 10 * RECONNECT_GIVE_UP_MS;
+  expect([later, later + 500, later + 1_500].map((now) => closeAt(reset, now).mode)).toEqual(["transport", "transport", "transport"]);
+  expect(reset.failingSince).toBe(later);
+  expect(failUntilStopped(reset, later + 3_500).stoppedAt).toBeGreaterThanOrEqual(later + RECONNECT_GIVE_UP_MS);
 });
 
 test("denial cleanup removes every board-private key and leaves other context alone", () => {

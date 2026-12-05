@@ -36,6 +36,8 @@ const InstallationEventSchema = z.object({
 const BODY_LIMIT = 5 * 1024 * 1024;
 
 type WebhookResult = "applied" | "ignored" | "accepted" | "dropped";
+/** What a delivery did. `queued` when it queued backfill work: only then does the drain start right away. */
+type Handled = { result: WebhookResult; queued?: boolean };
 
 /**
  * The App is public, so anyone can install it; only installations on the owner's
@@ -52,17 +54,17 @@ async function ownsInstallation(env: Env, app: InstanceApp, account: string): Pr
  * so then a re-read decides which are still reachable, as the add path does (and the delivery fails if it cannot read GitHub). Only repos this
  * installation connected are checked, so a stranger's installation costs no GitHub call. GitHub does not redeliver a
  * failed delivery, so when the mint fails for another reason, or the re-read was partial (page cap) and so dropped
- * nothing, the removal is applied as delivered rather than lost.
+ * nothing, the removal is applied as delivered rather than lost. True when a re-read queued backfill work.
  */
-async function applyRemoved(env: Env, app: InstanceApp, installationId: number, removedIds: number[]): Promise<void> {
+async function applyRemoved(env: Env, app: InstanceApp, installationId: number, removedIds: number[]): Promise<boolean> {
   const { results } = await env.DB.prepare("SELECT repo_id AS id FROM github_repos WHERE installation_id = ?1 AND repo_id IN (SELECT value FROM json_each(?2))")
     .bind(installationId, JSON.stringify(removedIds))
     .all<{ id: number }>();
   const repoIds = results.map((row) => row.id);
-  if (repoIds.length === 0) return;
+  if (repoIds.length === 0) return false;
   try {
     await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installationId, repoIds);
-    return;
+    return false;
   } catch (error) {
     const refused = error instanceof GitHubApiError && (error.status === 404 || error.status === 422);
     if (refused && repoIds.length > 1) {
@@ -70,9 +72,12 @@ async function applyRemoved(env: Env, app: InstanceApp, installationId: number, 
       // fail before dropping anything, so a repo reselected since is not left disconnected with no redelivery to heal it.
       const refresh = await refreshConnectedRepos(env);
       if (refresh === null) throw error;
-      if (refresh.complete) return;
+      if (refresh.complete) return refresh.queued;
+      await disconnectRepos(env, installationId, repoIds);
+      return refresh.queued;
     }
     await disconnectRepos(env, installationId, repoIds);
+    return false;
   }
 }
 
@@ -81,30 +86,30 @@ async function handleInstallation(
   app: InstanceApp,
   event: "installation" | "installation_repositories",
   payload: unknown,
-): Promise<WebhookResult> {
+): Promise<Handled> {
   const { action, installation, repositories, repositories_added, repositories_removed } = InstallationEventSchema.parse(payload);
   // Only an owned installation was ever connected, so removing needs no ownership proof (and an uninstall no GitHub call).
   if (event === "installation" && action === "deleted") {
     await disconnectInstallation(env, installation.id);
-    return "applied";
+    return { result: "applied" };
   }
   if (event === "installation" && action === "suspend") {
     // A late "suspend" (delivered after the "unsuspend") would disconnect a live installation: GitHub refuses a suspended
     // one's token (403), so a token that mints means the event is stale. A rate limit or outage fails the delivery instead.
     try {
       await createInstallationToken(env.GITHUB_API_BASE, app.appId, app.privateKey, installation.id);
-      return "ignored";
+      return { result: "ignored" };
     } catch (error) {
       if (!(error instanceof GitHubApiError && (error.status === 404 || (error.status === 403 && !error.isRateLimited)))) throw error;
     }
     await disconnectInstallation(env, installation.id);
-    return "applied";
+    return { result: "applied" };
   }
-  if (repositories_removed.length > 0) await applyRemoved(env, app, installation.id, repositories_removed.map((repo) => repo.id));
+  const queuedByRemoval = repositories_removed.length > 0 && (await applyRemoved(env, app, installation.id, repositories_removed.map((repo) => repo.id)));
   // Every other `installation` action (created, unsuspend, new_permissions_accepted) lists the repos it can reach.
   const added = event === "installation" ? repositories : repositories_added;
-  if (added.length === 0) return "applied";
-  if (!(await ownsInstallation(env, app, installation.account.login))) return "ignored";
+  if (added.length === 0) return { result: "applied", queued: queuedByRemoval };
+  if (!(await ownsInstallation(env, app, installation.account.login))) return { result: "ignored", queued: queuedByRemoval };
   // Deliveries can arrive late or out of order, so an add may be stale: an "added" for a repo removed since, or an old
   // `installation` "created" for an installation since deleted, which would move its repos back onto a dead installation.
   // Connect only repos this installation can still reach.
@@ -113,11 +118,12 @@ async function handleInstallation(
   } catch (error) {
     if (!(error instanceof GitHubApiError && (error.status === 404 || error.status === 422))) throw error;
     // A refresh that could not read GitHub would leave the still-reachable repos unconnected: fail so the delivery is retried or repaired.
-    if ((await refreshConnectedRepos(env)) === null) throw error;
-    return "applied";
+    const refresh = await refreshConnectedRepos(env);
+    if (refresh === null) throw error;
+    return { result: "applied", queued: queuedByRemoval || refresh.queued };
   }
   await connectRepos(env, installation.id, added, added.map((repo) => repo.id));
-  return "applied";
+  return { result: "applied", queued: true };
 }
 
 /**
@@ -141,7 +147,7 @@ async function handleRepositoryEvent(env: Env, app: InstanceApp, event: string, 
   return (await handleBranchEvent(env, app, event, payload, connected.installationId)) ? "applied" : "dropped";
 }
 
-function dispatch(env: Env, app: InstanceApp, event: string | null, payload: unknown): Promise<WebhookResult> | WebhookResult {
+async function dispatch(env: Env, app: InstanceApp, event: string | null, payload: unknown): Promise<Handled> {
   switch (event) {
     case "installation":
     case "installation_repositories":
@@ -150,9 +156,9 @@ function dispatch(env: Env, app: InstanceApp, event: string | null, payload: unk
     case "push":
     case "create":
     case "delete":
-      return handleRepositoryEvent(env, app, event, payload);
+      return { result: await handleRepositoryEvent(env, app, event, payload) };
     default:
-      return "ignored";
+      return { result: "ignored" };
   }
 }
 
@@ -207,9 +213,11 @@ export async function handleGitHubWebhook(env: Env, request: Request, ctx: Pick<
       }
     })();
     ctx.waitUntil(work.then(() => undefined, () => undefined));
-    const result = await work;
+    const { result, queued } = await work;
     // Connecting repos queued their backfill; it runs after the answer (GitHub allows 10 s), and the cron finishes what does not fit.
-    if (event === "installation" || event === "installation_repositories") ctx.waitUntil(drainBackfill(env));
+    // A delivery that queued nothing (a stranger's install, an uninstall, a removal) starts no drain: a run killed for CPU
+    // time still spends one of a repo's attempts, and the two-minute cron drains whatever else waits.
+    if (queued) ctx.waitUntil(drainBackfill(env));
     return Response.json({ result });
   } catch (error) {
     if (error instanceof z.ZodError) return Response.json({ error: "unexpected payload" }, { status: 400 });

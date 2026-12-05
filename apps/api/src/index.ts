@@ -46,6 +46,7 @@ import {
   type RawBoardRecord,
   type SessionUser,
   type SessionUserRow,
+  pruneLoginFailures,
 } from "./auth";
 import {
   GITHUB_WEBHOOK_PATH,
@@ -83,7 +84,7 @@ import { handleMcpRequest } from "./mcp";
 import { BoardKeySchema } from "./mcp-contract";
 import { agentCredentialsRouter, pruneAgentCredentials } from "./agent-credentials";
 import { readBoundedBody } from "./bounded-body";
-import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
+import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, answerAttempt, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
 import { CREATE_RETRY_MS, workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
 import { authRouter, NameSchema, passwordRequired } from "./auth-routes";
@@ -523,6 +524,8 @@ async function isSettledBoardGrant(env: Env, boardId: string, userId: string, gr
 // A browser write or socket upgrade from another origin is refused (ADR 0083). Every browser states its origin
 // on those (`Sec-Fetch-Site` or `Origin`); the webhook, MCP and other non-browser callers state neither, so they pass.
 // Whatever the content type: a form, `text/plain` or an `<a ping>` POST all go out without a preflight.
+const isWriteOrUpgrade = (c: Context<AppEnv>) =>
+  (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS") || c.req.header("upgrade")?.toLowerCase() === "websocket";
 function isCrossOriginBrowserRequest(c: Context<AppEnv>): boolean {
   const site = c.req.header("sec-fetch-site");
   const origin = c.req.header("origin");
@@ -558,7 +561,7 @@ const app = new Hono<AppEnv>()
     console.error(error);
     return c.text("Internal Server Error", 500);
   })
-  .use((c, next) => (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS" && isCrossOriginBrowserRequest(c) ? Promise.resolve(c.json(CROSS_ORIGIN_REFUSED, 403)) : next()))
+  .use((c, next) => (isWriteOrUpgrade(c) && isCrossOriginBrowserRequest(c) ? Promise.resolve(c.json(CROSS_ORIGIN_REFUSED, 403)) : next()))
   .use((c, next) => (boundsOwnBody(c) ? next() : bodyLimited(c, next)))
   .get("/", (c) => c.json({ ok: true, app: APP_NAME }))
   .route("/workspaces", workspacesRouter)
@@ -976,11 +979,7 @@ const app = new Hono<AppEnv>()
       const resumed = await resolveAccessChangeAttempt(c.env, user, operationId, "board-delete", {
         boardId,
       });
-      if (resumed) {
-        if (resumed.state !== "completed") return c.json(resumed, 202);
-        if (resumed.outcome === "aborted") return boardChangeRefused(c, resumed.result);
-        return c.json({ ok: true as const });
-      }
+      if (resumed) return answerAttempt(c, resumed, (reason) => boardChangeRefused(c, reason), () => c.json({ ok: true as const }));
       const board = await findAccessibleBoard(c.env,user,boardId);
       if (!board) {
         if (!(await boardExists(c.env,boardId))) return c.json({ error: "board not found" } as const, 404);
@@ -995,9 +994,7 @@ const app = new Hono<AppEnv>()
         workspaceIds: [board.workspaceId],
         boards: [{ boardId: board.id, workspaceId: board.workspaceId }],
       });
-      if (result.state !== "completed") return c.json(result, 202);
-      if (result.outcome === "aborted") return boardChangeRefused(c, result.result);
-      return c.json({ ok: true as const });
+      return answerAttempt(c, result, (reason) => boardChangeRefused(c, reason), () => c.json({ ok: true as const }));
     } catch (error) {
       if (error instanceof AccessChangeConflict)
         return c.json(ACCESS_CONFLICT, 409);
@@ -1013,7 +1010,7 @@ const app = new Hono<AppEnv>()
       // recomputed payload: an inherited mover's exact replay stays exact.
       const resumed=await resolveAccessChangeAttempt(c.env,actor,input.operationId,"board-move",{boardId,destinationWorkspaceId:input.destinationWorkspaceId,expectedWorkspaceId:input.expectedWorkspaceId,expectedAccessVersion:input.expectedAccessVersion});
       const refused=(reason:unknown)=>reason===ACCESS_CHANGE_ABORT.forbidden?c.json({error:"forbidden"} as const,403):c.json({error:"stale board context"} as const,409);
-      if(resumed)return resumed.state!=="completed"?c.json(resumed,202):(resumed.outcome==="aborted"?refused(resumed.result):c.json(resumed));
+      if(resumed)return answerAttempt(c,resumed,refused,(r)=>c.json(r));
       const board=await findAccessibleBoard(c.env,actor,boardId);
       if(!board||!board.capabilities.canManageBoard)return c.json({error:"forbidden"} as const,403);
       // Refused before the change runs: preparing it closes the board's sockets and fences its transfers. The commit checks again.
@@ -1025,9 +1022,7 @@ const app = new Hono<AppEnv>()
       const explicit=await c.env.DB.prepare(`SELECT role FROM board_members WHERE board_id=? AND user_id=?`).bind(board.id,actor.id).first<{role:"member"|"manager"}>();
       if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId:input.operationId,kind:"board-move",payload:{boardId:board.id,destinationWorkspaceId:input.destinationWorkspaceId,expectedWorkspaceId:input.expectedWorkspaceId,expectedAccessVersion:input.expectedAccessVersion,ownerId:board.ownerId,grantManager:!isAdminEmail(c.env,actor.email)&&board.ownerId!==actor.id&&explicit?.role!=="manager"},workspaceIds:[board.workspaceId,input.destinationWorkspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
-      if(result.state!=="completed")return c.json(result,202);
-      if(result.outcome==="aborted")return refused(result.result);
-      return c.json(result);
+      return answerAttempt(c,result,refused,(r)=>c.json(r));
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
   .get(
@@ -1062,7 +1057,7 @@ const app = new Hono<AppEnv>()
       const attemptId=operationId??crypto.randomUUID();
       try{
         const resumed=await resolveAccessChangeAttempt(c.env,actor,attemptId,"board-member-add",{boardId:board.id,userId});
-        if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?boardChangeRefused(c,resumed.result):c.json({ok:true} as const);}
+        if(resumed)return answerAttempt(c,resumed,(reason)=>boardChangeRefused(c,reason),()=>c.json({ok:true} as const));
         // A row someone grants themselves would outlive the workspace access that let them open the board (the reservation and the commit assert it again).
         if(userId===actor.id)return c.json({error:"cannot add self to board"} as const,403);
         const invitee=await c.env.DB.prepare("SELECT id FROM users WHERE id=?").bind(userId).first<{id:string}>();
@@ -1071,9 +1066,7 @@ const app = new Hono<AppEnv>()
         if(await isSettledBoardGrant(c.env,board.id,userId,true))return c.json({ok:true} as const);
         if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
         const result=await runAccessChange(c.env,actor,{operationId:attemptId,kind:"board-member-add",payload:{boardId:board.id,userId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
-        if(result.state!=="completed")return c.json(result,202);
-        if(result.outcome==="aborted")return boardChangeRefused(c,result.result);
-        return c.json({ok:true} as const);
+        return answerAttempt(c,result,(reason)=>boardChangeRefused(c,reason),()=>c.json({ok:true} as const));
       }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
     },
   )
@@ -1085,7 +1078,7 @@ const app = new Hono<AppEnv>()
     const operationId=typeof body.operationId==="string"&&OperationIdSchema.safeParse(body.operationId).success?body.operationId:crypto.randomUUID();
     try{
       const resumed=await resolveAccessChangeAttempt(c.env,actor,operationId,"board-member-remove",{boardId:board.id,userId:targetUserId});
-      if(resumed){if(resumed.state!=="completed")return c.json(resumed,202);return resumed.outcome==="aborted"?boardChangeRefused(c,resumed.result):c.json({ok:true} as const);}
+      if(resumed)return answerAttempt(c,resumed,(reason)=>boardChangeRefused(c,reason),()=>c.json({ok:true} as const));
       // The owner's row goes only once they are out of the board's workspace (ADR 0087); the reservation and the commit assert it again.
       if(targetUserId===board.ownerId&&await c.env.DB.prepare("SELECT 1 AS present FROM workspace_members WHERE workspace_id=? AND user_id=?").bind(board.workspaceId,targetUserId).first())return c.json({error:"board owner cannot be removed"} as const,403);
       if(targetUserId===actor.id)return c.json({error:"cannot remove self from board"} as const,403);
@@ -1094,9 +1087,7 @@ const app = new Hono<AppEnv>()
       if(await isSettledBoardGrant(c.env,board.id,targetUserId,false))return c.json({ok:true} as const);
       if(!(await underAccessChangeLimit(c)))return c.json({error:"too many requests"} as const,429);
       const result=await runAccessChange(c.env,actor,{operationId,kind:"board-member-remove",payload:{boardId:board.id,userId:targetUserId},workspaceIds:[board.workspaceId],boards:[{boardId:board.id,workspaceId:board.workspaceId}]});
-      if(result.state!=="completed")return c.json(result,202);
-      if(result.outcome==="aborted")return boardChangeRefused(c,result.result);
-      return c.json({ok:true} as const);
+      return answerAttempt(c,result,(reason)=>boardChangeRefused(c,reason),()=>c.json({ok:true} as const));
     }catch(e){if(e instanceof AccessChangeConflict)return c.json(ACCESS_CONFLICT,409);throw e;}
   })
   // Who may be added (ADR 0072): the members of the board's workspace who hold no board grant, never the viewer. A person
@@ -1328,7 +1319,6 @@ const app = new Hono<AppEnv>()
   // Realtime protocol version is verified after auth and membership but before DO
   // stub access to prevent stale/incompatible clients from scanning DO SQLite rows.
   .get("/boards/:id/ws", requireAuth, requireMember, async (c) => {
-    if (isCrossOriginBrowserRequest(c)) return c.json(CROSS_ORIGIN_REFUSED, 403);
     if (c.req.query("realtimeVersion") !== REALTIME_PROTOCOL_VERSION) {
       return c.json({ error: "realtime client update required" }, 409);
     }
@@ -1337,7 +1327,6 @@ const app = new Hono<AppEnv>()
     return recheckSessionAfterUpgrade(c, response, board.id);
   })
   .get("/presence/ws", requireAuth, async (c) => {
-    if (isCrossOriginBrowserRequest(c)) return c.json(CROSS_ORIGIN_REFUSED, 403);
     if (c.req.query("realtimeVersion") !== REALTIME_PROTOCOL_VERSION) {
       return c.json({ error: "realtime client update required" }, 409);
     }
@@ -1568,6 +1557,8 @@ const worker: ExportedHandler<Env> = {
       // Sign-ins sweep too, but a quiet instance must still close expired sessions' sockets.
       ctx.waitUntil(sweepExpiredSessions(env, ctx));
       ctx.waitUntil(pruneAgentCredentials(env));
+      // One bounded DELETE: every password attempt against a new address adds a row, so a daily pass could not keep up.
+      ctx.waitUntil(pruneLoginFailures(env));
     } else if (controller.cron === "*/2 * * * *") {
       ctx.waitUntil(drainBackfill(env));
     } else if (controller.cron === "17 3 * * *") {

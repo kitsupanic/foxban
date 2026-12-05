@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { RECONNECT_GIVE_UP_MS } from "../src/lib/access-attempt";
 
 // Service-free (ADR 0049): `usePresenceSocket` runs under react-dom in Node against a fake WebSocket.
 
@@ -64,8 +65,18 @@ const closeLatest = () =>
     ws.onclose?.({ code: 1006 });
   });
 const goOnline = () => act(async () => void g.dispatchEvent(new Event("online")));
+/** Runs `step` with the clock `ms` ahead, as if the failures so far had gone on that long. */
+async function withClockAhead(ms: number, step: () => Promise<unknown>) {
+  const realNow = Date.now;
+  Date.now = () => realNow() + ms;
+  try {
+    await step();
+  } finally {
+    Date.now = realNow;
+  }
+}
 
-test("presence restarts on online only after it gave up, and not after unmount", async () => {
+test("presence hurries a pending retry on online, restarts once it gave up, and not after unmount", async () => {
   const { createRoot } = await import("react-dom/client");
   const { usePresenceSocket } = await import("../src/lib/presence");
   const user = { id: "u1", timezone: "UTC" } as Parameters<typeof usePresenceSocket>[0];
@@ -80,18 +91,27 @@ test("presence restarts on online only after it gave up, and not after unmount",
   await wait(5);
   expect(FakeSocket.count).toBe(1);
 
-  // A retry is already pending after the first failure: coming online adds nothing.
-  await closeLatest();
+  // Coming online while the first socket connects adds nothing.
   await goOnline();
   expect(FakeSocket.count).toBe(1);
 
-  // Retries after 500 ms and 1 s, then the third failure spends the budget.
+  // A retry waiting out its backoff runs at once when the network returns; more events while it connects,
+  // and the cleared timer, add nothing.
+  await closeLatest();
+  await goOnline();
+  expect(FakeSocket.count).toBe(2);
+  await goOnline();
   await wait(600);
   expect(FakeSocket.count).toBe(2);
+
+  // The hurried retry kept the run of failures: the next retry waits 1 s, and a third failure spends the
+  // budget, which stops the loop once the failures have gone on for the whole window.
   await closeLatest();
-  await wait(1100);
+  await wait(600);
+  expect(FakeSocket.count).toBe(2);
+  await wait(500);
   expect(FakeSocket.count).toBe(3);
-  await closeLatest();
+  await withClockAhead(RECONNECT_GIVE_UP_MS, closeLatest);
   await wait(50);
   expect(FakeSocket.count).toBe(3);
 
@@ -137,11 +157,11 @@ test("presence drops a socket that still reports open when the network returns o
   expect(stale.onmessage).toBeNull();
   expect(FakeSocket.count).toBe(start + 2);
 
-  // A fresh budget: two failures in a row still retry (with the earlier one counted, the second would stop).
+  // A fresh budget: two failures in a row still retry, even past the window (with the earlier one counted, the second would stop).
   await closeLatest();
   await wait(600);
   expect(FakeSocket.count).toBe(start + 3);
-  await closeLatest();
+  await withClockAhead(RECONNECT_GIVE_UP_MS, closeLatest);
   await wait(1_100);
   expect(FakeSocket.count).toBe(start + 4);
 
@@ -169,6 +189,38 @@ test("presence drops a socket that still reports open when the network returns o
   }
   expect(open.closeCode).toBe(4000);
   expect(FakeSocket.count).toBe(start + 5);
+
+  await act(() => root.unmount());
+});
+
+test("presence keeps reconnecting through a short loss, waiting longer each time", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { usePresenceSocket } = await import("../src/lib/presence");
+  const user = { id: "u3", timezone: "UTC" } as Parameters<typeof usePresenceSocket>[0];
+  function Probe() {
+    usePresenceSocket(user);
+    return null;
+  }
+  const root = createRoot(fakeContainer() as unknown as Element);
+  await act(async () => {
+    root.render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(Probe)));
+  });
+  await wait(5);
+  const start = FakeSocket.count;
+
+  // Three failures within two seconds (a tunnel) spend the budget, but the window has not passed.
+  await closeLatest();
+  await wait(600);
+  expect(FakeSocket.count).toBe(start + 1);
+  await closeLatest();
+  await wait(1_100);
+  expect(FakeSocket.count).toBe(start + 2);
+  await closeLatest();
+  // The next retry waits 2 s.
+  await wait(1_500);
+  expect(FakeSocket.count).toBe(start + 2);
+  await wait(600);
+  expect(FakeSocket.count).toBe(start + 3);
 
   await act(() => root.unmount());
 });

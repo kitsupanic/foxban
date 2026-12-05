@@ -258,6 +258,7 @@ export const agentCredentialsRouter = new Hono<AppEnv>()
 /**
  * Deletes credentials revoked or expired more than the retention window ago, `CREDENTIAL_PRUNE_BATCH` per pass. MCP
  * refuses an unknown token as it refuses an ended one, so a deleted row changes nothing for a caller still holding it.
+ * It runs every minute, so the OR is served by one index per column (migration 0036), never a read of the whole table.
  */
 export async function pruneAgentCredentials(env: Env, now = Date.now()): Promise<void> {
   const cutoff = now - ENDED_CREDENTIAL_RETENTION_MS;

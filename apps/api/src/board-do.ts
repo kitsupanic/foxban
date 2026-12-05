@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import {
   CARD_ARCHIVE_RETENTION_MS,
+  CardPullRequestAssociationSchema,
   ClientMessageSchema,
   Identifier,
   REALTIME_PROTOCOL_VERSION,
@@ -137,12 +138,6 @@ import {
 import { boardDestination, settle, type SourceParticipant } from "./card-transfer";
 // The bundle is the transfer's wire contract and lives with the routes; tests and the coordinator read it from here.
 export { PreparedCardTransferBundleSchema, type PreparedCardTransferBundle } from "./board-api";
-/** One card's explicit association row, as stored. */
-const CardPullRequestRowSchema = z.strictObject({
-  repositoryId: z.number().int().positive(),
-  number: z.number().int().positive(),
-  revision: z.uuid(),
-});
 class ImportConflictError extends Error {
   constructor(
     public readonly status: number,
@@ -2184,7 +2179,7 @@ export class BoardDO extends DurableObject<Env> {
             cardId,
           )
           .toArray()[0];
-        const pulledAssociation = CardPullRequestRowSchema.safeParse(pullRequestRow);
+        const pulledAssociation = CardPullRequestAssociationSchema.safeParse(pullRequestRow);
 
         const bundleResult: PreparedCardTransferBundle = {
           card,

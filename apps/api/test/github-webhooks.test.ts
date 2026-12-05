@@ -412,14 +412,17 @@ describe("installing the App", () => {
     const admin = await adminSession();
     const repos = [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)];
     await deliver("installation", { action: "created", installation: installation(7), repositories: [...repos, repo(103, `${OWNER}/keep`)] });
-    // api and web are gone; 100 installations per page for 10 pages hits the cap with a full last page.
-    const strangers = Array.from({ length: 999 }, (_, i) => ({ id: 1000 + i, account: `Stranger${i}`, repos: [] }));
-    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 103, full_name: `${OWNER}/keep` }] }, ...strangers];
+    // api and web are gone; 50 pages of 100 repos hit the repo list's cap with a full last page.
+    const many = Array.from({ length: 5000 }, (_, i) => ({ id: 10_000 + i, full_name: `${OWNER}/repo-${i}` }));
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 103, full_name: `${OWNER}/keep` }, ...many] }];
     honorTokenScopes();
 
     const late = await deliver("installation_repositories", { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: repos });
     expect(late.status).toBe(200);
-    expect(await connectedRepos(admin, { listingDown: true })).toEqual([`${OWNER}/keep`]);
+    const left = await connectedRepos(admin, { listingDown: true });
+    expect(left).toContain(`${OWNER}/keep`);
+    expect(left).not.toContain(`${OWNER}/api`);
+    expect(left).not.toContain(`${OWNER}/web`);
   });
 
   // GitHub does not redeliver a failed delivery, so a removal it cannot check is applied rather than lost.
@@ -483,6 +486,31 @@ describe("installing the App", () => {
     expect(await connectedRepos(admin)).toEqual([]);
   });
 
+  // The drain can pass the free plan's CPU time, and a run killed for it still spends one of a repo's five attempts:
+  // only a delivery that queued backfill starts one; the two-minute cron drains the rest.
+  it("starts the backfill drain only for a delivery that queued backfill", async () => {
+    /** Delivers straight to the handler and counts what it holds open: its own work, then the drain if it started one. */
+    const drainsStarted = async (event: string, payload: unknown) => {
+      const body = JSON.stringify(payload);
+      const headers = { "content-type": "application/json", "x-github-event": event, "x-hub-signature-256": await signature(body) };
+      const held: Promise<unknown>[] = [];
+      const response = await handleGitHubWebhook(env, new Request(`${ORIGIN}/webhooks/github`, { method: "POST", body, headers }), { waitUntil: (work) => void held.push(work) });
+      expect(response.status).toBe(200);
+      await Promise.all(held);
+      return { result: (await response.json<{ result: string }>()).result, drains: held.length - 1 };
+    };
+    const stranger = { action: "created", installation: installation(8, "Stranger"), repositories: [repo(201, "Stranger/secrets")] };
+    expect(await drainsStarted("installation", stranger)).toEqual({ result: "ignored", drains: 0 });
+
+    const owned = { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)] };
+    expect(await drainsStarted("installation", owned)).toEqual({ result: "applied", drains: 1 });
+
+    const removed = { action: "removed", installation: installation(7), repository_selection: "selected", repositories_added: [], repositories_removed: [repo(102, `${OWNER}/web`)] };
+    expect(await drainsStarted("installation_repositories", removed)).toEqual({ result: "applied", drains: 0 });
+
+    expect(await drainsStarted("installation", { action: "deleted", installation: installation(7) })).toEqual({ result: "applied", drains: 0 });
+  });
+
   it("connects nothing, and fails the delivery, when GitHub cannot say who owns the App", async () => {
     const admin = await adminSession();
     github.owner = null;
@@ -531,21 +559,41 @@ describe("opening the Admin page", () => {
     expect(view.app.settingsUrl).toMatch(/\/settings\/apps\/foxban-test\/advanced$/);
   });
 
-  it("drops nothing when GitHub's installation list or repo list ran past the page cap", async () => {
+  // A public App can pass the list's cap of 1,000 installations; the owner's is asked for directly, so the cap never
+  // hides it, and a cut-short list of strangers no longer stops the owner's deselected repos from being dropped.
+  it("finds the owner's installation past the installation list's cap, and still drops a repo the owner deselected", async () => {
     const admin = await adminSession();
     await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`), repo(103, `${OWNER}/old`)] });
 
-    // 100 installations per page for 10 pages: the cap is hit with a full last page, so the list may be partial.
-    const strangers = Array.from({ length: 99 }, (_, i) => ({ id: 1000 + i, account: `Stranger${i}`, repos: [] }));
-    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }, { id: 102, full_name: `${OWNER}/web` }] }, ...strangers];
+    // 100 installations per page for 10 pages: the cap is hit with a full last page, and the owner's comes after it.
+    const strangers = Array.from({ length: 1000 }, (_, i) => ({ id: 1000 + i, account: `Stranger${i}`, repos: [] }));
+    github.installations = [...strangers, { id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }, { id: 102, full_name: `${OWNER}/web` }] }];
     const view = await adminView(admin, { listingDown: false });
     expect(view.app.reposRefreshed).toBe(true);
-    // What was seen is connected, what was not seen is kept.
-    expect(view.app.repos.map((r) => r.fullName).sort()).toEqual([`${OWNER}/api`, `${OWNER}/old`, `${OWNER}/web`]);
+    expect(github.calls).toContain(`GET /users/${OWNER}/installation`);
+    expect(view.app.repos.map((r) => r.fullName).sort()).toEqual([`${OWNER}/api`, `${OWNER}/web`]);
+    // The strangers the capped list reached are still named.
+    expect(view.app.ignoredAccounts).toHaveLength(1000);
+  });
 
-    // A complete list drops again.
+  it("asks an organization owner's installation at the organization's path", async () => {
+    const admin = await adminSession();
+    github.organization = true;
     github.installations = [{ id: 7, account: OWNER, repos: [{ id: 101, full_name: `${OWNER}/api` }] }];
-    expect((await adminView(admin, { listingDown: false })).app.repos.map((r) => r.fullName)).toEqual([`${OWNER}/api`]);
+    const view = await adminView(admin, { listingDown: false });
+    expect(github.calls).toContain(`GET /orgs/${OWNER}/installation`);
+    expect(view.app.repos.map((r) => r.fullName)).toEqual([`${OWNER}/api`]);
+    expect(view.app.settingsUrl).toMatch(new RegExp(`/organizations/${OWNER}/settings/apps/foxban-test/advanced$`));
+  });
+
+  it("drops every repo when the owner has not installed the App, and names the strangers who did", async () => {
+    const admin = await adminSession();
+    await deliver("installation", { action: "created", installation: installation(7), repositories: [repo(101, `${OWNER}/api`)] });
+    github.installations = [{ id: 8, account: "Stranger", repos: [{ id: 201, full_name: "Stranger/secrets" }] }];
+    const view = await adminView(admin, { listingDown: false });
+    expect(view.app.reposRefreshed).toBe(true);
+    expect(view.app.repos).toEqual([]);
+    expect(view.app.ignoredAccounts).toEqual(["Stranger"]);
   });
 
   it("drops nothing when one installation holds more repos than the page cap reads", async () => {

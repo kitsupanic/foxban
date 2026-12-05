@@ -33,6 +33,22 @@ export function mergeComments(known: readonly Comment[], added: readonly Comment
 }
 
 /**
+ * Joins an older page, read with `before`, to the card's comments already known; a known one wins for an id
+ * both have. The page is the server's whole truth for its range, from its own cursor (all the way down on the
+ * last page) up to `before`, so a known comment in that range the page lacks was removed since it was loaded
+ * (a parent carried in for its reply, deleted for good once the reply went) and is dropped, unless a comment
+ * still there replies to it. Known comments outside the range stay.
+ */
+export function mergeOlderPage(known: readonly Comment[], page: CardCommentsPage, before: CommentCursor): Comment[] {
+  const lower = pageCursor(page);
+  const onPage = new Set(page.comments.map((comment) => comment.id));
+  const removed = (comment: Comment) =>
+    !onPage.has(comment.id) && compareComments(comment, before) < 0 && (lower === null || compareComments(comment, lower) >= 0);
+  const repliedTo = new Set([...page.comments, ...known.filter((comment) => !removed(comment))].map((comment) => comment.parentCommentId));
+  return mergeComments(page.comments, known.filter((comment) => !removed(comment) || repliedTo.has(comment.id)));
+}
+
+/**
  * Reads from the newest page down until the pages reach `loadedTo`, the cursor the card's thread was
  * loaded to (`undefined`: nothing was, so one page; `null`: all of it was, so every page). A reread
  * therefore covers every comment shown before it, so a write to any of them can be verified.

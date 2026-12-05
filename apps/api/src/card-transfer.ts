@@ -39,8 +39,11 @@ export interface DestinationParticipant {
   /** Fence the operation: answers the committed receipt, or records an abort tombstone. */
   abort(): Promise<Reply<ErrorBody & { committed?: boolean; aborted?: boolean; receipt?: CardTransferReceipt }>>;
   stageAttachment(attachment: { id: string; contentType: string; size: number; objectKey: string }): Promise<Reply>;
-  /** Copy one blob into the destination's transfer-scoped key; false when it could not. */
-  copyAttachment(sourceKey: string, destinationKey: string): Promise<boolean>;
+  /**
+   * Copy one blob into the destination's transfer-scoped key; false when it could not (an R2 error, worth a retry),
+   * "missing" when the source object is gone (no retry brings it back).
+   */
+  copyAttachment(sourceKey: string, destinationKey: string): Promise<boolean | "missing">;
   import(input: {
     destinationColumnId: string;
     assigneeId: string | null;
@@ -117,6 +120,7 @@ export const MAX_TRANSFER_ATTACHMENTS = 250;
 export const MAX_TRANSFER_ATTACHMENT_BYTES = 1024 ** 3;
 /** Comments and activities have no per-card bound, so the bundle is measured once before it is carried. */
 export const MAX_TRANSFER_BUNDLE_CHARS = 16 * 1024 * 1024;
+export const MISSING_ATTACHMENT_FILE = "An attachment's file is missing. Delete the attachment and try again.";
 
 function importRefusal({ status, body }: Reply): Refused {
   if (status === 403) return { kind: "refused", status: 403, error: "forbidden" };
@@ -247,7 +251,10 @@ export async function run(
     }
   }
   for (const a of bundle.attachments) {
-    if (!(await destination.copyAttachment(a.objectKey, destinationKey(a.id)))) return compensate(failed("could not transfer attachments"));
+    const copied = await destination.copyAttachment(a.objectKey, destinationKey(a.id));
+    // A file gone from R2 fails every retry the same way: refused for good, so the user deletes the attachment instead.
+    if (copied === "missing") return compensate({ kind: "refused", status: 409, error: MISSING_ATTACHMENT_FILE });
+    if (!copied) return compensate(failed("could not transfer attachments"));
   }
 
   const imported = await destination.import({ destinationColumnId, assigneeId, bundle });
@@ -333,7 +340,7 @@ export function boardDestination(env: Env, ids: TransferIds, userId?: string): D
     async copyAttachment(sourceKey, destinationKey) {
       try {
         const object = await env.ATTACHMENTS.get(sourceKey);
-        if (object === null) return false;
+        if (object === null) return "missing";
         const meta = object.httpMetadata;
         await env.ATTACHMENTS.put(destinationKey, object.body, {
           httpMetadata: meta

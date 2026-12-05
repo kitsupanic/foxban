@@ -336,7 +336,8 @@ describe("backfill after repos are added", () => {
 });
 
 describe("backfill after the Admin page finds a repo no webhook announced", () => {
-  const nudge = () => deliver("installation_repositories", { action: "added", installation: installation(), repositories_added: [], repositories_removed: [] });
+  // What the two-minute cron runs; a delivery that queued nothing no longer starts a drain.
+  const nudge = () => drainBackfill(env);
 
   it("queues the repos the re-read newly connects, and only those", async () => {
     const board = await newBoard(1);
@@ -346,7 +347,7 @@ describe("backfill after the Admin page finds a repo no webhook announced", () =
     const admin = await adminSession();
 
     expect((await SELF.fetch(`${ORIGIN}/github-app`, { headers: { cookie: admin } })).status).toBe(200);
-    // Any later delivery drains the queue, the way the minute cron does.
+    // The cron drains the queue.
     await nudge();
     await backfillDone();
     expect(await prNumbers(board)).toEqual([3]);
@@ -403,16 +404,15 @@ describe("GitHub's rate limits", () => {
     await expect.poll(async () => (await env.DB.prepare("SELECT run_after AS at FROM github_backfill_queue").first<{ at: number }>())?.at ?? 0).toBeGreaterThan(Date.now() + 110_000);
     const callsWhileLimited = github.calls.length;
 
-    // Another delivery nudges the queue, but the repo is not due, so GitHub is not asked again.
-    await deliver("installation_repositories", { action: "added", installation: installation(), repositories_added: [], repositories_removed: [] });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The cron drains again, but the repo is not due, so GitHub is not asked again.
+    await drainBackfill(env);
     expect(github.calls.length).toBe(callsWhileLimited);
     expect(await prNumbers(board)).toEqual([]);
 
-    // Time passes (the clock cannot be moved, so the hold is lifted in the row) and the next nudge finishes the job.
+    // Time passes (the clock cannot be moved, so the hold is lifted in the row) and the next drain finishes the job.
     fake.limit = null;
     await env.DB.exec("UPDATE github_backfill_queue SET run_after = 0");
-    await deliver("installation_repositories", { action: "added", installation: installation(), repositories_added: [], repositories_removed: [] });
+    await drainBackfill(env);
     await backfillDone();
     expect(await prNumbers(board)).toEqual([1]);
   });
@@ -466,7 +466,8 @@ describe("GitHub's rate limits", () => {
 
 describe("a repo whose backfill keeps failing", () => {
   const attemptsOf = async () => (await env.DB.prepare("SELECT attempts FROM github_backfill_queue WHERE repo_id = ?").bind(REPO_ID).first<{ attempts: number }>())?.attempts;
-  const nudge = () => deliver("installation_repositories", { action: "added", installation: installation(), repositories_added: [], repositories_removed: [] });
+  // What the two-minute cron runs; a delivery that queued nothing no longer starts a drain.
+  const nudge = () => drainBackfill(env);
 
   it("counts each claim as an attempt, before any work, and gives up after five", async () => {
     fake.down = true;
