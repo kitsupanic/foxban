@@ -27,6 +27,10 @@ export function demoDeployPlan(env, { dryRun = false } = {}) {
 
 function run(cmd, args) {
   const result = spawnSync(cmd, args, { cwd: root, stdio: "inherit" });
+  if (result.error) {
+    console.error(`deploy:demo: could not run ${cmd}: ${result.error.message}`);
+    process.exit(1);
+  }
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 

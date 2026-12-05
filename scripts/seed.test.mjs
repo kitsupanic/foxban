@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSampleBoard, SAMPLE_YOU } from "../packages/shared/src/sample-board.ts";
 import { readFile } from "node:fs/promises";
-import { isFullyLoaded, REALTIME_PROTOCOL_VERSION, seedMessages } from "./seed.mjs";
+import { BOARD_KEY_TAKEN, isFullyLoaded, isKeyTaken, REALTIME_PROTOCOL_VERSION, seedMessages } from "./seed.mjs";
 
 const NOW = Date.UTC(2026, 11, 5, 12);
 const ADMIN = "admin-user-id";
@@ -155,4 +155,12 @@ test("seed: a board with everything the sample has is loaded; one a failed run l
 test("seed: speaks the board socket's current protocol version", async () => {
   const protocol = await readFile(new URL("../packages/shared/src/protocol.ts", import.meta.url), "utf8");
   assert.equal(protocol.match(/REALTIME_PROTOCOL_VERSION = "(\d+)"/)?.[1], REALTIME_PROTOCOL_VERSION);
+});
+
+test("seed: only the key-taken 409 from POST /boards is read as a key clash", async () => {
+  assert.equal(isKeyTaken({ status: 409, data: { error: BOARD_KEY_TAKEN } }), true);
+  assert.equal(isKeyTaken({ status: 409, data: { error: "access change conflict", code: "access_change_conflict" } }), false);
+  assert.equal(isKeyTaken({ status: 403, data: { error: BOARD_KEY_TAKEN } }), false);
+  const api = await readFile(new URL("../apps/api/src/index.ts", import.meta.url), "utf8");
+  assert.ok(api.includes(`{ error: "${BOARD_KEY_TAKEN}" }`), "the API no longer answers this error");
 });

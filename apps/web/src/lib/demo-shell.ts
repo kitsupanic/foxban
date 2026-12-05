@@ -8,7 +8,7 @@ export type DemoShell = {
   Banner: ComponentType;
   /**
    * The note shown in place of a feature that needs a real instance (attachments, GitHub,
-   * invites, MCP, workspace admin), so visitors see that it exists.
+   * invites, MCP, workspace admin, Profile, Sign out, Transfer card), so visitors see that it exists.
    */
   unavailable: string;
 };

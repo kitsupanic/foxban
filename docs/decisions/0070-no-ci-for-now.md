@@ -2,6 +2,7 @@
 
 ## Status
 Accepted — 2026-11-16. Supersedes the GitHub Actions parts of ADRs 0031, 0032 and 0063.
+
 ## Context
 After the move to a public repo, the CI workflow failed on `main` because some API tests time out on GitHub runners. The deploy workflow also expected per-instance GitHub Environments that a new fork does not have.
 

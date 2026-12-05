@@ -110,6 +110,14 @@ export function isFullyLoaded(sample, snapshot) {
   );
 }
 
+/** The error POST /boards answers when the key is taken (apps/api/src/index.ts); its other 409s are not about the key. */
+export const BOARD_KEY_TAKEN = "board key already exists";
+
+/** Whether POST /boards refused the board because another board already uses its key. */
+export function isKeyTaken({ status, data }) {
+  return status === 409 && data?.error === BOARD_KEY_TAKEN;
+}
+
 /** A REST client that keeps the session cookie sign-in sets. */
 class Api {
   constructor(origin) {
@@ -238,7 +246,7 @@ async function main() {
   const workspace =
     workspaces.find((candidate) => candidate.access === "member") ?? (await api.expect("POST", "/workspaces", { name: "Sample" })).workspace;
   const created = await api.request("POST", "/boards", { ...sample.board, workspaceId: workspace.id });
-  if (created.status === 409) {
+  if (isKeyTaken(created)) {
     console.log(`Another board already uses the key ${sample.board.key}. Rename it to load the sample board.`);
     return;
   }
