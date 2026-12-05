@@ -12,6 +12,18 @@ _Avoid_: Deployment, server, site
 A person whose full email is listed in the instance's admin list (no domain patterns). Admins can sign up without an invite and create invites for others.
 _Avoid_: Owner, superuser
 
+**Demo**:
+A build of the web app that runs entirely in the visitor's browser, with no instance behind it, so people can try foxban without an account.
+_Avoid_: Demo instance, sandbox, playground
+
+**Demo board**:
+The one board a visitor plays with in the demo. It starts as a copy of the sample board and lives only in that visitor's browser.
+_Avoid_: Test board, sandbox board
+
+**Sample board**:
+The one ready-made board, with example columns and cards, that every demo board starts as and that a local instance can be seeded with.
+_Avoid_: Seed board, template, example board
+
 ## Workspaces
 
 **Workspace**:

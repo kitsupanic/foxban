@@ -4,7 +4,7 @@
 
 - Stack is locked — see `docs/decisions/`. Do not substitute technologies.
 - Workers runtime is NOT Node: no `fs`/`net`/Node-only packages in `apps/api/src`.
-- All board mutations go through the BoardDO — never write board state to D1.
+- All board mutations go through the BoardDO — never write board state to D1. (Except the browser-only demo, ADR 0132.)
 - Card/column data never lives in D1.
 - WebSocket Hibernation API only — never legacy `ws.addEventListener`.
 - Ordering via fractional indexing (string keys); a move writes one row.
