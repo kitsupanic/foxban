@@ -26,6 +26,7 @@ import {
 import type { BoardState } from "./apply-mutation";
 import { BoardReconciler, isMutationPresentInBoardState, isWrittenSinceSent } from "./reconciliation";
 import { withoutControlText } from "./outgoing-text";
+import { openSocket, SOCKET_OPEN, type AppSocket } from "./socket-factory";
 
 /** An optimistic mutation is rolled back if neither its echo nor an error arrives in time. */
 const PENDING_TIMEOUT_MS = 5_000;
@@ -139,7 +140,7 @@ export function useBoardSocket(
   const [synced, setSynced] = useState(false);
   // Bumped by `retry()` to tear the connect loop down and start it over.
   const [attemptEpoch, setAttemptEpoch] = useState(0);
-  const socketRef = useRef<WebSocket | null>(null);
+  const socketRef = useRef<AppSocket | null>(null);
   // Set by the connect loop: drops an OPEN socket and reconnects at once, free.
   const resyncRef = useRef<((reason: string) => void) | null>(null);
   // Built once by the lazy initializer; like the ref it replaces, it keeps the first boardId's reconciler.
@@ -301,7 +302,7 @@ export function useBoardSocket(
         const ws = socketRef.current;
         const subscribed = mutationSubscribersRef.current.has(mutationId);
         if (!subscribed) silentTimeoutsRef.current += 1;
-        if (ws && ws.readyState === WebSocket.OPEN && (subscribed || silentTimeoutsRef.current >= 2)) {
+        if (ws && ws.readyState === SOCKET_OPEN && (subscribed || silentTimeoutsRef.current >= 2)) {
           silentTimeoutsRef.current = 0;
           resyncRef.current?.(subscribed ? "authored operation timeout resync" : "silent socket resync");
         }
@@ -371,7 +372,7 @@ export function useBoardSocket(
       notifyMutation(mutationId, present ? "accepted" : "verified-retry");
     };
 
-    const handleMessage = (ws: WebSocket, raw: string) => {
+    const handleMessage = (ws: AppSocket, raw: string) => {
       let json: unknown;
       try {
         json = JSON.parse(raw);
@@ -582,7 +583,7 @@ export function useBoardSocket(
       const scheme = location.protocol === "https:" ? "wss" : "ws";
       const url = new URL(`${scheme}://${location.host}/boards/${boardId}/ws`);
       url.searchParams.set("realtimeVersion", REALTIME_PROTOCOL_VERSION);
-      const ws = new WebSocket(url.toString());
+      const ws = openSocket(url.toString());
       socketRef.current = ws;
       snapshotSeenRef.current = false;
       ws.onopen = () => {
@@ -603,7 +604,7 @@ export function useBoardSocket(
      */
     const resync = (reason: string) => {
       const ws = socketRef.current;
-      if (unmounted || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (unmounted || !ws || ws.readyState !== SOCKET_OPEN) return;
       ws.onopen = null;
       ws.onmessage = null;
       ws.onclose = null;
@@ -657,7 +658,7 @@ export function useBoardSocket(
     (sent) => {
       const msg = withoutControlText(sent);
       const ws = socketRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (!ws || ws.readyState !== SOCKET_OPEN) {
         // Disconnected mutations fail fast; nothing is queued.
         console.warn("board socket: not connected, dropping", msg.type);
         return false;

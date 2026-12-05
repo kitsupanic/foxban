@@ -10,6 +10,7 @@ import { leaveRevokedSession, type User } from "./auth";
 import { requestAppUpdateCheck } from "./app-update";
 import { BOARD_AUTHORED_RESYNC_CLOSE, planBoardReconnect, STABLE_CONNECTION_MS, watchResume } from "./access-attempt";
 import { invalidateWorkspaceContext } from "./workspaces";
+import { openSocket, SOCKET_OPEN, type AppSocket } from "./socket-factory";
 
 export const presenceQueryKey = ["presence"] as const;
 
@@ -37,7 +38,7 @@ export function usePresenceState(): PresenceMap {
  */
 export function usePresenceSocket(user: User | null | undefined): void {
   const queryClient = useQueryClient();
-  const socketRef = useRef<WebSocket | null>(null);
+  const socketRef = useRef<AppSocket | null>(null);
 
   useEffect(() => {
     if (!user) {
@@ -81,7 +82,7 @@ export function usePresenceSocket(user: User | null | undefined): void {
         url.searchParams.set("timezone", browserZone);
       }
 
-      const ws = new WebSocket(url.toString());
+      const ws = openSocket(url.toString());
       socketRef.current = ws;
 
       ws.onopen = () => {
@@ -197,7 +198,7 @@ export function usePresenceSocket(user: User | null | undefined): void {
     // later (RFC 6455 §7.1.5): detached, nothing from it can run again.
     const resyncIfOpen = (reason: string) => {
       const ws = socketRef.current;
-      if (unmounted || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (unmounted || !ws || ws.readyState !== SOCKET_OPEN) return;
       ws.onopen = null;
       ws.onmessage = null;
       ws.onclose = null;
