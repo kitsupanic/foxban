@@ -124,6 +124,11 @@ pnpm --filter @foxban/web run check:no-demo    # both builds: the normal one has
 `test:demo` runs `apps/web/playwright.demo.config.ts` (`DEMO_PORT`, default 4174)
 over `apps/web/e2e-demo/`. It starts nothing but `vite preview`, so it takes no E2E lock.
 
+The demo's copy of the board's mutation rules (`apps/web/src/demo/board-mutations.ts`) is held to the server's by one
+table of accept/refuse cases, `packages/shared/test/mutation-parity.ts`, run by both `apps/api/test/mutation-parity.test.ts`
+(the mutation pipeline) and `apps/web/test/mutation-parity.spec.ts` (the demo server). A rule change on either side that
+the other does not follow fails one of them; add a case when a rule is added.
+
 Internal diagnostics are direct Node invocations, not package scripts:
 
 ```bash
