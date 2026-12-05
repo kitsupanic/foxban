@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { ClientMessageSchema } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
-import { runMutation } from "../src/board-mutations";
+import { markRolesExplicit, runMutation } from "../src/board-mutations";
 import { PARITY_BOARD, PARITY_CASES, PARITY_NOW, PARITY_YOU } from "../../../packages/shared/test/mutation-parity";
 
 /**
@@ -14,12 +14,19 @@ function seed(sql: SqlStorage): void {
   for (const column of PARITY_BOARD.columns) {
     sql.exec("INSERT INTO columns(id, title, position, starting, completed) VALUES (?, ?, ?, ?, ?)", column.id, column.title, column.position, Number(column.starting), Number(column.completed));
   }
+  if (PARITY_BOARD.workflowRolesExplicit) markRolesExplicit(sql);
   for (const card of PARITY_BOARD.cards) {
     const title = card.archived ? PARITY_BOARD.columns.find((column) => column.id === card.columnId)!.title : null;
     sql.exec(
-      "INSERT INTO cards(id, column_id, title, position, task_number, created_at, updated_at, archived_at, archived_column_title) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?)",
-      card.id, card.columnId, card.title, card.position, card.taskNumber, card.archived ? 1 : null, title,
+      "INSERT INTO cards(id, column_id, title, position, task_number, task_type, created_at, updated_at, archived_at, archived_column_title) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)",
+      card.id, card.columnId, card.title, card.position, card.taskNumber, card.taskType, card.archived ? 1 : null, title,
     );
+  }
+  for (const relation of PARITY_BOARD.relations) {
+    sql.exec("INSERT INTO card_relations(id, source_card_id, target_card_id, kind) VALUES (?, ?, ?, ?)", relation.id, relation.sourceCardId, relation.targetCardId, relation.kind);
+  }
+  for (const item of PARITY_BOARD.checklistItems) {
+    sql.exec("INSERT INTO checklist_items(id, card_id, text, done, position) VALUES (?, ?, ?, ?, ?)", item.id, item.cardId, item.text, Number(item.done), item.position);
   }
   for (const comment of PARITY_BOARD.comments) {
     sql.exec("INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at) VALUES (?, ?, ?, NULL, 0, 'Hello', 1, 1)", comment.id, comment.cardId, comment.authorId);
