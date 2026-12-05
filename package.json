@@ -6,6 +6,7 @@
   "scripts": {
     "dev:api": "pnpm --filter @foxban/api dev",
     "dev:web": "pnpm --filter @foxban/web dev",
+    "seed": "node scripts/seed.mjs",
     "build": "pnpm --filter @foxban/web build",
     "dev:demo": "pnpm --filter @foxban/web dev:demo",
     "build:demo": "pnpm --filter @foxban/web build:demo",
