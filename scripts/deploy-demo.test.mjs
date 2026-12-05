@@ -16,7 +16,12 @@ test("demoDeployPlan: with DEMO_DOMAIN it deploys the demo config to that domain
   });
 });
 
-test("demoDeployPlan: a domain without an API token, or a domain that is not a bare host, throws", () => {
-  assert.throws(() => demoDeployPlan({ DEMO_DOMAIN: "demo.example.com" }), /CLOUDFLARE_API_TOKEN/);
-  assert.throws(() => demoDeployPlan({ DEMO_DOMAIN: "https://demo.example.com/", CLOUDFLARE_API_TOKEN: "t" }), /DEMO_DOMAIN/);
+test("demoDeployPlan: a domain is enough on a maintainer's machine, where wrangler uses its own login", () => {
+  assert.deepEqual(demoDeployPlan({ DEMO_DOMAIN: "demo.example.com" }), {
+    args: ["deploy", "--config", "apps/web/wrangler.demo.jsonc", "--domain", "demo.example.com"],
+  });
+});
+
+test("demoDeployPlan: a domain that is not a bare host throws", () => {
+  assert.throws(() => demoDeployPlan({ DEMO_DOMAIN: "https://demo.example.com/" }), /DEMO_DOMAIN/);
 });

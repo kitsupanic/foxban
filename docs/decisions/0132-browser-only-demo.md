@@ -9,9 +9,9 @@ foxban is open source, and people deciding whether to run it want to try a board
 ## Decision
 - The demo is a separate build of the web app (`vite --mode demo`) with no instance behind it. A fake backend in `apps/web/src/demo/` answers the REST routes and the board socket. The `hc` client and a socket factory are aliased in only in demo mode, so the production bundle never contains it.
 - Each visitor gets one demo board, copied from the sample board, kept in localStorage with its card history (the last 100 entries per card). "Start over" reloads the sample board. Tabs sync through `BroadcastChannel`.
-- The fake acknowledges changes and lets the client's own `applyMutation` apply them. It builds every activity kind the panel displays from the state before the change. Both mappings are exhaustive, so a new message or activity kind fails `pnpm typecheck` until the fake handles it. A Playwright smoke test runs against the demo build in CI.
+- The fake acknowledges changes and lets the client's own `applyMutation` apply them. It builds every activity kind the panel displays from the state before the change. Both mappings are exhaustive, so a new message or activity kind fails `pnpm typecheck` until the fake handles it. A Playwright smoke test runs against the demo build (`pnpm test:demo`), run locally like the other suites (0070).
 - The visitor is a fixed "You", with two made-up teammates who are board members only. Attachments, GitHub, invites, MCP and workspace admin show "not available in the demo".
-- It deploys as a static-assets Worker from a `demo` GitHub Environment (0063, 0070). The domain is a variable there; nothing deploys while it is unset. The README links to the project's own demo; that link is not instance config.
+- It deploys as a static-assets Worker from a maintainer's machine with `pnpm run deploy:demo`, since there is no CI (0070). The domain comes from `DEMO_DOMAIN` in the deployer's environment, never a committed file (0063); nothing deploys while it is unset. The README links to the project's own demo; that link is not instance config.
 
 ## Consequences
 - This is the one place board changes do not go through the BoardDO: a demo board is never a real board, and nothing it does reaches a server.

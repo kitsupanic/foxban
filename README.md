@@ -197,17 +197,13 @@ Each update can change the database. You do not need to do anything for that. Ev
 
 ### Deploying the demo
 
-The demo is a static build with no server behind it. The `demo` workflow in `.github/workflows/demo.yml` runs its smoke test on each pull request. On each push to `main`, it also deploys the demo as a Worker that only serves files. It reads its settings from a GitHub Environment named `demo`. If that environment has no `DEMO_DOMAIN`, as in a fork, the deploy does nothing.
+The demo is a static build with no server behind it, deployed as a Worker that only serves files. A maintainer deploys it from their own machine; there is no CI (ADR 0070).
 
-To set it up, in the repo's **Settings → Environments**, make an environment named `demo` and add:
+1. Sign in to Cloudflare once with `pnpm exec wrangler login`, or set `CLOUDFLARE_API_TOKEN` to a token that can edit Workers scripts and routes and read zones. Set `CLOUDFLARE_ACCOUNT_ID` too if you can see more than one account.
+2. Run `pnpm test:demo` to check the demo works.
+3. Run `DEMO_DOMAIN=demo.example.com pnpm run deploy:demo`. The domain must be on your Cloudflare account. Without `DEMO_DOMAIN` nothing deploys.
 
-| Name | Kind | What it is |
-|---|---|---|
-| `DEMO_DOMAIN` | Variable | The demo's address, like `demo.example.com`. Its domain must be on your Cloudflare account. |
-| `CLOUDFLARE_API_TOKEN` | Secret | A Cloudflare API token that can edit Workers scripts and Workers routes, and read zones. |
-| `CLOUDFLARE_ACCOUNT_ID` | Variable | Your Cloudflare account id. Needed when the token can see more than one account. |
-
-GitHub Actions must be on for the repo. To try a deploy without uploading, run `DEMO_DOMAIN=demo.example.com pnpm run deploy:demo -- --dry-run`.
+To try a deploy without uploading, add `-- --dry-run`.
 
 ## License
 
