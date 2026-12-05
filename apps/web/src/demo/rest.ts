@@ -58,9 +58,9 @@ const NO_DEVELOPMENT_ON_BOARD: Ok<BoardRoutes["development"]["$get"]> = { cards:
 const NO_DEVELOPMENT_ON_CARD: Ok<CardRoutes["development"]["$get"]> = { pullRequests: [], branches: [] };
 const NO_REPOS: Ok<BoardRoutes["connected-repos"]["$get"]> = { repos: [] };
 
-/** All of a card's comments in one page, newest first as the Worker pages them. */
+/** All of a card's comments in one page, oldest first as the Worker sends each page. */
 function cardComments(board: DemoBoard, cardId: string): Ok<CardRoutes["comments"]["$get"]> {
-  const comments = board.state.comments.filter((comment) => comment.cardId === cardId).sort((a, b) => compareComments(b, a));
+  const comments = board.state.comments.filter((comment) => comment.cardId === cardId).sort(compareComments);
   return { comments, nextBefore: null };
 }
 

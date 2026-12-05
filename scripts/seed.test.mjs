@@ -55,6 +55,11 @@ test("seed: a card with no due date is never scheduled", () => {
   assert.deepEqual(later.map((message) => message.type), ["card.update"]);
 });
 
+test("seed: the demo's note card keeps no description, since it describes the browser-only demo", () => {
+  const { later } = cardMessages(plan(), "Run your own: see the README");
+  assert.deepEqual(later, []);
+});
+
 test("seed: a subtask is created by its parent, then moved to its own column", () => {
   const messages = plan();
   const epic = cardMessages(messages, "I'm an epic with a subtask").created;

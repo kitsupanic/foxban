@@ -13,6 +13,9 @@ import type { BoardColor, BoardIcon, Card, Comment, Snapshot } from "./protocol"
 export type SamplePerson = { id: string; name: string; email: string };
 
 /** The demo's fixed current user. */
+/** The last card, whose description speaks of the browser-only demo: `pnpm seed` leaves it out on a real instance. */
+export const SAMPLE_DEMO_NOTE_CARD_ID = "sample-card-self-host";
+
 export const SAMPLE_YOU: SamplePerson = { id: "sample-you", name: "You", email: "you@example.com" };
 const MIRA: SamplePerson = { id: "sample-mira", name: "Mira Okafor", email: "mira@example.com" };
 const THEO: SamplePerson = { id: "sample-theo", name: "Theo Lindqvist", email: "theo@example.com" };
@@ -116,7 +119,7 @@ const CARDS: Record<(typeof COLUMNS)[number]["id"], CardSpec[]> = {
   ],
   "sample-col-done": [
     {
-      id: "sample-card-self-host",
+      id: SAMPLE_DEMO_NOTE_CARD_ID,
       title: "Run your own: see the README",
       description:
         "This demo runs only in your browser, so it has no accounts, permissions, GitHub links or attachments, and nothing syncs between people. foxban is open source: the README in its repository explains how to deploy your own instance.",

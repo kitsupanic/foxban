@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { createSampleBoard, SAMPLE_YOU } from "../packages/shared/src/sample-board.ts";
+import { createSampleBoard, SAMPLE_DEMO_NOTE_CARD_ID, SAMPLE_YOU } from "../packages/shared/src/sample-board.ts";
 
 /** Must match REALTIME_PROTOCOL_VERSION in packages/shared/src/protocol.ts; the socket answers 409 otherwise. */
 export const REALTIME_PROTOCOL_VERSION = "15";
@@ -41,7 +41,8 @@ export function seedMessages(sample, { userId, now, newId }) {
   const details = (card) => {
     // "You" is the signed-in user. The teammates have no account here, so their cards stay unassigned.
     if (card.assigneeId === SAMPLE_YOU.id) send({ type: "card.assign", id: idFor(card.id), assigneeId: userId });
-    if (card.description) send({ type: "card.update", id: idFor(card.id), description: card.description });
+    // The demo's note card describes the demo, which isn't true of a real instance.
+    if (card.description && card.id !== SAMPLE_DEMO_NOTE_CARD_ID) send({ type: "card.update", id: idFor(card.id), description: card.description });
     if (card.dueDate) send({ type: "card.schedule", id: idFor(card.id), dueDate: card.dueDate });
   };
   // A subtask can't be created as a card: its parent creates it (`subtask.create`), and the board picks its
