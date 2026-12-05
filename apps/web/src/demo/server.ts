@@ -213,7 +213,8 @@ export function createDemoServer({
       try {
         return answerRest(request, () => saved().board, now());
       } catch (error) {
-        // Refused as the Worker refuses a request, with an `{ error }` the client shows as written.
+        // Refused as the Worker refuses a request, with an `{ error }`. The client's readers show their own "Could not
+        // load…" for it; the banner's notice (`onBoardReplaced`) is what tells the visitor why.
         if (replaced) return Response.json({ error: BOARD_REPLACED }, { status: 409 });
         throw error;
       }
@@ -233,8 +234,10 @@ export function createDemoServer({
         return false;
       }
       boardId = fresh.id;
-      // This page shows the fresh board now, though another tab replaced the one it showed before.
+      // This page shows the fresh board now, though another tab replaced the one it showed before: a later
+      // replacement asks for a reload again.
       replaced = false;
+      reloadAsked = false;
       // This tab's sockets count the old board's revisions: they reopen on the fresh board (the page reloads too; the banner does).
       for (const socket of boardSockets) socket.resync();
       channel?.post({ type: "started-over", id: fresh.id });

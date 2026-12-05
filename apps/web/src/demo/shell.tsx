@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { DemoShell } from "../lib/demo-shell";
-import { demoServer } from "./instance";
+import { boardReplaced, demoServer } from "./instance";
 import { DEMO_BOARD_KEY, DEMO_UNAVAILABLE } from "./rest";
 
 /** The project's own repository, whose README explains self-hosting: a project link, not instance config (ADR 0132). */
@@ -21,6 +21,7 @@ function DemoBanner() {
     };
   }, []);
   const [startOverFailed, setStartOverFailed] = useState(false);
+  const replaced = useSyncExternalStore(boardReplaced.subscribe, boardReplaced.get);
   const startOver = () => {
     if (!demoServer.startOver()) {
       setStartOverFailed(true);
@@ -41,6 +42,14 @@ function DemoBanner() {
         Start over
       </button>
       {startOverFailed && <p role="alert">Could not start over: this browser's storage refused it. Clearing this site's data starts over too.</p>}
+      {replaced && (
+        <p role="alert">
+          This demo board was replaced in another tab or by clearing site data.{" "}
+          <button type="button" onClick={() => window.location.reload()} className="rounded-md border border-input bg-background px-2 py-0.5 font-medium hover:bg-accent">
+            Reload
+          </button>
+        </p>
+      )}
     </div>
   );
 }
