@@ -121,8 +121,11 @@ export function createDemoServer({
 
   // The other tab saved its change already: this one only passes its frames to its own sockets.
   channel?.listen((message) => {
-    if (message.type === "changed") forward(message.frames, message.revision);
-    else onBoardReplaced?.();
+    if (message.type === "changed") {
+      // This tab's sockets now show that revision, so a board below it is one this page never showed.
+      seen = Math.max(seen, message.revision);
+      forward(message.frames, message.revision);
+    } else onBoardReplaced?.();
   });
 
   const connectBoard = (client: DemoClient): DemoConnection => {
@@ -203,8 +206,8 @@ export function createDemoServer({
       return null;
     },
     startOver() {
-      // Above every revision this tab has read, so it reads the fresh board as current until the page reloads.
-      const revision = seen + 1;
+      // Above every revision saved or read, so every tab reads the fresh board as a new one, not an older one.
+      const revision = Math.max(seen, store.read()?.revision ?? 0) + 1;
       try {
         store.save({ revision, board: sampleDemoBoard(now()) });
       } catch {

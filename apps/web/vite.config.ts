@@ -62,11 +62,29 @@ function demoModulesPlugin(): Plugin {
   };
 }
 
+/**
+ * The instance build (ADR 0132): any module of the demo, or the sample board it starts from, failing the build when
+ * imported. Exact where `check-no-demo.mjs`, run after it, only looks for marker strings.
+ */
+function noDemoModulesPlugin(): Plugin {
+  const demoDir = source("demo/");
+  return {
+    name: "foxban-no-demo-modules",
+    load(id) {
+      const file = normalizePath(id.split("?")[0]!);
+      if (file.startsWith(demoDir) || file.endsWith("/packages/shared/src/sample-board.ts")) {
+        this.error(`${file} is demo code and must not be imported outside the demo build (ADR 0132).`);
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   define: {
     __FOXBAN_BUILD_ID__: JSON.stringify(buildId),
   },
-  plugins: [foxbanBuildIdPlugin(buildId), ...(mode === "demo" ? [demoModulesPlugin()] : []), react(), tailwindcss()],
+  plugins: [foxbanBuildIdPlugin(buildId), ...(mode === "demo" ? [demoModulesPlugin()] : [noDemoModulesPlugin()]), react(), tailwindcss()],
   // The demo's static files, kept apart from the instance's `dist`.
   build: mode === "demo" ? { outDir: "dist-demo" } : {},
   server: {

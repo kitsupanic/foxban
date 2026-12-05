@@ -152,6 +152,37 @@ test("a board another tab started fresh after the site data was cleared reloads 
   expect(await cardIn(createDemoServer({ storage, now: () => NOW }), "sample-card-tabs")).toMatchObject({ columnId: "sample-col-todo" });
 });
 
+test("a tab that only watched reloads when the board it showed was started fresh behind it", async () => {
+  const { storage, tab } = tabs();
+  const mover = tab();
+  const watcher = tab();
+  const watching = await openDemoBoard(watcher.server);
+  (await openDemoBoard(mover.server)).send(MOVE);
+  storage.removeItem(DEMO_STORAGE_KEY);
+  // A tab opened since starts on the sample board.
+  createDemoServer({ storage, now: () => NOW });
+
+  expect(watching.send(MOVE_TABS)).toEqual([{ type: "error", mutationId: MOVE_TABS.mutationId, message: expect.any(String) }]);
+  expect(watcher.reloads.count).toBe(1);
+  expect(await cardIn(createDemoServer({ storage, now: () => NOW }), "sample-card-tabs")).toMatchObject({ columnId: "sample-col-todo" });
+});
+
+test("Start over saves above every saved revision, even ones this tab never read", async () => {
+  const storage = memoryStorage();
+  const stale = createDemoServer({ storage, now: () => NOW });
+  const busy = await openDemoBoard(createDemoServer({ storage, now: () => NOW }));
+  busy.send(MOVE);
+  busy.send(MOVE_TABS);
+  expect(stale.startOver()).toBe(true);
+  expect(JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!).revision).toBe(3);
+});
+
+test("a path with a malformed escape answers not found", async () => {
+  const server = createDemoServer({ storage: memoryStorage(), now: () => NOW });
+  const response = await server.fetch(new Request(`http://localhost/boards/${DEMO_BOARD_ID}/cards/%E0/comments`));
+  expect(response.status).toBe(404);
+});
+
 test("Start over restores the sample board, for this demo server and after a reload", async () => {
   const storage = memoryStorage();
   const server = createDemoServer({ storage, now: () => NOW });

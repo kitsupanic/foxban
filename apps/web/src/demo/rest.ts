@@ -90,7 +90,13 @@ const ROUTES: Route[] = [
 ];
 
 export function answerRest(request: Request, board: () => DemoBoard, now: number): Response {
-  const path = decodeURIComponent(new URL(request.url).pathname);
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(request.url).pathname);
+  } catch {
+    // A malformed escape: no route has that path, as the Worker would answer.
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
   if (request.method === "GET") {
     for (const route of ROUTES) {
       const match = route.pattern.exec(path);
