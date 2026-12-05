@@ -64,7 +64,8 @@ function cardComments(board: DemoBoard, cardId: string): Ok<CardRoutes["comments
   return { comments, nextBefore: null };
 }
 
-type Route = { pattern: RegExp; answer: (params: string[], board: DemoBoard, now: number) => unknown };
+/** `board` reads the saved board: only the routes that show it call it, since a large one takes a while to read. */
+type Route = { pattern: RegExp; answer: (params: string[], board: () => DemoBoard, now: number) => unknown };
 
 const boardRoute = (rest: string) => new RegExp(`^/boards/${DEMO_BOARD_ID}${rest}$`);
 
@@ -83,12 +84,12 @@ const ROUTES: Route[] = [
   { pattern: boardRoute("/development"), answer: () => NO_DEVELOPMENT_ON_BOARD },
   { pattern: boardRoute("/connected-repos"), answer: () => NO_REPOS },
   { pattern: boardRoute("/cards/([^/]+)/development"), answer: () => NO_DEVELOPMENT_ON_CARD },
-  { pattern: boardRoute("/cards/([^/]+)/comments"), answer: ([cardId], board) => cardComments(board, cardId!) },
+  { pattern: boardRoute("/cards/([^/]+)/comments"), answer: ([cardId], board) => cardComments(board(), cardId!) },
   // One page holds all the card shows, so the client never asks for an older one.
-  { pattern: boardRoute("/cards/([^/]+)/activity"), answer: ([cardId], board): Ok<CardRoutes["activity"]["$get"]> => cardHistoryPage(board.history, cardId!) },
+  { pattern: boardRoute("/cards/([^/]+)/activity"), answer: ([cardId], board): Ok<CardRoutes["activity"]["$get"]> => cardHistoryPage(board().history, cardId!) },
 ];
 
-export function answerRest(request: Request, board: DemoBoard, now: number): Response {
+export function answerRest(request: Request, board: () => DemoBoard, now: number): Response {
   const path = decodeURIComponent(new URL(request.url).pathname);
   if (request.method === "GET") {
     for (const route of ROUTES) {

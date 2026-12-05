@@ -1,6 +1,6 @@
 import type { AppSocket } from "../lib/socket-factory";
 import { demoServer } from "./instance";
-import type { DemoConnection } from "./server";
+import type { DemoConnection, DemoServer } from "./server";
 
 /**
  * The demo build's `src/lib/socket-factory.ts` (aliased in by `vite --mode demo`, ADR 0132): a socket
@@ -21,18 +21,36 @@ class DemoSocket implements AppSocket {
   onerror: ((event: Event) => void) | null = null;
   private connection: DemoConnection | null = null;
 
-  constructor(private readonly url: string) {
+  constructor(
+    private readonly server: Pick<DemoServer, "connect">,
+    private readonly url: string,
+  ) {
     setTimeout(() => this.open(), 0);
   }
 
   private open() {
     // Closed before it opened.
     if (this.readyState !== 0) return;
-    const connection = demoServer.connect(this.url, (data) => {
-      setTimeout(() => {
-        if (this.readyState === SOCKET_OPEN) this.onmessage?.(new MessageEvent("message", { data }));
-      }, 0);
-    });
+    let connection: DemoConnection | null;
+    try {
+      connection = this.server.connect(this.url, {
+        send: (data) => {
+          setTimeout(() => {
+            if (this.readyState === SOCKET_OPEN) this.onmessage?.(new MessageEvent("message", { data }));
+          }, 0);
+        },
+        // After the frames sent before it, as a server's close frame comes after them.
+        close: (code, reason) => {
+          setTimeout(() => {
+            if (this.readyState === SOCKET_OPEN) this.finish(code, reason);
+          }, 0);
+        },
+      });
+    } catch {
+      // The demo failed to open it (the browser's storage refused the board): closed as a server error would close it.
+      this.finish(1011, "");
+      return;
+    }
     if (!connection) {
       this.finish(1006, "");
       return;
@@ -63,6 +81,14 @@ class DemoSocket implements AppSocket {
   }
 }
 
-export function openSocket(url: string): AppSocket {
-  return new DemoSocket(url);
+/** A socket to `server`'s socket at `url`. */
+export function openDemoSocket(server: Pick<DemoServer, "connect">, url: string): AppSocket {
+  return new DemoSocket(server, url);
 }
+
+export function openSocket(url: string): AppSocket {
+  return openDemoSocket(demoServer, url);
+}
+
+// Every value the real module exports, this one exports too: one added there fails `pnpm typecheck` here, not only the demo build.
+({ SOCKET_OPEN, openSocket }) satisfies Record<keyof typeof import("../lib/socket-factory"), unknown>;

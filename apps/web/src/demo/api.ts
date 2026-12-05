@@ -24,3 +24,6 @@ function demoFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
 globalThis.fetch = demoFetch;
 
 export const api = hc<AppType>("/");
+
+// Every value the real module exports, this one exports too: one added there fails `pnpm typecheck` here, not only the demo build.
+({ api }) satisfies Record<keyof typeof import("../lib/api"), unknown>;

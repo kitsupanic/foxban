@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { DemoShell } from "../lib/demo-shell";
 import { demoServer } from "./instance";
 import { DEMO_BOARD_KEY, DEMO_UNAVAILABLE } from "./rest";
@@ -20,8 +20,12 @@ function DemoBanner() {
       root.removeProperty("--app-viewport");
     };
   }, []);
+  const [startOverFailed, setStartOverFailed] = useState(false);
   const startOver = () => {
-    demoServer.startOver();
+    if (!demoServer.startOver()) {
+      setStartOverFailed(true);
+      return;
+    }
     // A fresh page drops every cache of the old board (comments, history) along with it.
     window.location.reload();
   };
@@ -36,9 +40,13 @@ function DemoBanner() {
       <button type="button" onClick={startOver} className="rounded-md border border-input bg-background px-2 py-0.5 font-medium hover:bg-accent">
         Start over
       </button>
+      {startOverFailed && <p role="alert">Could not start over: this browser's storage refused it. Clearing this site's data starts over too.</p>}
     </div>
   );
 }
 
 /** The demo build's `src/lib/demo-shell.ts` (aliased in by `vite --mode demo`). */
 export const demoShell: DemoShell = { boardKey: DEMO_BOARD_KEY, Banner: DemoBanner, unavailable: DEMO_UNAVAILABLE };
+
+// Every value the real module exports, this one exports too: one added there fails `pnpm typecheck` here, not only the demo build.
+({ demoShell }) satisfies Record<keyof typeof import("../lib/demo-shell"), unknown>;

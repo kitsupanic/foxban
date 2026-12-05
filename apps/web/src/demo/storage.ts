@@ -16,25 +16,10 @@ export function memoryStorage(): DemoStorage {
 }
 
 /**
- * The storage `open` gives, or memory when reaching it throws (site data blocked): the demo then runs
- * without keeping changes past the page, and `persistent` is false, since no other tab can share it.
+ * The one localStorage key the demo board lives under (ADR 0132), named for the version of the stored shape: bump it
+ * when the shape changes, so a build never reads a board saved in another shape and builds of two versions never share one.
  */
-export function openDemoStorage(open: () => DemoStorage): { storage: DemoStorage; persistent: boolean } {
-  try {
-    return { storage: open(), persistent: true };
-  } catch {
-    return { storage: memoryStorage(), persistent: false };
-  }
-}
-
-/**
- * Bump when the stored shape changes: a board saved under another version is dropped for a
- * fresh copy of the sample board instead of being read as something it is not.
- */
-export const DEMO_STORAGE_VERSION = 2;
-const storageKey = (version: number) => `foxban-demo-board-v${version}`;
-/** The one localStorage key the demo board lives under (ADR 0132), named for its version so builds of two versions never share it. */
-export const DEMO_STORAGE_KEY = storageKey(DEMO_STORAGE_VERSION);
+export const DEMO_STORAGE_KEY = "foxban-demo-board-v2";
 
 /**
  * Everything one demo board is: the board state a snapshot is cut from (its `comments` are all of
@@ -43,7 +28,11 @@ export const DEMO_STORAGE_KEY = storageKey(DEMO_STORAGE_VERSION);
  */
 export type DemoBoard = { state: BoardState; nextTaskNumber: number; history: Activity[] };
 
-type Stored = { version: number; board: DemoBoard };
+/**
+ * A saved board and its revision. Every save bumps the revision by one, so a tab can tell which changes a socket's
+ * snapshot already holds and when it missed one.
+ */
+export type SavedBoard = { revision: number; board: DemoBoard };
 
 /** A fresh copy of the sample board, as of `now`. */
 export function sampleDemoBoard(now: number): DemoBoard {
@@ -58,39 +47,60 @@ export function snapshotOf({ state }: DemoBoard): Extract<ServerMessage, { type:
   return { type: "snapshot", ...rest };
 }
 
+/** The demo board as one tab reads and saves it. */
+export type DemoBoardStore = {
+  /** The board saved last, by this tab or another; null when nothing readable is saved. */
+  read(): SavedBoard | null;
+  save(saved: SavedBoard): void;
+};
+
 /**
- * The visitor's saved board. Nothing saved, a board from another storage version, or one that no
- * longer parses as a snapshot is replaced by the sample board, saved, so the demo never crashes on it.
+ * The board saved in `storage`, as one tab reads it. Reading a large board takes tens of ms, so the board parsed from
+ * the saved text is kept and reused while the text is unchanged; the text itself is read each time, since another tab
+ * may have saved since.
  */
-export function loadDemoBoard(storage: DemoStorage, now: number): DemoBoard {
-  const stored = readStored(storage);
-  if (stored) return stored;
-  // Starting fresh, the boards older builds kept would only hold the visitor's storage: under the key from before
-  // it named its version, and under each earlier version's.
-  storage.removeItem("foxban-demo-board");
-  for (let version = 1; version < DEMO_STORAGE_VERSION; version++) storage.removeItem(storageKey(version));
-  const board = sampleDemoBoard(now);
-  saveDemoBoard(storage, board);
-  return board;
+export function demoBoardStore(storage: DemoStorage): DemoBoardStore {
+  let text: string | null = null;
+  let saved: SavedBoard | null = null;
+  return {
+    read() {
+      let current: string | null;
+      try {
+        current = storage.getItem(DEMO_STORAGE_KEY);
+      } catch {
+        current = null;
+      }
+      if (current !== text) {
+        text = current;
+        saved = parseSaved(current);
+      }
+      return saved;
+    },
+    save(next) {
+      const nextText = JSON.stringify(next);
+      storage.setItem(DEMO_STORAGE_KEY, nextText);
+      text = nextText;
+      saved = next;
+    },
+  };
 }
 
-function readStored(storage: DemoStorage): DemoBoard | null {
+/** Saves `board` as `revision`, a fresh board's 0. */
+export function saveDemoBoard(storage: DemoStorage, board: DemoBoard, revision = 0): void {
+  demoBoardStore(storage).save({ revision, board });
+}
+
+/** The saved board in `text`, or null for one that no longer parses as a snapshot: the demo never crashes on it. */
+function parseSaved(text: string | null): SavedBoard | null {
+  if (text === null) return null;
   try {
-    const raw = storage.getItem(DEMO_STORAGE_KEY);
-    if (raw === null) return null;
-    const stored = JSON.parse(raw) as Partial<Stored> | null;
-    if (stored?.version !== DEMO_STORAGE_VERSION || !stored.board) return null;
-    const { board } = stored;
+    const { revision, board } = JSON.parse(text) as Partial<SavedBoard>;
+    if (!Number.isInteger(revision) || !board) return null;
     if (!SnapshotSchema.safeParse(snapshotOf(board)).success || !Number.isInteger(board.nextTaskNumber)) return null;
     // The card modal reads these: a bad entry there would crash it, not just look wrong.
     if (!CommentSchema.array().safeParse(board.state.comments).success || !ActivitySchema.array().safeParse(board.history).success) return null;
-    return board;
+    return { revision: revision!, board };
   } catch {
     return null;
   }
-}
-
-export function saveDemoBoard(storage: DemoStorage, board: DemoBoard): void {
-  const stored: Stored = { version: DEMO_STORAGE_VERSION, board };
-  storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
 }
