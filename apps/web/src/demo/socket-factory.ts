@@ -77,7 +77,8 @@ class DemoSocket implements AppSocket {
     this.connection?.close();
     this.connection = null;
     this.readyState = CLOSED;
-    this.onclose?.(new CloseEvent("close", { code, reason, wasClean: true }));
+    // An Event carrying the CloseEvent fields: Node before 23, which runs the demo's tests, has no CloseEvent.
+    this.onclose?.(Object.assign(new Event("close"), { code, reason, wasClean: true }) as CloseEvent);
   }
 }
 

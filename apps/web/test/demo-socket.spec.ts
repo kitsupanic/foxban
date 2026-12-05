@@ -7,7 +7,7 @@ import { openDemoSocket, openSocket, SOCKET_OPEN } from "../src/demo/socket-fact
 
 const BOARD_URL = "ws://localhost/boards/demo-board/ws?realtimeVersion=15";
 
-/** Lets the socket's queued opens, frames and closes run. */
+/** Lets the socket's queued closes run: each step queues the next, so a fixed wait could look too early. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 function watch(socket = openSocket(BOARD_URL)) {
@@ -22,6 +22,8 @@ test("a socket closed before it opened never opens, and closes once however ofte
   const { socket, events } = watch();
   socket.close();
   socket.close();
+  await expect.poll(() => events).toEqual(["close 1000"]);
+  // And no later open or second close.
   await settle();
   expect(events).toEqual(["close 1000"]);
   expect(socket.readyState).toBe(3);
@@ -29,13 +31,13 @@ test("a socket closed before it opened never opens, and closes once however ofte
 
 test("an open socket closed twice closes once, with the first close's code", async () => {
   const { socket, events } = watch();
-  await settle();
-  expect(socket.readyState).toBe(SOCKET_OPEN);
+  await expect.poll(() => socket.readyState).toBe(SOCKET_OPEN);
   socket.close(4000, "first");
   socket.close(1000, "second");
   socket.close();
+  await expect.poll(() => events).toEqual(["open", expect.stringMatching(/^message /), "close 4000"]);
   await settle();
-  expect(events).toEqual(["open", expect.stringMatching(/^message /), "close 4000"]);
+  expect(events).toHaveLength(3);
   expect(socket.readyState).toBe(3);
 });
 
@@ -46,8 +48,7 @@ test("a socket the demo server fails to open closes with 1011 instead of waiting
     },
   };
   const { socket, events } = watch(openDemoSocket(server, BOARD_URL));
-  await settle();
-  expect(events).toEqual(["close 1011"]);
+  await expect.poll(() => events).toEqual(["close 1011"]);
   expect(socket.readyState).toBe(3);
 });
 
@@ -60,11 +61,12 @@ test("a socket the demo server closes hears what was sent before the close, then
     },
   };
   const { socket, events } = watch(openDemoSocket(server, BOARD_URL));
-  await settle();
+  await expect.poll(() => events).toEqual(["open"]);
   client!.send("before");
   client!.close(4000, "resync");
   client!.send("after");
+  await expect.poll(() => events).toEqual(["open", "message before", "close 4000"]);
   await settle();
-  expect(events).toEqual(["open", "message before", "close 4000"]);
+  expect(events).toHaveLength(3);
   expect(socket.readyState).toBe(3);
 });
