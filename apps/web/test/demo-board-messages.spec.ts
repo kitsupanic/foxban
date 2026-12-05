@@ -6,7 +6,8 @@ import { memoryStorage, openDemoBoard as openWithHistory, snapshotOf, type DemoS
 
 // Service-free (ADR 0049): every board change a visitor can make, sent to the demo server as the web client sends it
 // (ADR 0132). What comes back is what the BoardDO would send: the echo, its server-only frames, or an error with the
-// mutation id. "After a reload" is a fresh demo server over the same storage.
+// mutation id. "After a reload" is a fresh demo server over the same storage. Which messages the rules refuse is the
+// shared parity table's (packages/shared/test/mutation-parity.ts); refusals here check what only the demo does.
 
 const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 const sample = createSampleBoard(NOW);
@@ -55,13 +56,13 @@ test.describe("cards", () => {
     expect((await openDemoBoard(reloaded)).send(create("card-2"))).toContainEqual(expect.objectContaining({ type: "card.numbered", id: "card-2", taskNumber: 12 }));
   });
 
-  test("a new card may be assigned to You or a teammate, and is refused in a missing column, under a taken id or for anyone else", async () => {
+  // The board's membership check runs outside the BoardDO's mutation pipeline, so the shared parity table leaves it out.
+  test("a new card may be assigned to You or a teammate, and is refused for anyone else", async () => {
     const { server } = demo();
     const board = await openDemoBoard(server);
     expect(board.send(create("card-mira", { assigneeId: "sample-mira" }))).toHaveLength(2);
     expect(board.send(create("card-you", { assigneeId: "sample-you" }))).toHaveLength(2);
     expect(board.send(create("card-x", { mutationId: "m-stranger", assigneeId: "someone-else" }))).toEqual(refusal("m-stranger"));
-    expect(board.send(create("card-x", { mutationId: "m-nowhere", columnId: "no-such-column" }))).toEqual(refusal("m-nowhere"));
     expect(board.send(create("sample-card-drag", { mutationId: "m-taken" }))).toEqual(refusal("m-taken"));
     // Refusals took no number.
     expect(board.send(create("card-next"))).toContainEqual(expect.objectContaining({ type: "card.numbered", taskNumber: 13 }));
@@ -92,14 +93,10 @@ test.describe("cards", () => {
     });
   });
 
-  test("a card can be unassigned and unscheduled, but not moved to a missing column, given to a stranger, or a subtask retyped", async () => {
+  test("a card is not given to someone outside the board", async () => {
     const { server } = demo();
     const board = await openDemoBoard(server);
-    expect(board.send({ type: "card.assign", mutationId: "m-1", id: "sample-card-assign", assigneeId: null })).toHaveLength(1);
-    expect(board.send({ type: "card.schedule", mutationId: "m-2", id: "sample-card-assign", dueDate: null })).toHaveLength(1);
-    expect(board.send({ type: "card.move", mutationId: "m-3", id: "sample-card-drag", columnId: "no-such-column", position: "a0" })).toEqual(refusal("m-3"));
-    expect(board.send({ type: "card.assign", mutationId: "m-4", id: "sample-card-drag", assigneeId: "someone-else" })).toEqual(refusal("m-4"));
-    expect(board.send({ type: "card.retype", mutationId: "m-5", id: "sample-card-subtask", taskType: "bug" })).toEqual(refusal("m-5"));
+    expect(board.send({ type: "card.assign", mutationId: "m-1", id: "sample-card-drag", assigneeId: "someone-else" })).toEqual(refusal("m-1"));
   });
 });
 
@@ -152,31 +149,6 @@ test.describe("archive and restore", () => {
     const comments = await reloaded.fetch(new Request("http://localhost/boards/demo-board/cards/sample-card-blocked/comments"));
     expect(((await comments.json()) as { comments: unknown[] }).comments).toEqual([]);
   });
-
-  test("an archived card is read-only, and is restored only into a column that exists", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    board.send({ type: "card.delete", mutationId: "m-archive", id: "sample-card-checklist" });
-    const id = "sample-card-checklist";
-    const writes: ClientMessage[] = [
-      { type: "card.update", mutationId: "m-1", id, title: "Edited" },
-      { type: "card.move", mutationId: "m-2", id, columnId: "sample-col-doing", position: "a9" },
-      { type: "card.assign", mutationId: "m-3", id, assigneeId: null },
-      { type: "card.prioritize", mutationId: "m-4", id, priority: "low" },
-      { type: "card.schedule", mutationId: "m-5", id, dueDate: null },
-      { type: "card.retype", mutationId: "m-6", id, taskType: "bug" },
-      { type: "card.delete", mutationId: "m-7", id },
-      { type: "checklist.create", mutationId: "m-8", id: "item-new", cardId: id, text: "More", position: "a9" },
-      { type: "checklist.update", mutationId: "m-9", id: "sample-check-1", done: true },
-      { type: "checklist.delete", mutationId: "m-10", id: "sample-check-1" },
-      { type: "comment.create", mutationId: "m-11", id: "comment-new", cardId: id, authorId: "sample-you", parentCommentId: null, body: "Hi", createdAt: NOW },
-      { type: "label.assign", mutationId: "m-12", id: "join-new", cardId: id, labelId: "sample-label-design" },
-      { type: "relation.create", mutationId: "m-13", id: "relation-new", sourceCardId: id, targetCardId: "sample-card-drag", kind: "relates" },
-      { type: "card.restore", mutationId: "m-14", id, columnId: "no-such-column", position: "a9" },
-      { type: "card.restore", mutationId: "m-15", id: "sample-card-drag", columnId: "sample-col-todo", position: "a9" },
-    ];
-    for (const write of writes) expect(board.send(write)).toEqual(refusal(write.mutationId));
-  });
 });
 
 test.describe("columns", () => {
@@ -188,14 +160,13 @@ test.describe("columns", () => {
     expect((await snapshotOf(reload())).columns.find((column) => column.id === "sample-col-todo")?.title).toBe("Backlog");
   });
 
-  test("a new column is echoed and stays, moves are kept, and a taken id is refused", async () => {
+  test("a new column is echoed and stays, and moves are kept", async () => {
     const { server, reload } = demo();
     const board = await openDemoBoard(server);
     const add: ClientMessage = { type: "column.create", mutationId: "m-1", id: "col-review", title: "Review", position: "a3" };
     const move: ClientMessage = { type: "column.move", mutationId: "m-2", id: "col-review", position: "a1V" };
     expect(board.send(add)).toEqual([add]);
     expect(board.send(move)).toEqual([move]);
-    expect(board.send({ ...add, mutationId: "m-3" })).toEqual(refusal("m-3"));
     expect((await snapshotOf(reload())).columns.find((column) => column.id === "col-review")).toMatchObject({ title: "Review", position: "a1V" });
   });
 
@@ -230,8 +201,6 @@ test.describe("workflow", () => {
       startingColumnId: "sample-col-doing",
       completedColumnId: "sample-col-done",
     };
-    expect(board.send({ ...configure, mutationId: "m-same", completedColumnId: "sample-col-doing" })).toEqual(refusal("m-same"));
-    expect(board.send({ ...configure, mutationId: "m-missing", completedColumnId: "no-such-column" })).toEqual(refusal("m-missing"));
     expect(board.send(configure)).toEqual([configure]);
     // Configured against roles that have since changed.
     expect(board.send({ ...configure, mutationId: "m-stale" })).toEqual(refusal("m-stale"));
@@ -263,13 +232,6 @@ test.describe("checklist", () => {
       { id: "item-new", cardId: "sample-card-checklist", text: "Mine", done: false, position: "a3" },
     ]);
   });
-
-  test("an item under a taken id or on a card that does not exist is refused", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    expect(board.send({ type: "checklist.create", mutationId: "m-1", id: "sample-check-1", cardId: "sample-card-checklist", text: "Again", position: "a3" })).toEqual(refusal("m-1"));
-    expect(board.send({ type: "checklist.create", mutationId: "m-2", id: "item-new", cardId: "no-such-card", text: "Lost", position: "a0" })).toEqual(refusal("m-2"));
-  });
 });
 
 test.describe("labels", () => {
@@ -293,15 +255,6 @@ test.describe("labels", () => {
       { id: "sample-card-label-2", cardId: "sample-card-labels", labelId: "sample-label-tutorial" },
       { id: "join-urgent", cardId: "sample-card-drag", labelId: "label-urgent" },
     ]);
-  });
-
-  test("a label under a taken id, or one put on a missing card, of a missing label or under a taken id, is refused", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    expect(board.send({ type: "label.create", mutationId: "m-1", id: "sample-label-design", name: "Again", color: "red" })).toEqual(refusal("m-1"));
-    expect(board.send({ type: "label.assign", mutationId: "m-2", id: "join-new", cardId: "no-such-card", labelId: "sample-label-design" })).toEqual(refusal("m-2"));
-    expect(board.send({ type: "label.assign", mutationId: "m-3", id: "join-new", cardId: "sample-card-drag", labelId: "no-such-label" })).toEqual(refusal("m-3"));
-    expect(board.send({ type: "label.assign", mutationId: "m-4", id: "sample-card-label-1", cardId: "sample-card-drag", labelId: "sample-label-design" })).toEqual(refusal("m-4"));
   });
 });
 
@@ -348,30 +301,6 @@ test.describe("comments", () => {
     expect(await listed(reload())).toEqual([]);
     expect((await snapshotOf(reload())).commentCounts).not.toHaveProperty("sample-card-drag");
   });
-
-  test("comments are posted only as You, changed only by their author, and answered only on their own thread", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    board.send(comment("c-1"));
-    board.send(comment("c-reply", { parentCommentId: "c-1" }));
-    const refused: ClientMessage[] = [
-      comment("c-as-mira", { authorId: "sample-mira" }),
-      comment("c-1", { mutationId: "m-taken" }),
-      comment("c-lost", { cardId: "no-such-card" }),
-      // A reply to a reply, and a reply on another card's thread.
-      comment("c-deep", { parentCommentId: "c-reply" }),
-      comment("c-elsewhere", { cardId: "sample-card-checklist", parentCommentId: "c-1" }),
-      // Mira's comment on the comments card.
-      { type: "comment.update", mutationId: "m-edit-mira", id: "sample-comment-1", cardId: "sample-card-comments", body: "Mine now", updatedAt: NOW },
-      { type: "comment.delete", mutationId: "m-delete-mira", id: "sample-comment-1", cardId: "sample-card-comments" },
-      // Named under the wrong card.
-      { type: "comment.update", mutationId: "m-edit-wrong-card", id: "c-1", cardId: "sample-card-checklist", body: "Moved?", updatedAt: NOW },
-      { type: "comment.delete", mutationId: "m-delete-missing", id: "no-such-comment", cardId: "sample-card-drag" },
-    ];
-    for (const msg of refused) expect(board.send(msg)).toEqual(refusal(msg.mutationId));
-    board.send({ type: "comment.delete", mutationId: "m-delete-1", id: "c-1", cardId: "sample-card-drag" });
-    expect(board.send({ type: "comment.delete", mutationId: "m-delete-again", id: "c-1", cardId: "sample-card-drag" })).toEqual(refusal("m-delete-again"));
-  });
 });
 
 test.describe("relations and subtasks", () => {
@@ -399,23 +328,6 @@ test.describe("relations and subtasks", () => {
     snapshot = await snapshotOf(reload());
     expect(snapshot.relations.map((relation) => relation.id)).toEqual(["sample-relation-subtask", "sample-relation-blocks", "rel-relates"]);
     expect(snapshot.cards.find((card) => card.id === "sample-card-drag")?.taskType).toBe("task");
-  });
-
-  test("a link to itself, a second link of the same kind either way, a link to a missing card and an impossible subtask link are refused", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    const refused: ClientMessage[] = [
-      link("rel-1", "sample-card-drag", "sample-card-drag"),
-      // The epic already blocks the blocked card.
-      link("rel-2", "sample-card-blocked", "sample-card-epic", "blocks"),
-      link("rel-3", "sample-card-drag", "no-such-card"),
-      link("sample-relation-blocks", "sample-card-drag", "sample-card-tabs"),
-      // A subtask cannot have subtasks, a card has one parent, and a parent is never a subtask.
-      link("rel-4", "sample-card-subtask", "sample-card-drag", "subtask"),
-      link("rel-5", "sample-card-drag", "sample-card-subtask", "subtask"),
-      link("rel-6", "sample-card-drag", "sample-card-epic", "subtask"),
-    ];
-    for (const msg of refused) expect(board.send(msg)).toEqual(refusal(msg.mutationId));
   });
 
   const subtask = (id: string, extra: Partial<Extract<ClientMessage, { type: "subtask.create" }>> = {}): ClientMessage => ({
@@ -448,7 +360,8 @@ test.describe("relations and subtasks", () => {
     expect(snapshot.checklistItems.map((item) => item.id)).toEqual(["sample-check-2", "sample-check-3"]);
   });
 
-  test("a retried subtask keeps its number and takes no new one; any other use of its ids, a missing or subtask parent, or a changed item is refused", async () => {
+  // Which uses of a subtask's ids are refused is the shared parity table's; this is the numbering.
+  test("a retried subtask keeps its number, and neither it nor a refused reuse of its ids takes a new one", async () => {
     const { server } = demo();
     const board = await openDemoBoard(server);
     board.send(subtask("sub-1"));
@@ -456,11 +369,6 @@ test.describe("relations and subtasks", () => {
     const refused: ClientMessage[] = [
       subtask("sub-1", { mutationId: "m-other-title", title: "Another title" }),
       subtask("sub-2", { mutationId: "m-taken-relation", relationId: "rel-sub-1" }),
-      subtask("sub-3", { parentCardId: "no-such-card" }),
-      subtask("sub-4", { parentCardId: "sample-card-subtask" }),
-      // The item is on another card, or its text is not the title the visitor converted.
-      subtask("sub-5", { parentCardId: "sample-card-drag", title: "Tick this item", checklistItemId: "sample-check-1" }),
-      subtask("sub-6", { parentCardId: "sample-card-checklist", title: "Old text", checklistItemId: "sample-check-1" }),
     ];
     for (const msg of refused) expect(board.send(msg)).toEqual(refusal(msg.mutationId));
     expect(board.send(create("card-next"))).toContainEqual(expect.objectContaining({ type: "card.numbered", taskNumber: 12 }));
@@ -491,22 +399,6 @@ test.describe("relations and subtasks", () => {
       expect.objectContaining({ id: "sample-card-epic", position: "a0", subtaskDone: true }),
       expect.objectContaining({ id: "sample-card-subtask", position: "a1", subtaskDone: true }),
     ]);
-  });
-
-  test("a family finish reviewed against a family that has since changed is refused", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    board.send({ type: "column.create", mutationId: "m-column", id: "col-shipped", title: "Shipped", position: "a3" });
-    const stale: ClientMessage[] = [
-      finish({ mutationId: "m-not-completed", columnId: "sample-col-todo" }),
-      finish({ mutationId: "m-parent-moved", expectedParentPosition: "a1" }),
-      finish({ mutationId: "m-family-changed", expectedFamily: [] }),
-      finish({ mutationId: "m-children-left-out", children: [] }),
-      finish({ mutationId: "m-children-twice", children: [{ id: "sample-card-subtask", position: "a1" }, { id: "sample-card-subtask", position: "a2" }] }),
-    ];
-    for (const msg of stale) expect(board.send(msg)).toEqual(refusal(msg.mutationId));
-    // The parent alone, its open subtask left where it is.
-    expect(board.send(finish({ mutationId: "m-parent", scope: "parent", children: [] }))).toHaveLength(1);
   });
 });
 
