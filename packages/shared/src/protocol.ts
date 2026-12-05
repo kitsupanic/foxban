@@ -823,6 +823,7 @@ export type Priority = z.infer<typeof PrioritySchema>;
 export type TaskType = z.infer<typeof TaskTypeSchema>;
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
+export type Snapshot = z.infer<typeof SnapshotSchema>;
 export type PositionsRebalanced = z.infer<typeof PositionsRebalancedSchema>;
 export type CardRestored = z.infer<typeof CardRestoredSchema>;
 export type CardImported = z.infer<typeof CardImportedSchema>;
