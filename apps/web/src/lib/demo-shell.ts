@@ -6,6 +6,11 @@ export type DemoShell = {
   boardKey: string;
   /** The thin banner above every page. */
   Banner: ComponentType;
+  /**
+   * The note shown in place of a feature that needs a real instance (attachments, GitHub,
+   * invites, MCP, workspace admin), so visitors see that it exists.
+   */
+  unavailable: string;
 };
 
 /** Null in the normal build; `vite --mode demo` aliases this module to `src/demo/shell.tsx`. */

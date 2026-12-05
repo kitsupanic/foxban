@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { cardIn, columnByTitle, dragCardTo } from "../e2e/helpers";
+import { cardIn, columnByTitle, dragCardTo, openCardSection } from "../e2e/helpers";
 
 // Against the built demo (ADR 0132): it opens on the visitor's demo board, a move survives a reload,
 // and Start over brings the sample board back.
@@ -49,4 +49,37 @@ test("a move in one tab shows live in another, and Start over in one resets both
     await expect(cardIn(columnByTitle(tab, "To do"), "Drag me to Done")).toBeVisible();
     await expect(cardIn(columnByTitle(tab, "Done"), "Drag me to Done")).toHaveCount(0);
   }
+});
+
+test("features that need a real instance say so where they live, and the page fits under the banner", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/board\/DEMO$/);
+  const note = "Not available in the demo.";
+
+  // The banner sits above viewport-tall pages: they shrink to fit, so the page itself never scrolls.
+  await expect(cardIn(columnByTitle(page, "To do"), "Drag me to Done")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0);
+
+  // MCP and workspace admin, in the navigation.
+  const expand = page.getByRole("button", { name: "Expand navigation" });
+  if (await expand.isVisible()) await expand.click();
+  await expect(page.getByRole("navigation", { name: "Account navigation" }).getByRole("button", { name: /MCP server/ })).toContainText(note);
+  const workspacePages = page.getByRole("list", { name: "Demo pages" });
+  await expect(workspacePages.getByRole("button", { name: /Members/ })).toContainText(note);
+  await expect(workspacePages.getByRole("button", { name: /Settings/ })).toContainText(note);
+
+  // Invites, beside the board's members.
+  const rail = page.getByRole("complementary", { name: "Board members" });
+  if (!(await rail.isVisible())) await page.locator(".board-members-button").click();
+  await expect(rail).toContainText(`Invites: ${note}`);
+
+  // Attachments and GitHub development, in the card.
+  await cardIn(columnByTitle(page, "To do"), "Drag me to Done").click();
+  const dialog = page.getByRole("dialog");
+  await openCardSection(dialog, "attachments");
+  await expect(dialog.getByTestId("card-attachments-section")).toContainText(note);
+  await expect(dialog.getByRole("button", { name: "+ Attach file" })).toHaveCount(0);
+  const development = dialog.locator("details", { has: page.getByRole("heading", { name: "Development" }) });
+  await development.locator("summary").click();
+  await expect(development).toContainText(note);
 });

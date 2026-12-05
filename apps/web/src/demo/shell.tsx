@@ -1,18 +1,32 @@
+import { useLayoutEffect, useRef } from "react";
 import type { DemoShell } from "../lib/demo-shell";
 import { demoServer } from "./instance";
-import { DEMO_BOARD_KEY } from "./rest";
+import { DEMO_BOARD_KEY, DEMO_UNAVAILABLE } from "./rest";
 
 /** The project's own repository, whose README explains self-hosting: a project link, not instance config (ADR 0132). */
 const RUN_YOUR_OWN_URL = "https://github.com/kitsupanic/foxban#readme";
 
 function DemoBanner() {
+  const ref = useRef<HTMLDivElement>(null);
+  // The app's pages are viewport-tall: they fit under the banner, whatever its height, so the page never scrolls.
+  useLayoutEffect(() => {
+    const banner = ref.current;
+    if (!banner) return;
+    const root = document.documentElement.style;
+    const observer = new ResizeObserver(() => root.setProperty("--app-viewport", `calc(100dvh - ${banner.offsetHeight}px)`));
+    observer.observe(banner);
+    return () => {
+      observer.disconnect();
+      root.removeProperty("--app-viewport");
+    };
+  }, []);
   const startOver = () => {
     demoServer.startOver();
     // A fresh page drops every cache of the old board (comments, history) along with it.
     window.location.reload();
   };
   return (
-    <div role="region" aria-label="Demo" className="flex items-center justify-center gap-3 bg-secondary px-3 py-1 text-xs text-secondary-foreground">
+    <div ref={ref} role="region" aria-label="Demo" className="flex items-center justify-center gap-3 bg-secondary px-3 py-1 text-xs text-secondary-foreground">
       <p>
         This is a demo. Changes stay in this browser.{" "}
         <a href={RUN_YOUR_OWN_URL} className="font-medium underline underline-offset-2" target="_blank" rel="noreferrer">
@@ -27,4 +41,4 @@ function DemoBanner() {
 }
 
 /** The demo build's `src/lib/demo-shell.ts` (aliased in by `vite --mode demo`). */
-export const demoShell: DemoShell = { boardKey: DEMO_BOARD_KEY, Banner: DemoBanner };
+export const demoShell: DemoShell = { boardKey: DEMO_BOARD_KEY, Banner: DemoBanner, unavailable: DEMO_UNAVAILABLE };

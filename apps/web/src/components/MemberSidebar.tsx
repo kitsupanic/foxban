@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { Member } from "../lib/api";
 import { usePresenceState } from "../lib/presence";
 import { Avatar } from "./Avatar";
+import { UnavailableInDemo } from "./UnavailableInDemo";
 import { Button } from "./ui/button";
 
 function formatRelativeTime(timestamp: number, now: number): string {
@@ -98,6 +99,7 @@ export function MemberSidebar({
   const sortedMembers = [...onlineMembers, ...offlineMembers];
 
   return (
+    <>
     <ul className="divide-y divide-border overflow-y-auto">
       {sortedMembers.map((member) => {
         const presence = presenceMap[member.id];
@@ -155,5 +157,7 @@ export function MemberSidebar({
         );
       })}
     </ul>
+    <UnavailableInDemo feature="Invites" className="border-t border-border p-3" />
+    </>
   );
 }

@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const MARKERS = ["This is a demo. Changes stay in this browser.", "foxban-demo-board", "sample-card-drag"];
+const MARKERS = ["This is a demo. Changes stay in this browser.", "Not available in the demo.", "foxban-demo-board", "sample-card-drag"];
 const demo = process.argv.includes("--demo");
 const dir = new URL(`../${demo ? "dist-demo" : "dist"}/assets/`, import.meta.url);
 const code = readdirSync(dir).filter((name) => name.endsWith(".js")).map((name) => readFileSync(join(dir.pathname, name), "utf8")).join("\n");
