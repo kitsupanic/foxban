@@ -47,7 +47,7 @@ class DemoSocket implements AppSocket {
         },
       });
     } catch {
-      // The demo failed to open it (the browser's storage refused the board): closed as a server error would close it.
+      // The board this page shows was replaced (the page is reloading): closed as a server error would close it.
       this.finish(1011, "");
       return;
     }

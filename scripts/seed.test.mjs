@@ -4,7 +4,8 @@ import { createSampleBoard, SAMPLE_YOU } from "../packages/shared/src/sample-boa
 import { readFile } from "node:fs/promises";
 import { BOARD_KEY_TAKEN, isFullyLoaded, isKeyTaken, REALTIME_PROTOCOL_VERSION, seedMessages } from "./seed.mjs";
 
-const NOW = Date.UTC(2026, 11, 5, 12);
+// Noon on 5 Dec where the test runs: the sample board dates cards by the local day.
+const NOW = new Date(2026, 11, 5, 12).getTime();
 const ADMIN = "admin-user-id";
 
 function plan() {
