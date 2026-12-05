@@ -1,4 +1,4 @@
-import type { BoardState } from "../src/lib/board-cache";
+import type { BoardState } from "../src/lib/apply-mutation";
 import type { ClientMessage, ServerMessage } from "@foxban/shared";
 import { BoardReconciler, extractBoardState } from "../src/lib/reconciliation";
 

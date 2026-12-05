@@ -64,7 +64,7 @@ const closeLatest = () =>
     ws.readyState = 3;
     ws.onclose?.({ code: 1006 });
   });
-const goOnline = () => act(async () => void g.dispatchEvent(new Event("online")));
+const goOnline = () => act(async () => void (g.dispatchEvent as EventTarget["dispatchEvent"])(new Event("online")));
 /** Runs `step` with the clock `ms` ahead, as if the failures so far had gone on that long. */
 async function withClockAhead(ms: number, step: () => Promise<unknown>) {
   const realNow = Date.now;

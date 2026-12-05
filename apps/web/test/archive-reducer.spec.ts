@@ -69,7 +69,7 @@ test.describe("archive reducer and rollback state transitions", () => {
     };
 
     const initialState: BoardState = {
-      columns: [col1],
+      workflowRolesExplicit: true, columns: [col1],
       cards: [card1],
       archivedCards: [],
       checklistItems: [checklistItem],
@@ -112,7 +112,7 @@ test.describe("archive reducer and rollback state transitions", () => {
     const peerSession = createBoardReconciler("board-1", initialState);
     peerSession.sendOptimistic(deleteMutation);
     const peerRestoredCard = { ...card1, title: "Peer-restored title", updatedAt: 9000 };
-    peerSession.applyServerMessage({ type: "cards.archived", cards: [{ ...card1, archivedAt: 9000, archivedColumnTitle: "Doomed" }] });
+    peerSession.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: [{ ...card1, archivedAt: 9000, archivedColumnTitle: "Doomed" }] });
     peerSession.applyServerMessage({ type: "card.restore", mutationId: "peer-restore", id: card1.id, columnId: col1.id, position: card1.position });
     peerSession.applyServerMessage({ type: "card.update", mutationId: "peer-title", id: card1.id, title: peerRestoredCard.title });
     expect(peerSession.rollback(deleteMutation.mutationId).cacheState!.cards[0].title).toBe(peerRestoredCard.title);
@@ -140,10 +140,10 @@ test.describe("archive reducer and rollback state transitions", () => {
       archivedAt: 1234567890,
       archivedColumnTitle: "Doomed",
     };
-    const stateAfterAuthoritative = columnSession.applyServerMessage({ type: "cards.archived", cards: [authoritativeArchivedCard] }).cacheState!;
+    const stateAfterAuthoritative = columnSession.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: [authoritativeArchivedCard] }).cacheState!;
     const archiveSession = createBoardReconciler("board-1", initialState);
     archiveSession.sendOptimistic(deleteMutation);
-    archiveSession.applyServerMessage({ type: "cards.archived", cards: [authoritativeArchivedCard] });
+    archiveSession.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: [authoritativeArchivedCard] });
     const stateAfterIndividualArchiveRollback = archiveSession.rollback(deleteMutation.mutationId).cacheState!;
     expect(stateAfterIndividualArchiveRollback.cards.some((c) => c.id === "card-1")).toBe(false);
     expect(stateAfterIndividualArchiveRollback.archivedCards).toContainEqual(authoritativeArchivedCard);
@@ -241,7 +241,7 @@ test.describe("archive reducer and rollback state transitions", () => {
     };
 
     const initialState: BoardState = {
-      columns: [survivingColumn],
+      workflowRolesExplicit: true, columns: [survivingColumn],
       cards: [otherCard],
       archivedCards: [archivedCard],
       checklistItems: [checklistItem],
@@ -323,7 +323,7 @@ test.describe("column.move reducer and rollback state transitions", () => {
     const col3: Column = { id: "col-3", title: "Done", position: "a2" };
 
     const initialState: BoardState = {
-      columns: [col1, col2, col3],
+      workflowRolesExplicit: true, columns: [col1, col2, col3],
       cards: [],
       archivedCards: [],
       checklistItems: [],
@@ -386,7 +386,7 @@ test.describe("card.retype reducer and rollback state transitions", () => {
     };
 
     const initialState: BoardState = {
-      columns: [{ id: "col-1", title: "Todo", position: "a0" }],
+      workflowRolesExplicit: true, columns: [{ id: "col-1", title: "Todo", position: "a0" }],
       cards: [card],
       archivedCards: [],
       checklistItems: [],
@@ -428,7 +428,7 @@ test.describe("card.retype reducer and rollback state transitions", () => {
 
 test.describe("subtask families through archive interleavings", () => {
   const family = (): BoardState => ({
-    columns: [
+    workflowRolesExplicit: true, columns: [
       { id: "col-1", title: "Todo", position: "a0" },
       { id: "col-2", title: "Doing", position: "a1" },
     ],
@@ -488,7 +488,7 @@ test.describe("subtask families through archive interleavings", () => {
     const archivedParent = initial.cards
       .filter((card) => card.id === "parent")
       .map((card) => ({ ...card, archivedAt: 4000, archivedColumnTitle: "Doing" }));
-    session.applyServerMessage({ type: "cards.archived", cards: archivedParent });
+    session.applyServerMessage({ type: "cards.archived", mutationId: "m-archived", cards: archivedParent });
     const rolledBack = session.rollback(deleteMutation.mutationId).cacheState!;
     expect(rolledBack.cards.map((card) => card.id)).toEqual(["child"]);
     expect(rolledBack.archivedCards.map((card) => card.id)).toEqual(["parent"]);

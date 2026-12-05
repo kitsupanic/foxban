@@ -344,7 +344,8 @@ test("the board page's REST reads answer as the instance would", async () => {
   const server = createDemoServer({ storage: memoryStorage(), now: () => NOW });
   const get = async (path: string) => {
     const response = await server.fetch(new Request(`http://localhost${path}`));
-    return { status: response.status, body: await response.json() };
+    // Each read below checks its own route's shape.
+    return { status: response.status, body: (await response.json()) as any };
   };
   const id = await demoBoardId(server);
   expect(await get("/me")).toMatchObject({ status: 200, body: { id: "sample-you", name: "You" } });

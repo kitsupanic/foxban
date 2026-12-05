@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"]
+  },
+  // The logic specs, the demo smoke test and the Playwright configs, which `tsconfig.json` leaves out. Not yet e2e/,
+  // whose specs still hold type errors.
+  "include": ["test", "e2e-demo", "playwright*.config.ts", "src/vite-env.d.ts","../api/worker-configuration.d.ts"]
+}
