@@ -33,13 +33,14 @@ function workspaceContinuation(): { workspaceId: string; token: string } | null 
 }
 
 /** In the demo build the board is the only page: every other route lands on it (ADR 0132). */
-function demoRedirect(pathname: string): void {
+function demoRedirect(location: { pathname: string; search: Record<string, unknown> }): void {
   if (!demoShell) return;
   const boardPath = `/board/${demoShell.boardKey}`;
-  if (pathname.toUpperCase() !== boardPath.toUpperCase()) throw redirect({ to: "/board/$boardKey", params: { boardKey: demoShell.boardKey }, replace: true });
+  // A trailing slash is the same board; the search (`?card=`) survives the redirect, and the board route keeps what it knows.
+  if (location.pathname.replace(/\/+$/, "").toUpperCase() !== boardPath.toUpperCase()) throw redirect({ to: "/board/$boardKey", params: { boardKey: demoShell.boardKey }, search: location.search, replace: true });
 }
 
-const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { demoRedirect(location.pathname); if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root, errorComponent: RootError });
+const rootRoute = createRootRoute({ beforeLoad: async ({ location }) => { demoRedirect(location); if (location.pathname === "/login" || location.pathname === "/signup" || location.pathname.startsWith("/join-workspace/")) return; const user = await queryClient.query(meQuery); if (!user) throw redirect({ to: "/login" }); }, component: Root, errorComponent: RootError });
 function Root() { const { data: user } = useQuery(meQuery); usePresenceSocket(user); return <>{demoShell && <demoShell.Banner />}<Outlet /></>; }
 /**
  * Routes below have no error screen of their own, so every route error lands here. Only a failed sign-in check or a

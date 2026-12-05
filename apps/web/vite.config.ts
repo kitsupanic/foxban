@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { INSTANCE_PATHS, instancePathPattern, SOCKET_PATHS } from "./src/lib/instance-paths";
@@ -37,7 +37,8 @@ function foxbanBuildIdPlugin(id: string): Plugin {
   };
 }
 
-const source = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
+// Forward slashes, as Vite resolves ids, so the swap below also matches on Windows.
+const source = (path: string) => normalizePath(fileURLToPath(new URL(`./src/${path}`, import.meta.url)));
 
 /**
  * `vite --mode demo` (ADR 0132): the typed API client, the socket factory and the demo shell resolve to

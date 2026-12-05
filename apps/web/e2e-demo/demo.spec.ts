@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { cardIn, columnByTitle, dragCardTo, openCardSection } from "../e2e/helpers";
 
 // Against the built demo (ADR 0132): it opens on the visitor's demo board, a move survives a reload,
-// and Start over brings the sample board back.
+// Start over brings the sample board back, and what needs an instance says so.
 
 test("open the demo, move a card, reload, and start over", async ({ page }) => {
   await page.goto("/login");
@@ -51,6 +51,12 @@ test("a move in one tab shows live in another, and Start over in one resets both
   }
 });
 
+test("a board link with a trailing slash keeps the card it opens", async ({ page }) => {
+  await page.goto("/board/DEMO/?card=DEMO-1");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page).toHaveURL(/\?card=DEMO-1$/);
+});
+
 test("features that need a real instance say so where they live, and the page fits under the banner", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveURL(/\/board\/DEMO$/);
@@ -63,10 +69,20 @@ test("features that need a real instance say so where they live, and the page fi
   // MCP and workspace admin, in the navigation.
   const expand = page.getByRole("button", { name: "Expand navigation" });
   if (await expand.isVisible()) await expand.click();
-  await expect(page.getByRole("navigation", { name: "Account navigation" }).getByRole("button", { name: /MCP server/ })).toContainText(note);
+  const accountNavigation = page.getByRole("navigation", { name: "Account navigation" });
+  await expect(accountNavigation.getByRole("button", { name: /MCP server/ })).toContainText(note);
+  await expect(accountNavigation.getByRole("button", { name: /Profile/ })).toContainText(note);
   const workspacePages = page.getByRole("list", { name: "Demo pages" });
   await expect(workspacePages.getByRole("button", { name: /Members/ })).toContainText(note);
   await expect(workspacePages.getByRole("button", { name: /Settings/ })).toContainText(note);
+
+  // Profile and Sign out, in the account menu.
+  await page.getByRole("button", { name: "Your account" }).first().click();
+  const accountMenu = page.getByRole("menu");
+  await expect(accountMenu.getByRole("menuitem", { name: /Profile/ })).toContainText(note);
+  await expect(accountMenu.getByRole("menuitem", { name: /Sign out/ })).toContainText(note);
+  await page.keyboard.press("Escape");
+  await expect(accountMenu).toHaveCount(0);
 
   // Invites, beside the board's members.
   const rail = page.getByRole("complementary", { name: "Board members" });
@@ -82,4 +98,8 @@ test("features that need a real instance say so where they live, and the page fi
   const development = dialog.locator("details", { has: page.getByRole("heading", { name: "Development" }) });
   await development.locator("summary").click();
   await expect(development).toContainText(note);
+
+  // Transfer, in the card's actions menu.
+  await dialog.getByRole("button", { name: "Card actions" }).click();
+  await expect(dialog.getByRole("menuitem", { name: /Transfer card/ })).toContainText(note);
 });

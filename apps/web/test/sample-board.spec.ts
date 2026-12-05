@@ -128,11 +128,21 @@ test("its columns carry the roles of a board whose roles follow its ends: the fi
   ]);
 });
 
+test("due dates are local days after the given time, early or late in the day", () => {
+  // The app reads a due date as a local day, so a UTC date would be a day off somewhere in every zone.
+  for (const hour of [0, 23]) {
+    const { snapshot } = createSampleBoard(new Date(2026, 11, 5, hour, 30).getTime());
+    const due = snapshot.cards.flatMap((card) => (card.dueDate ? [card.dueDate] : [])).sort();
+    expect(due).toEqual(["2026-12-06", "2026-12-08", "2026-12-12"]);
+  }
+});
+
 test("cards in the completed column are done and due dates follow the given time", () => {
   const { snapshot } = board;
   const lastColumnId = snapshot.columns.at(-1)!.id;
   for (const card of snapshot.cards) expect(card.subtaskDone).toBe(card.columnId === lastColumnId);
-  const today = new Date(NOW).toISOString().slice(0, 10);
+  const local = new Date(NOW);
+  const today = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")}`;
   for (const card of snapshot.cards) if (card.dueDate) expect(card.dueDate > today).toBe(true);
   expect(createSampleBoard(NOW)).toEqual(board);
 });

@@ -38,7 +38,7 @@ Home (`/`, `HomePage`, [ADR 0066](../decisions/0066-workspace-model.md)): built 
 
 ## The demo build
 
-`vite --mode demo` builds a copy of the web app that runs with no instance behind it ([ADR 0132](../decisions/0132-browser-only-demo.md)). All demo code lives in `apps/web/src/demo/`, and the normal build contains none of it (`pnpm --filter @foxban/web check:no-demo`).
+`vite --mode demo` builds a copy of the web app that runs with no instance behind it ([ADR 0132](../decisions/0132-browser-only-demo.md)). All demo code lives in `apps/web/src/demo/`, and the normal build contains none of it: the web `build` script fails if it does (`apps/web/scripts/check-no-demo.mjs`).
 
 - Socket seam: the board and presence sockets are opened only through `src/lib/socket-factory.ts` (`openSocket`, `AppSocket`), so the demo can hand back an in-browser socket instead of a WebSocket.
 - Module swap: in demo mode a Vite plugin (`demoModulesPlugin` in `vite.config.ts`) resolves `src/lib/api.ts`, `src/lib/socket-factory.ts` and `src/lib/demo-shell.ts` to their versions in `src/demo/`. The rest of the app is unchanged; `demoShell` (null in the normal build) adds the banner, pins the one board and marks features that need an instance as unavailable.

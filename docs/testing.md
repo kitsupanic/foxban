@@ -96,7 +96,7 @@ local application stack. Full validation is root `pnpm test` **plus** the manual
 
 ## Deploy
 
-There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, `pnpm --filter @foxban/web test:e2e` for UI changes, and `pnpm test:demo` plus `pnpm --filter @foxban/web check:no-demo` for changes the demo could feel (ADR 0132). Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button. A maintainer deploys the demo from their machine with `DEMO_DOMAIN=… pnpm run deploy:demo` (`scripts/deploy-demo.mjs`).
+There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, `pnpm --filter @foxban/web test:e2e` for UI changes, and `pnpm test:demo` for changes the demo could feel (ADR 0132). The web `build` script fails when the normal build contains demo code, and `build:demo` fails when the demo build lacks it (`apps/web/scripts/check-no-demo.mjs`), so `pnpm build`, `pnpm run deploy` and `pnpm run deploy:demo` all check it. Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button. A maintainer deploys the demo from their machine with `DEMO_DOMAIN=… pnpm run deploy:demo` (`scripts/deploy-demo.mjs`).
 
 ## Playwright lanes
 
@@ -118,7 +118,7 @@ instance, database or GitHub stub behind it:
 
 ```bash
 pnpm test:demo                                 # builds the demo, serves it, runs apps/web/e2e-demo/
-pnpm --filter @foxban/web run check:no-demo    # the normal build has no demo code; the demo build has it
+pnpm --filter @foxban/web run check:no-demo    # both builds: the normal one has no demo code, the demo one has it
 ```
 
 `test:demo` runs `apps/web/playwright.demo.config.ts` (`DEMO_PORT`, default 4174)
