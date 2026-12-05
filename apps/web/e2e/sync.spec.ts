@@ -35,8 +35,14 @@ declare global {
     __frameHold: FrameHold;
   }
 }
-/** Past the longest jittered reconnect delay (8s × 1.5 in access-attempt.ts): any retry still scheduled has fired. */
+/**
+ * The reconnect give-up window (RECONNECT_GIVE_UP_MS in access-attempt.ts, ADR 0131). Jumping the fake clock
+ * this far fires any retry still scheduled (the longest jittered delay is 8s × 1.5) and ages the current run of
+ * failures past the window, so the next failure of a socket with three or more stops the loop.
+ */
 const RECONNECT_WINDOW_MS = 30_000;
+/** Failures charged in the first seconds of backoff (500 ms, 1 s, 2 s, jittered): three of them no longer stop the loop. */
+const QUICK_ATTEMPTS = 4;
 
 /** A signed-up user in its own browser context (own cookie jar). */
 async function newUser(browser: Browser, suffix: string): Promise<{ page: Page; email: string }> {
@@ -192,7 +198,7 @@ test("a non-member gets the not-a-member state and stops reconnecting", async ({
   await stranger.page.context().close();
 });
 
-test("circuit breaker stops reconnecting after 3 attempts without a valid snapshot, manual Retry restarts budget", async ({
+test("circuit breaker stops reconnecting only once failures outlast the window without a valid snapshot, manual Retry restarts budget", async ({
   browser,
 }) => {
   const owner = await newUser(browser, "sync-storm-breaker");
@@ -206,32 +212,42 @@ test("circuit breaker stops reconnecting after 3 attempts without a valid snapsh
     // and client drops the socket before receiving a valid snapshot.
     ws.send(JSON.stringify({ type: "snapshot", invalidField: true }));
   });
+  // Faked before the board loads; it still runs at real speed until fast-forwarded.
   await owner.page.clock.install();
   await owner.page.goto(`/board/${boardKey}`);
 
-  // Assert Could not connect is visible and circuit breaker trips
+  // Three quick failures no longer stop the loop: inside the window it keeps retrying.
   const couldNotConnect = owner.page.getByText("Could not connect.");
-  await expect(couldNotConnect).toBeVisible({ timeout: 15_000 });
-  expect(connectionAttempts).toBe(3);
-  const finalAttemptsBeforeRetry = connectionAttempts;
+  await expect.poll(() => connectionAttempts, { timeout: 15_000 }).toBeGreaterThanOrEqual(QUICK_ATTEMPTS);
+  await expect(couldNotConnect).toHaveCount(0);
 
-  // Run every timer due within the reconnect window: no attempt was still scheduled.
+  // Past the window, the next failure stops it.
   await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
   await expect(couldNotConnect).toBeVisible();
-  expect(connectionAttempts).toBe(3);
+  const attemptsAtStop = connectionAttempts;
 
-  // Click Retry: restarts attempt budget
+  // Stopped means no retry is scheduled: another window adds no attempt.
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
+  expect(connectionAttempts).toBe(attemptsAtStop);
+
+  // Click Retry: a new run with a fresh budget, so quick failures again do not stop it.
   const retryButton = owner.page.getByRole("button", { name: "Retry" });
   await expect(retryButton).toBeVisible();
   await retryButton.click();
+  await expect(couldNotConnect).toHaveCount(0);
+  await expect
+    .poll(() => connectionAttempts, { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(attemptsAtStop + QUICK_ATTEMPTS);
+  await expect(couldNotConnect).toHaveCount(0);
 
-  await expect.poll(() => connectionAttempts, { timeout: 15_000 }).toBe(6);
-  await expect(couldNotConnect).toBeVisible();
-
-  // Verify no further attempts occur past the new budget
+  // The new run stops once its own failures outlast the window, and stays stopped.
   await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
   await expect(couldNotConnect).toBeVisible();
-  expect(connectionAttempts).toBe(6);
+  const attemptsAtSecondStop = connectionAttempts;
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
+  expect(connectionAttempts).toBe(attemptsAtSecondStop);
   await owner.page.context().close();
 });
 
@@ -303,20 +319,24 @@ test("circuit breaker stops reconnect loop when valid snapshot is followed by im
     ws.close();
   });
 
+  // Faked before the board loads; it still runs at real speed until fast-forwarded.
   await owner.page.clock.install();
   await owner.page.goto(`/board/${boardKey}`);
 
-  // Assert Could not connect is visible after circuit breaker stops
+  // A snapshot that never stays up does not reset the budget, but three quick failures do not stop the loop.
   const couldNotConnect = owner.page.getByText("Could not connect.");
-  await expect(couldNotConnect).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => connectionAttempts, { timeout: 15_000 }).toBeGreaterThanOrEqual(QUICK_ATTEMPTS);
+  await expect(couldNotConnect).toHaveCount(0);
 
-  // Assert exactly three total attempts occurred
-  expect(connectionAttempts).toBe(3);
-
-  // Run every timer due within the reconnect window to verify no fourth attempt occurs
+  // Past the window, the next failure stops it.
   await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
   await expect(couldNotConnect).toBeVisible();
-  expect(connectionAttempts).toBe(3);
+  const attemptsAtStop = connectionAttempts;
+
+  // Stopped means no retry is scheduled: another window adds no attempt.
+  await owner.page.clock.fastForward(RECONNECT_WINDOW_MS);
+  await expect(couldNotConnect).toBeVisible();
+  expect(connectionAttempts).toBe(attemptsAtStop);
 
   await owner.page.context().close();
 });

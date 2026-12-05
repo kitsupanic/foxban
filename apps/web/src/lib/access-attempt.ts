@@ -404,6 +404,11 @@ export const BOARD_AUTHORED_RESYNC_CLOSE = 4000;
 const FAILED_SYNCHRONIZATION_LIMIT = 3;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 8_000;
+/**
+ * A spent failure budget stops the loop only once its failures have run this long (ADR 0131): a phone in a
+ * tunnel keeps retrying through a short loss, while a server that keeps refusing still stops.
+ */
+export const RECONNECT_GIVE_UP_MS = 30_000;
 /** A socket that held a validated snapshot this long resets its backoff and failure budget. */
 export const STABLE_CONNECTION_MS = 10_000;
 /** Hidden longer than this (a phone asleep, a laptop lid shut), a socket that still reports OPEN is resynced on return. */
@@ -411,11 +416,11 @@ export const RESUME_RESYNC_HIDDEN_MS = 30_000;
 
 /**
  * Reconnect-on-resume for a board socket. After a sleep or a network change a socket can still report
- * OPEN while dead: coming back visible after RESUME_RESYNC_HIDDEN_MS, or back online, resyncs it. A short
- * network drop can exhaust the failure budget, so either event also restarts a stopped loop.
- * Returns the cleanup that removes both listeners.
+ * OPEN while dead: coming back visible after RESUME_RESYNC_HIDDEN_MS, or back online, resyncs it. A network
+ * loss longer than RECONNECT_GIVE_UP_MS stops the loop, so either event also restarts a stopped one, or
+ * runs a retry still waiting out its backoff at once. Returns the cleanup that removes both listeners.
  */
-export function watchResume(resync: (reason: string) => void, restartIfStopped: () => void): () => void {
+export function watchResume(resync: (reason: string) => void, reconnectNow: () => void): () => void {
   let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
   const onVisible = () => {
     if (document.visibilityState !== "visible") {
@@ -424,11 +429,11 @@ export function watchResume(resync: (reason: string) => void, restartIfStopped: 
     }
     if (hiddenAt !== null && Date.now() - hiddenAt > RESUME_RESYNC_HIDDEN_MS) resync("resume resync");
     hiddenAt = null;
-    restartIfStopped();
+    reconnectNow();
   };
   const onOnline = () => {
     resync("online resync");
-    restartIfStopped();
+    reconnectNow();
   };
   window.addEventListener("online", onOnline);
   document.addEventListener("visibilitychange", onVisible);
@@ -444,6 +449,8 @@ export type BoardReconnectPlan = {
   delayMs: number | null;
   attempt: number;
   failures: number;
+  /** When the current run of failures began (the caller's clock); meaningless while `failures` is 0. */
+  failingSince: number;
   inTransition: boolean;
 };
 
@@ -455,8 +462,15 @@ export type BoardReconnectPlan = {
  *
  * A transition no read has confirmed since it began (probe `unknown`: offline,
  * or the metadata read failed some other way) is still polled, but charged to the
- * budget, so a lost network stops the loop instead of polling every 2s forever;
- * a confirmed one (4010, probe `pending`) resets it.
+ * budget, and once that is spent it goes on as a transport failure; a confirmed
+ * one (4010, probe `pending`) resets it.
+ *
+ * A transport failure stops the loop only when the budget is spent AND the run of
+ * failures began at least RECONNECT_GIVE_UP_MS ago (ADR 0131); until then it backs
+ * off exponentially up to RECONNECT_MAX_MS. The run begins at the first failure
+ * after the budget was last reset (a stable connection, a new loop), which is when
+ * the socket last held a stable snapshot: a snapshot followed by a quick close does
+ * not restart it, so a server that accepts and drops every socket still stops.
  *
  * Every delay is jittered by a factor of 0.5–1.5: after a deploy or Durable Object restart all of a board's
  * clients close at once, and without it they would reconnect (and ask for a snapshot) in lockstep.
@@ -466,27 +480,35 @@ export function planBoardReconnect(
     code: number;
     attempt: number;
     failures: number;
+    /** The plan's `failingSince` from the previous close; ignored while `failures` is 0. */
+    failingSince: number;
+    /** The caller's clock now, in the same unit as `failingSince`. */
+    now: number;
     inTransition: boolean;
     probe: AccessProbe;
   },
   random: () => number = Math.random,
 ): BoardReconnectPlan {
   const jitter = (ms: number) => Math.round(ms * (0.5 + random()));
+  const { attempt } = input;
   if (input.code === BOARD_ACCESS_TRANSITION_CLOSE || input.probe === "pending")
-    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt: input.attempt, failures: 0, inTransition: true };
+    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt, failures: 0, failingSince: input.failingSince, inTransition: true };
+  // A close charged to the budget starts a run of failures unless one is already going.
+  const failingSince = input.failures === 0 ? input.now : input.failingSince;
   if (input.inTransition && input.probe === "unknown" && input.failures + 1 < FAILED_SYNCHRONIZATION_LIMIT)
-    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt: input.attempt, failures: input.failures + 1, inTransition: true };
+    return { mode: "transition", delayMs: jitter(ACCESS_ATTEMPT_POLL_MS), attempt, failures: input.failures + 1, failingSince, inTransition: true };
   // A deliberate resync is not a transport failure: reconnect promptly and keep the budget as it was.
   if (input.code === BOARD_AUTHORED_RESYNC_CLOSE)
-    return { mode: "transport", delayMs: jitter(RECONNECT_MIN_MS), attempt: input.attempt, failures: input.failures, inTransition: false };
+    return { mode: "transport", delayMs: jitter(RECONNECT_MIN_MS), attempt, failures: input.failures, failingSince: input.failingSince, inTransition: false };
   const failures = input.failures + 1;
-  if (failures >= FAILED_SYNCHRONIZATION_LIMIT)
-    return { mode: "stopped", delayMs: null, attempt: input.attempt, failures, inTransition: false };
+  if (failures >= FAILED_SYNCHRONIZATION_LIMIT && input.now - failingSince >= RECONNECT_GIVE_UP_MS)
+    return { mode: "stopped", delayMs: null, attempt, failures, failingSince, inTransition: false };
   return {
     mode: "transport",
-    delayMs: jitter(Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** input.attempt)),
-    attempt: input.attempt + 1,
+    delayMs: jitter(Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** attempt)),
+    attempt: attempt + 1,
     failures,
+    failingSince,
     inTransition: false,
   };
 }

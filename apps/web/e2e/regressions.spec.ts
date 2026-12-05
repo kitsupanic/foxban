@@ -1048,7 +1048,7 @@ test.describe("editor, draft and layout regressions", () => {
     let failSockets = false;
     await page.routeWebSocket(new RegExp(`/boards/${boardUuid}/ws`), (ws) => {
       if (failSockets) {
-        // Send invalid snapshot to trip circuit breaker after 3 failures
+        // Send invalid snapshot so every reconnect fails until the circuit breaker stops
         ws.send(JSON.stringify({ type: "snapshot", invalidField: true }));
         return;
       }
@@ -1057,6 +1057,8 @@ test.describe("editor, draft and layout regressions", () => {
       server.onMessage((msg) => ws.send(msg));
     });
 
+    // Faked before the board loads (it still runs at real speed), so the reconnect give-up window can be jumped.
+    await page.clock.install();
     await page.goto(`/board/${boardKey}`);
     await addColumn(page, "Todo");
     await addCard(page, "Todo", "Retry Card");
@@ -1080,9 +1082,13 @@ test.describe("editor, draft and layout regressions", () => {
       }
     });
 
-    // Wait for circuit breaker to stop at 3 attempts and expose Could not connect + Retry
+    // The breaker stops once three or more failures outlast the 30 s window (ADR 0131) and exposes
+    // Could not connect + Retry: jump the clock until it has, each jump firing the retry then scheduled.
     const couldNotConnect = dialog.getByText("Could not connect.");
-    await expect(couldNotConnect).toBeVisible({ timeout: 15_000 });
+    await expect(async () => {
+      await page.clock.fastForward(12_000);
+      await expect(couldNotConnect).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 30_000 });
     const retryBtn = dialog.getByRole("button", { name: "Retry", exact: true });
     await expect(retryBtn).toBeVisible();
     await expect(commentEditor).toHaveValue("Draft awaiting terminal retry");

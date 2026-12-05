@@ -1,4 +1,4 @@
-import { createInstallationToken, getAppOwner, getRepository, listAppInstallations, listInstallationRepositories } from "./github";
+import { createInstallationToken, getAppOwner, getOwnerInstallation, getRepository, listAppInstallations, listInstallationRepositories } from "./github";
 import { loadInstanceGitHubApp } from "./github-app";
 
 /**
@@ -116,14 +116,18 @@ const enqueueStatement = (env: Env, repoIds: number[]) =>
  * lists is added, what it no longer lists is dropped. This heals missed webhooks,
  * since GitHub does not retry them, so a repo that is new here (or reinstalled) is queued for backfill
  * as its missed `installation` event would have done (the two-minute backfill cron drains it).
- * Only the App owner's active installations count; the others are returned as `ignoredAccounts`
- * so the Admin page can say why their repos are missing.
+ * Only the App owner's active installation counts, and it is asked for directly: the list of every installation is
+ * capped, and a public App can pass the cap. That list only names the others as `ignoredAccounts`, so the Admin page
+ * can say why their repos are missing; a cut-short list leaves some unnamed but never stops the drop below.
  * Returns null (changing nothing) when GitHub cannot be asked, so a caller shows the last known list.
- * A list GitHub paged past our cap is partial: what it shows is still connected, but nothing is dropped (ADR 0088),
- * and `complete` is false so a caller relying on the drop knows it did not happen.
+ * A repo list GitHub paged past our cap is partial: what it shows is still connected, but nothing is dropped (ADR 0088),
+ * and `complete` is false so a caller relying on the drop knows it did not happen. `queued` says whether any repo was
+ * queued for backfill, so a webhook knows to start the drain.
  * Only rows connected before the re-read started are dropped, so a repo a webhook adds meanwhile survives.
  */
-export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; ownerIsOrganization: boolean; ignoredAccounts: string[]; complete: boolean } | null> {
+export async function refreshConnectedRepos(
+  env: Env,
+): Promise<{ owner: string; ownerIsOrganization: boolean; ignoredAccounts: string[]; complete: boolean; queued: boolean } | null> {
   // connectRepos stamps every write, so a row stamped at or after this was written during the re-read.
   const startedAt = Date.now();
   try {
@@ -132,12 +136,16 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
     // Without a known owner, an empty answer would wrongly drop everything.
     if (!app || !appOwner) return null;
     const owner = appOwner.login;
-    const listedInstallations = await listAppInstallations(env.GITHUB_API_BASE, app.appId, app.privateKey);
-    let truncated = listedInstallations.truncated;
-    const active = listedInstallations.installations.filter((installation) => !installation.suspended);
-    const isOwner = (installation: { account: string }) => installation.account.toLowerCase() === owner.toLowerCase();
-    const installations = active.filter(isOwner);
-    const ignoredAccounts = active.filter((installation) => !isOwner(installation)).map((installation) => installation.account);
+    const ownerInstallation = await getOwnerInstallation(env.GITHUB_API_BASE, app.appId, app.privateKey, appOwner);
+    // Not installed, or suspended: the owner has no repos, so every connected one is dropped.
+    const installations = ownerInstallation && !ownerInstallation.suspended ? [ownerInstallation] : [];
+    // Only names the strangers for the Admin page, so a failure here must not abort the re-read (a failed removal delivery is never redelivered).
+    const listed = await listAppInstallations(env.GITHUB_API_BASE, app.appId, app.privateKey).catch(() => ({ installations: [] }));
+    const ignoredAccounts = listed.installations
+      .filter((installation) => !installation.suspended && installation.account.toLowerCase() !== owner.toLowerCase())
+      .map((installation) => installation.account);
+    let truncated = false;
+    let queued = false;
     // A repo stored under another installation was reinstalled: events since then were dropped, so it is read again too.
     const { results: stored } = await env.DB.prepare("SELECT repo_id AS id, installation_id AS installationId FROM github_repos").all<{ id: number; installationId: number }>();
     const installationOf = new Map(stored.map((repo) => [repo.id, repo.installationId]));
@@ -148,7 +156,9 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
       truncated ||= reposTruncated;
       // shortcut: a "removed" webhook landing between the list above and this upsert is undone (a removal leaves no row to
       // compare against); the window is one GitHub list call and the next re-read drops the repo. Keep a removal tombstone if that ever bites.
-      await connectRepos(env, id, repos, repos.filter((repo) => installationOf.get(repo.id) !== id).map((repo) => repo.id));
+      const queue = repos.filter((repo) => installationOf.get(repo.id) !== id).map((repo) => repo.id);
+      await connectRepos(env, id, repos, queue);
+      queued ||= queue.length > 0;
       kept.push(...repos.map((repo) => repo.id));
     }
     if (truncated) {
@@ -160,7 +170,7 @@ export async function refreshConnectedRepos(env: Env): Promise<{ owner: string; 
         env.DB.prepare("DELETE FROM github_backfill_queue WHERE repo_id NOT IN (SELECT repo_id FROM github_repos)"),
       ]);
     }
-    return { owner, ownerIsOrganization: appOwner.isOrganization, ignoredAccounts, complete: !truncated };
+    return { owner, ownerIsOrganization: appOwner.isOrganization, ignoredAccounts, complete: !truncated, queued };
   } catch (error) {
     console.warn("[github-repos] re-read failed:", error instanceof Error ? error.message : error);
     return null;

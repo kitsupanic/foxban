@@ -4,7 +4,7 @@ Date: 2026-09-09
 
 ## Status
 
-Accepted
+Accepted; the breaker's stop rule is amended by 0131 (the three failures must also span 30 seconds).
 
 ## Context
 
@@ -24,18 +24,18 @@ The root cause was two-fold:
 2. **Snapshot-Validated Connection Health & Stability Window**:
    - In `useBoardSocket`, a connection is healthy only after a valid `snapshot` is applied AND it remains continuously open for 10 seconds (`STABLE_CONNECTION_MS = 10_000`). Only surviving open for 10s resets `attempt` and consecutive failures.
    - Any close before 10s stability—including immediate closes occurring after a valid snapshot—increments `consecutiveFailures`.
-   - Replaced `MAX_FAILED_HANDSHAKES` with `MAX_FAILED_SYNCHRONIZATIONS = 3`. At 3 consecutive unsynchronized/unstable failures, reconnection stops, logging a concise warning and transitioning the board UI to **Could not connect.** with a manual **Retry** button. Clicking Retry resets the budget for 3 more attempts.
+   - Replaced `MAX_FAILED_HANDSHAKES` with `MAX_FAILED_SYNCHRONIZATIONS = 3`. At 3 consecutive unsynchronized/unstable failures, once the first of them is at least 30 seconds old (ADR 0131), reconnection stops, logging a concise warning and transitioning the board UI to **Could not connect.** with a manual **Retry** button. Clicking Retry starts a new run of failures, with a fresh budget and a fresh 30-second window (ADR 0131).
    - Unparseable JSON frames log a sanitized warning without raw payload or user data, close immediately, and count toward the breaker.
    - Established connections that close after achieving 10s stability continue bounded exponential backoff reconnection and must achieve stability again on reconnect.
 
 3. **Presence Reconnect Bounds & Stability**:
    - `usePresenceSocket` adopts the same `STABLE_CONNECTION_MS = 10_000` stability window and `MAX_FAILED_SYNCHRONIZATIONS = 3` limit.
-   - Closes occurring before 10s stability (or before receiving a valid `presence.snapshot`) count toward 3 failures. At 3 failures, reconnection halts with one console warning. Presence failure remains non-blocking for board interaction.
+   - Closes occurring before 10s stability (or before receiving a valid `presence.snapshot`) count toward 3 failures. At 3 failures, once the first is at least 30 seconds old (ADR 0131), reconnection halts with one console warning. Presence failure remains non-blocking for board interaction.
 4. **Protocol Bumps**:
    - Any future wire contract change that cannot be safely parsed by older deployed clients requires bumping `REALTIME_PROTOCOL_VERSION`.
 
 ## Consequences
 
 - Outdated clients cannot scan DO SQLite storage after deployments.
-- Clients encountering unparseable or rejected frames stop reconnecting after 3 attempts instead of creating infinite reconnect loops.
+- Clients encountering unparseable or rejected frames stop reconnecting after 3 attempts and 30 seconds (ADR 0131) instead of creating infinite reconnect loops.
 - Normal network drops after a valid snapshot continue to reconnect automatically.

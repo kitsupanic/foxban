@@ -283,6 +283,12 @@ createServer(async (req, res) => {
     if (url.pathname === "/app/installations") return json(res, 200, [{ id: INSTALLATION_ID, account: { login: OWNER }, suspended_at: null }]);
   }
 
+  // The owner's own installation, which the API looks up directly rather than paging the whole list.
+  if (req.method === "GET" && (url.pathname === `/users/${OWNER}/installation` || url.pathname === `/orgs/${OWNER}/installation`)) {
+    if (!validAppJwt(req.headers.authorization)) return json(res, 401, { message: "Bad credentials" });
+    return json(res, 200, { id: INSTALLATION_ID, account: { login: OWNER }, suspended_at: null });
+  }
+
   // ---- GitHub: installation token reads
   if (url.pathname === "/installation/repositories") {
     const list = [...repositories.values()].map(({ id, name, full_name, private: isPrivate }) => ({ id, name, full_name, private: isPrivate }));

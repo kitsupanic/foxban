@@ -350,6 +350,38 @@ describe("pruning ended agent credentials", () => {
     expect(results.map((row) => row.name)).toEqual(["expired-recently", "live", "revoked-recently"]);
     expect((await callMcp(token)).status).toBe(401);
   });
+
+  it("finds them through the revoked_at and expires_at indexes (migration 0036), not by reading the whole table every minute", async () => {
+    // The statements the prune runs, with their binds, so the plan asked for is the real one.
+    const statements: Array<{ sql: string; binds: unknown[] }> = [];
+    const recording = new Proxy(env.DB, {
+      get(target, property) {
+        if (property !== "prepare") {
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (sql: string) => {
+          const entry = { sql, binds: [] as unknown[] };
+          statements.push(entry);
+          return new Proxy(target.prepare(sql), {
+            get(statement, key) {
+              if (key === "bind") return (...values: unknown[]) => ((entry.binds = values), statement.bind(...values));
+              const value = Reflect.get(statement, key);
+              return typeof value === "function" ? value.bind(statement) : value;
+            },
+          });
+        };
+      },
+    });
+    await pruneAgentCredentials({ ...env, DB: recording } as typeof env);
+    expect(statements).toHaveLength(1);
+    const { sql, binds } = statements[0]!;
+    const plan = (await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>()).results.map((row) => row.detail).join("\n");
+    // Without the indexes the inner SELECT is `SCAN agent_credentials`.
+    expect(plan, plan).not.toMatch(/\bSCAN agent_credentials\b/);
+    expect(plan, plan).toContain("USING INDEX agent_credentials_revoked (revoked_at<?)");
+    expect(plan, plan).toContain("USING INDEX agent_credentials_expires (expires_at<?)");
+  });
 });
 
 const DAY = 24 * 60 * 60 * 1000;

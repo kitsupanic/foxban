@@ -25,10 +25,20 @@ type FakeRepo = { id: number; full_name: string; private?: boolean };
 type FakeInstallation = { id: number; account: string; repos: FakeRepo[]; suspended?: boolean };
 
 /**
- * The fake GitHub: what it knows (`owner`, `installations`) and how it fails. Everything else passes through.
+ * The fake GitHub: what it knows (`owner`, whether it is an `organization`, `installations`) and how it fails. Everything else passes through.
  * `GET /repositories/{id}` answers a connected repo's stored name, unless `renamed` names it otherwise (renamed on GitHub since).
+ * `GET /app/installations` pages as GitHub does; an account's installation (`/orgs/{org}/installation` for an organization,
+ * `/users/{user}/installation` otherwise) is the first in `installations` on that account.
  */
-export const github = { owner: OWNER as string | null, installations: [] as FakeInstallation[], listingDown: false, calls: [] as string[], renamed: new Map<number, string>() };
+export const github = {
+  owner: OWNER as string | null,
+  organization: false,
+  installations: [] as FakeInstallation[],
+  listingDown: false,
+  calls: [] as string[],
+  renamed: new Map<number, string>(),
+};
+const installationView = (i: FakeInstallation) => ({ id: i.id, account: { login: i.account }, suspended_at: i.suspended ? "2026-11-01T00:00:00Z" : null });
 let realFetch: typeof fetch;
 
 /** True when the Bearer value is an RS256 JWT for this App, signed by the generated key. */
@@ -59,7 +69,7 @@ async function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     if (!(await validAppJwt(bearer))) return unauthorized();
     if (method === "GET" && url.pathname === "/app") {
       if (github.owner === null) return Response.json({ message: "Service Unavailable" }, { status: 503 });
-      return Response.json({ id: APP_ID, slug: "foxban-test", owner: { login: github.owner } });
+      return Response.json({ id: APP_ID, slug: "foxban-test", owner: { login: github.owner, type: github.organization ? "Organization" : "User" } });
     }
     // `listingDown` fails the listings only: an installation event still mints its token to check what it can reach.
     const mint = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
@@ -70,10 +80,21 @@ async function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     if (method === "POST" && mint) return Response.json({ token: `ghs_installation_${mint[1]}` }, { status: 201 });
     if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });
     if (method === "GET" && url.pathname === "/app/installations") {
-      return Response.json(
-        github.installations.map((i) => ({ id: i.id, account: { login: i.account }, suspended_at: i.suspended ? "2026-11-01T00:00:00Z" : null })),
-      );
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const perPage = Number(url.searchParams.get("per_page") ?? "30");
+      return Response.json(github.installations.slice((page - 1) * perPage, page * perPage).map(installationView));
     }
+  }
+  const accountInstallation = url.pathname.match(/^\/(orgs|users)\/([^/]+)\/installation$/);
+  if (method === "GET" && accountInstallation) {
+    if (!(await validAppJwt(bearer))) return unauthorized();
+    if (github.listingDown) return Response.json({ message: "Service Unavailable" }, { status: 503 });
+    const login = decodeURIComponent(accountInstallation[2]!).toLowerCase();
+    const found = github.installations.find((i) => i.account.toLowerCase() === login);
+    // GitHub answers the path for the account's type only.
+    const isOrganization = github.owner !== null && github.owner.toLowerCase() === login ? github.organization : false;
+    if (!found || (accountInstallation[1] === "orgs") !== isOrganization) return Response.json({ message: "Not Found" }, { status: 404 });
+    return Response.json(installationView(found));
   }
   const byId = url.pathname.match(/^\/repositories\/(\d+)$/);
   if (method === "GET" && byId) {
@@ -112,7 +133,7 @@ export function useFakeGitHub(): void {
   beforeEach(async () => {
     await env.DB.exec("DELETE FROM github_repos");
     await env.DB.exec("DELETE FROM github_app");
-    Object.assign(github, { owner: OWNER, installations: [], listingDown: false, calls: [], renamed: new Map() });
+    Object.assign(github, { owner: OWNER, organization: false, installations: [], listingDown: false, calls: [], renamed: new Map() });
     realFetch = globalThis.fetch;
     globalThis.fetch = fakeGitHubFetch as typeof fetch;
   });

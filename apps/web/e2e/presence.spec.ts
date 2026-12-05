@@ -294,7 +294,7 @@ test("owner and admin role pills appear in desktop rail and mobile drawer beside
   await adminOwner.page.context().close();
 });
 
-test("circuit breaker stops presence reconnects after 3 attempts with invalid presence snapshot", async ({
+test("circuit breaker stops presence reconnects only once failures outlast the window with invalid presence snapshot", async ({
   browser,
 }) => {
   const user = await newUser(browser, "presence-breaker", "Breaker User");
@@ -302,22 +302,43 @@ test("circuit breaker stops presence reconnects after 3 attempts with invalid pr
   const boardKey = await createBoard(user.page, boardName);
 
   let presenceAttempts = 0;
+  let stops = 0;
+  user.page.on("console", (message) => {
+    if (message.text().includes("presence socket: stopped reconnecting")) stops += 1;
+  });
   await user.page.routeWebSocket(/\/presence\/ws/, (ws) => {
     presenceAttempts += 1;
     // Send a tagged but schema-invalid frame so the socket opens, PresenceServerMessageSchema rejects it,
     // and client drops the socket before receiving a valid snapshot.
     ws.send(JSON.stringify({ type: "presence.snapshot", invalidField: true }));
   });
+  // Faked before the board loads; it still runs at real speed until fast-forwarded.
   await user.page.clock.install();
   await user.page.goto(`/board/${boardKey}`);
   await expect(user.page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
-  // Wait for the circuit breaker to stop reconnecting after 3 consecutive failures
-  await expect.poll(() => presenceAttempts, { timeout: 15_000 }).toBe(3);
-  // Run every timer due past the longest jittered reconnect delay (8s × 1.5): no attempt was still scheduled.
+
+  // Three quick failures (500 ms, 1 s, 2 s of backoff) no longer stop the loop: it keeps retrying.
+  await expect.poll(() => presenceAttempts, { timeout: 15_000 }).toBeGreaterThanOrEqual(4);
+  expect(stops).toBe(0);
+
+  // Past the 30 s give-up window (ADR 0131) the next failure stops it.
+  await user.page.clock.fastForward(30_000);
+  await expect.poll(() => stops).toBe(1);
+  const attemptsAtStop = presenceAttempts;
+
+  // Stopped means no retry is scheduled: another window adds no attempt.
   await user.page.clock.fastForward(30_000);
   await expect(user.page.getByRole("heading", { name: boardName, exact: true })).toBeVisible();
-  expect(presenceAttempts).toBe(3);
+  expect(presenceAttempts).toBe(attemptsAtStop);
   await expect(user.page.getByRole("button", { name: "Add column", exact: true })).toBeVisible();
+  // A stopped presence socket is silent: the board's own connection is unaffected.
   await expect(user.page.getByText("Could not connect.")).toHaveCount(0);
+
+  // The network coming back starts a new run with a fresh budget.
+  await user.page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => presenceAttempts, { timeout: 15_000 }).toBeGreaterThanOrEqual(attemptsAtStop + 4);
+  expect(stops).toBe(1);
+  await user.page.clock.fastForward(30_000);
+  await expect.poll(() => stops).toBe(2);
   await user.page.context().close();
 });

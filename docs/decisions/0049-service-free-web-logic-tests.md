@@ -16,6 +16,6 @@ Pure reducer, reconciliation and task-key specs lived in `apps/web/e2e/` under t
 ## Consequences
 - Logic feedback no longer depends on Cloudflare credentials, browser binaries, migrations, free ports or the E2E lock, and its artifacts are isolated in `test-results-logic/`.
 - Logic and browser selections are disjoint and together preserve all 175 original web cases: 23 moved out of browser discovery into the logic project, leaving 152 in the browser gate. No web case was deleted.
-- Separately, the API suite loses only the independent binding-shape canary (`apps/api/test/harness.test.ts`), so API discovery goes from 218 to 217 cases. That deletion has nothing to do with the web union.
+- Separately, the API suite loses only its independent binding-shape canary test (deleted here), so API discovery goes from 218 to 217 cases. That deletion has nothing to do with the web union.
 - `pnpm test` now includes a browser-package script, so a broken logic config fails the automatic dev gate — the intended trade for covering that layer automatically.
 - Rejected: adding Vitest to `apps/web` (a second runner for specs that already pass under the installed one), keeping aliases for the deleted lanes (they re-advertise the misleading `affected`/`last-failed` semantics), and adding a browser gate to CI (superseded question, settled by ADR 0032).

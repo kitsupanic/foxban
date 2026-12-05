@@ -9,7 +9,7 @@ ADR 0008 fixed session-cookie auth but not the credential mechanism. The Workers
 ## Decision
 - **Credentials:** email+password. Hashing via WebCrypto PBKDF2 (SHA-256, 100 000 iterations, 16-byte random salt), stored as `pbkdf2:100000:<salt b64>:<hash b64>`. Verification uses workerd's `crypto.subtle.timingSafeEqual` (present; XOR-accumulate fallback kept for non-workerd typings).
 - **Sessions:** 32-byte random hex id in D1, 30-day expiry; cookie `session` HttpOnly/SameSite=Lax/Path=/, Secure only over https.
-- **Open signup:** `POST /auth/signup` is unauthenticated. Requirements' "no public signup" non-goal bars multi-tenant onboarding, not registration on an internal 2-user tool; there is no invite-only bootstrap problem to solve.
+- **Open signup:** `POST /auth/signup` is unauthenticated. The original "no public signup" non-goal barred multi-tenant onboarding, not registration on an internal 2-user tool; there is no invite-only bootstrap problem to solve.
 - **Membership at connect only:** `GET /boards/:id/ws` checks auth + membership before the upgrade (plain curl gets 401/403, never 426). Revoking membership does not terminate live sockets.
 
 ## Consequences

@@ -15,7 +15,7 @@ import { leaveRevokedSession } from "./auth";
 import { boardQueryKey } from "./board-cache";
 import { invalidateCardActivity, recordActivities } from "./activity";
 import { invalidateDevelopmentQueries } from "./card-development";
-import { commentCursorParam, mergeComments, pageCursor, readCommentPages, type CardCommentsLoaded, type CardCommentsPage, type CommentCursor } from "./comment-pages";
+import { commentCursorParam, mergeOlderPage, pageCursor, readCommentPages, type CardCommentsLoaded, type CardCommentsPage, type CommentCursor } from "./comment-pages";
 import {
   BOARD_AUTHORED_RESYNC_CLOSE,
   planBoardReconnect,
@@ -225,10 +225,11 @@ export function useBoardSocket(
         if (!mountedRef.current) return;
         // A frame, snapshot or reread that landed mid-read may have moved past this page: read again.
         if (generation() !== before || commentCursorsRef.current.get(cardId) !== cursor) continue;
+        // The base only: an own comment the server has not echoed yet is a pending mutation, rebased on top.
         const known = reconcilerRef.current.getBaseState()?.comments.filter((comment) => comment.cardId === cardId) ?? [];
-        // What is already loaded is as new as this page or newer, so it wins.
+        // What is already loaded is as new as this page or newer, so it wins; what the page's range no longer holds goes.
         const next = pageCursor(page);
-        const cacheState = reconcilerRef.current.installCardComments(cardId, mergeComments(page.comments, known), next);
+        const cacheState = reconcilerRef.current.installCardComments(cardId, mergeOlderPage(known, page, cursor), next);
         if (!cacheState) throw new Error("The board is not loaded yet.");
         commentCursorsRef.current.set(cardId, next);
         queryClient.setQueryData<BoardState>(boardQueryKey(boardId), cacheState);
@@ -316,14 +317,25 @@ export function useBoardSocket(
     let unmounted = false;
     let attempt = 0;
     let consecutiveFailures = 0;
+    // When the current run of failures began: a spent budget stops the loop only once it is old enough (ADR 0131).
+    let failingSince = 0;
     // True once the failure budget ran out: only a manual or network-return retry restarts.
     let stopped = false;
     // Set by the server's 4010 and cleared by a snapshot or a fresh metadata read.
     let inTransition = false;
     let transitionStartedAt = 0;
     let retryTimer: number | undefined;
+    // What `retryTimer` will run, while it is waiting: null when a socket is connecting or open, or the loop stopped.
+    let pendingRetry: (() => void) | null = null;
     let stableTimer: number | undefined;
     setHandshakeFailed(false);
+    const scheduleRetry = (run: () => void, delayMs: number) => {
+      pendingRetry = run;
+      retryTimer = window.setTimeout(() => {
+        pendingRetry = null;
+        run();
+      }, delayMs);
+    };
     /**
      * A reconnect snapshot replaces the authoritative base; discard its old
      * pending mutations instead of rebasing them onto the new snapshot.
@@ -521,11 +533,14 @@ export function useBoardSocket(
         code,
         attempt,
         failures: consecutiveFailures,
+        failingSince,
+        now: Date.now(),
         inTransition,
         probe,
       });
       attempt = plan.attempt;
       consecutiveFailures = plan.failures;
+      failingSince = plan.failingSince;
       if (plan.mode === "transition") {
         if (!inTransition) {
           inTransition = true;
@@ -540,14 +555,16 @@ export function useBoardSocket(
         // itself cannot see the status code of a rejected upgrade.
         void queryClient.invalidateQueries({ queryKey: ["board-meta-by-key"] });
         void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-        retryTimer = window.setTimeout(connect, plan.delayMs ?? 0);
+        scheduleRetry(connect, plan.delayMs ?? 0);
         return;
       }
       inTransition = false;
+      // A transition no read confirmed goes on as a transport failure once its budget is spent:
+      // show the ordinary reconnecting state, not "Updating access…". A confirmed one sets it again.
+      setAccessState("ready");
       if (plan.mode === "stopped" || plan.delayMs === null) {
         console.warn("board socket: stopped reconnecting after unsynchronized failures");
         stopped = true;
-        setAccessState("ready");
         // Nothing will resend or resync mutations dropped by this or an earlier close: show only confirmed state. Not on a quick reconnect, whose snapshot replaces the cache anyway.
         const confirmed = reconcilerRef.current.getCacheState();
         if (confirmed) queryClient.setQueryData<BoardState>(boardQueryKey(boardId), confirmed);
@@ -555,7 +572,7 @@ export function useBoardSocket(
         eventsRef.current?.halted?.();
         return;
       }
-      retryTimer = window.setTimeout(() => {
+      scheduleRetry(() => {
         requestAppUpdateCheck();
         connect();
       }, plan.delayMs);
@@ -598,13 +615,24 @@ export function useBoardSocket(
     // teardown cancels cleanly without establishing a spurious unmounted connection.
     retryTimer = window.setTimeout(connect, 0);
 
-    // A short network drop can exhaust the failure budget; coming back online or visible retries.
-    const retryIfStopped = () => {
-      if (stopped && !unmounted) retry();
+    // A network loss that outlasts the reconnect window stops the loop; coming back online or visible retries.
+    // A retry still waiting out its backoff runs now, in the same run of failures (ADR 0131). A socket
+    // already connecting or open is left alone, so repeated events open at most one socket.
+    const reconnectNow = () => {
+      if (unmounted) return;
+      if (stopped) {
+        retry();
+        return;
+      }
+      const run = pendingRetry;
+      if (!run) return;
+      clearTimeout(retryTimer);
+      pendingRetry = null;
+      run();
     };
     // After a sleep or a network change a socket can still report OPEN while dead, and a viewer who
     // does not edit would never notice: resync it (an immediate free reconnect and a fresh snapshot).
-    const stopWatchingResume = watchResume(resync, retryIfStopped);
+    const stopWatchingResume = watchResume(resync, reconnectNow);
 
     return () => {
       unmounted = true;

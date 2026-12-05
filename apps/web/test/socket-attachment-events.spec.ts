@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ClientMessage, ServerMessage } from "@foxban/shared";
+import { RECONNECT_GIVE_UP_MS } from "../src/lib/access-attempt";
 import type { BoardState } from "../src/lib/apply-mutation";
 
 // Service-free (ADR 0049): `useBoardSocket` runs under react-dom in Node against a fake
@@ -182,18 +183,31 @@ test("an instant mutation a reconnect leaves uncertain is forgotten once its sna
   await unmount();
 });
 
-test("a spent reconnect budget halts the attachments module", async () => {
+/** Runs `step` with the clock `ms` ahead, as if the failures so far had gone on that long. */
+async function withClockAhead(ms: number, step: () => Promise<unknown>) {
+  const realNow = Date.now;
+  Date.now = () => realNow() + ms;
+  try {
+    await step();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test("a short network loss does not halt the attachments module, and a long one does", async () => {
   const { calls, ws, unmount } = await mount();
   let current = ws;
-  // Three transport failures: retries after 500 ms and 1 s, then the loop stops.
-  for (const delay of [600, 1100]) {
+  // Three transport failures within two seconds: retries after 500 ms, 1 s and 2 s. The budget is spent,
+  // but a loss that short keeps reconnecting, so an upload waiting for its confirmation still waits.
+  for (const delay of [600, 1100, 2100]) {
     await act(async () => current.onclose?.({ code: 1006 }));
     await wait(delay);
     expect(FakeSocket.last).not.toBe(current);
     current = FakeSocket.last!;
   }
   expect(calls).not.toContain("halted");
-  await act(async () => current.onclose?.({ code: 1006 }));
+  // Once the failures have gone on for the whole window, the next one stops the loop.
+  await withClockAhead(RECONNECT_GIVE_UP_MS, () => act(async () => current.onclose?.({ code: 1006 })));
   expect(calls).toContain("halted");
   await unmount();
 });
@@ -205,14 +219,14 @@ for (const [name, fire] of [
   test(`a board socket that gave up reconnects on ${name}`, async () => {
     const { ws, unmount } = await mount();
     let current = ws;
-    // Three transport failures spend the budget: retries after 500 ms and 1 s, then it stops.
+    // Retries after 500 ms and 1 s; the third failure, with the window passed, stops it.
     for (const delay of [600, 1100]) {
       await act(async () => current.onclose?.({ code: 1006 }));
       await wait(delay);
       expect(FakeSocket.last).not.toBe(current);
       current = FakeSocket.last!;
     }
-    await act(async () => current.onclose?.({ code: 1006 }));
+    await withClockAhead(RECONNECT_GIVE_UP_MS, () => act(async () => current.onclose?.({ code: 1006 })));
     await wait(50);
     expect(FakeSocket.last).toBe(current);
     await act(async () => fire());

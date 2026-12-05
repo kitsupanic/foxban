@@ -2149,18 +2149,27 @@ describe("log in with GitHub", () => {
       expect(new URL(res.headers.get("location")!).searchParams.get("state")).not.toBeNull();
     }
 
-    // The callback is limited per IP too: a script sets its own state cookie, so each junk request would cost a D1 read and a POST to GitHub.
+    // A state that matches no cookie spends nothing: any site can load the callback (as an image), and must not use up
+    // the limit everyone behind the visitor's address shares. A password login from that address still goes through.
     const junk = { headers: { "CF-Connecting-IP": "198.51.100.22" }, redirect: "manual" } as const;
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < 31; attempt++) {
       const res = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=wrong`, junk);
       expect(res.status).toBe(302);
-      expect(res.headers.get("location")).toContain("/login?github=error");
+      expect(res.headers.get("location")).toBe("https://app.example/login?github=error");
     }
-    // A valid round trip begun elsewhere is refused from the exhausted IP, with its own reason so the page can say
-    // to wait, and signs in from a fresh one.
+    expect((await post("/auth/login", { email: "gh-rate@foxban.test", password: PASSWORD }, undefined, junk.headers)).status).toBe(200);
+
+    // A matching state and cookie does spend it: a script sets its own state cookie, so each would cost a D1 read and a
+    // POST to GitHub. The login took one of the thirty; twenty-nine refused exchanges take the rest.
     const begun = await SELF.fetch(`${ORIGIN}/auth/github/login/start`, { headers: { "CF-Connecting-IP": "198.51.100.23" }, redirect: "manual" });
     const state = new URL(begun.headers.get("location")!).searchParams.get("state")!;
     const cookie = begun.headers.getSetCookie().map((header) => header.split(";")[0]).join("; ");
+    for (let attempt = 0; attempt < 29; attempt++) {
+      const res = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=refused&state=${state}`, { headers: { ...junk.headers, cookie }, redirect: "manual" });
+      expect(res.headers.get("location")).toBe("https://app.example/login?github=error");
+    }
+    // A valid round trip is then refused from the exhausted IP, with its own reason so the page can say to wait, and
+    // signs in from a fresh one.
     const limited = await SELF.fetch(`${ORIGIN}/auth/github/login/callback?code=octo&state=${state}`, { headers: { ...junk.headers, cookie }, redirect: "manual" });
     expect(limited.status).toBe(302);
     expect(new URL(limited.headers.get("location")!).pathname + new URL(limited.headers.get("location")!).search).toBe("/login?github=rate-limited");

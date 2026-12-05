@@ -56,9 +56,13 @@ export function usePresenceSocket(user: User | null | undefined): void {
     let unmounted = false;
     let attempt = 0;
     let consecutiveFailures = 0;
+    // When the current run of failures began: a spent budget stops the loop only once it is old enough (ADR 0131).
+    let failingSince = 0;
     // True once the failure budget ran out: no timer and no socket until the network is back.
     let stopped = false;
     let retryTimer: number | undefined;
+    // True while `retryTimer` waits to reconnect: no socket is connecting or open.
+    let retryPending = false;
     let stableTimer: number | undefined;
 
     const connect = () => {
@@ -135,11 +139,14 @@ export function usePresenceSocket(user: User | null | undefined): void {
           code: 1006,
           attempt,
           failures: consecutiveFailures,
+          failingSince,
+          now: Date.now(),
           inTransition: false,
           probe: "unknown",
         });
         attempt = plan.attempt;
         consecutiveFailures = plan.failures;
+        failingSince = plan.failingSince;
         if (plan.delayMs === null) {
           console.warn("presence socket: stopped reconnecting after unsynchronized failures");
           stopped = true;
@@ -150,15 +157,18 @@ export function usePresenceSocket(user: User | null | undefined): void {
           );
           return;
         }
-        retryTimer = window.setTimeout(() => {
-          requestAppUpdateCheck();
-          connect();
-        }, plan.delayMs);
+        retryPending = true;
+        retryTimer = window.setTimeout(reconnect, plan.delayMs);
       };
 
       ws.onerror = () => {
         // onclose will follow and handle reconnection
       };
+    };
+    const reconnect = () => {
+      retryPending = false;
+      requestAppUpdateCheck();
+      connect();
     };
     // A fresh loop now, with a fresh failure budget.
     const restart = () => {
@@ -168,10 +178,19 @@ export function usePresenceSocket(user: User | null | undefined): void {
       clearTimeout(stableTimer);
       connect();
     };
-    // A short network drop can exhaust the failure budget; coming back online
-    // or visible starts a fresh loop.
-    const restartIfStopped = () => {
-      if (stopped && !unmounted) restart();
+    // A network loss that outlasts the reconnect window stops the loop; coming
+    // back online or visible starts a fresh one. A retry still waiting out its
+    // backoff runs now, in the same run of failures (ADR 0131); a socket already
+    // connecting or open is left alone, so repeated events open at most one.
+    const reconnectNow = () => {
+      if (unmounted) return;
+      if (stopped) {
+        restart();
+        return;
+      }
+      if (!retryPending) return;
+      clearTimeout(retryTimer);
+      reconnect();
     };
     // After a sleep or a network change the socket can still report OPEN while dead, and this client
     // never sends on it to find out. Drop it without waiting for a close event that may come only much
@@ -186,7 +205,7 @@ export function usePresenceSocket(user: User | null | undefined): void {
       ws.close(BOARD_AUTHORED_RESYNC_CLOSE, reason);
       restart();
     };
-    const stopWatchingResume = watchResume(resyncIfOpen, restartIfStopped);
+    const stopWatchingResume = watchResume(resyncIfOpen, reconnectNow);
     retryTimer = window.setTimeout(connect, 0);
 
     return () => {
