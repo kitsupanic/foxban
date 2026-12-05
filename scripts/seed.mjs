@@ -8,7 +8,7 @@
 // It signs in as FOXBAN_SEED_EMAIL, by default the last admin address apps/api/.dev.vars lists. The first run
 // signs that account up with FOXBAN_SEED_PASSWORD (an admin address needs no invite); later runs sign in with
 // it. Use your own local account by setting both. FOXBAN_ORIGIN defaults to http://localhost:8787
-// (`pnpm dev:api`). Node >= 22, no dependencies.
+// (`pnpm dev:api`). Node >= 22.18, no dependencies.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -93,6 +93,23 @@ export function seedMessages(sample, { userId, now, newId }) {
   return messages;
 }
 
+/**
+ * Whether the board's `snapshot` has as many of everything as `sample`: one a run that failed partway
+ * left behind is short of what it had still to send.
+ */
+export function isFullyLoaded(sample, snapshot) {
+  const commentCount = Object.values(snapshot.commentCounts).reduce((sum, count) => sum + count, 0);
+  return (
+    snapshot.columns.length >= sample.snapshot.columns.length &&
+    snapshot.cards.length + snapshot.archivedCards.length >= sample.snapshot.cards.length &&
+    snapshot.checklistItems.length >= sample.snapshot.checklistItems.length &&
+    snapshot.labels.length >= sample.snapshot.labels.length &&
+    snapshot.cardLabels.length >= sample.snapshot.cardLabels.length &&
+    snapshot.relations.length >= sample.snapshot.relations.length &&
+    commentCount >= sample.comments.length
+  );
+}
+
 /** A REST client that keeps the session cookie sign-in sets. */
 class Api {
   constructor(origin) {
@@ -130,13 +147,17 @@ async function signIn(api, email, password) {
   );
 }
 
-/** Sends each message in turn and waits for the board's echo of it; a refusal stops the run with the board's reason. */
+/**
+ * Sends each message in turn and waits for the board's echo of it; a refusal stops the run with the board's reason.
+ * Answers the snapshot the socket opened on.
+ */
 async function sendAll(origin, cookie, boardId, messages) {
   const url = new URL(`/boards/${boardId}/ws?realtimeVersion=${REALTIME_PROTOCOL_VERSION}`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(url, { headers: { Cookie: cookie } });
   // The one answer awaited at a time: the snapshot first, then each message's echo.
   let pending = null;
+  let snapshot = null;
   const answer = (awaited) =>
     new Promise((resolve, reject) => {
       const timer = setTimeout(() => done(new Error(`no answer to ${awaited?.type ?? "the connection"}`)), ACK_TIMEOUT_MS);
@@ -153,7 +174,10 @@ async function sendAll(origin, cookie, boardId, messages) {
     const frame = JSON.parse(String(event.data));
     const { awaited, done } = pending;
     if (!awaited) {
-      if (frame.type === "snapshot") done();
+      if (frame.type === "snapshot") {
+        snapshot = frame;
+        done();
+      }
     } else if (frame.mutationId === awaited.mutationId) {
       if (frame.type === "error") done(new Error(`the board refused ${awaited.type}: ${frame.message}`));
       else if (frame.type === awaited.type) done();
@@ -168,6 +192,7 @@ async function sendAll(origin, cookie, boardId, messages) {
       socket.send(JSON.stringify(message));
       await echoed;
     }
+    return snapshot;
   } finally {
     socket.close();
   }
@@ -196,10 +221,17 @@ async function main() {
   const sample = createSampleBoard(Date.now());
   const boardUrl = new URL(`/board/${sample.board.key}`, process.env.FOXBAN_APP_ORIGIN ?? "http://localhost:5173");
 
-  // Running it twice must not fail halfway: a board with the sample's key means it is already loaded.
+  // Running it twice must not fail halfway: a board with the sample's key means it is already loaded, or
+  // was partly loaded by a run that failed, which only a fresh board fixes.
   const boards = await api.expect("GET", "/boards");
-  if (boards.some((board) => board.key === sample.board.key)) {
-    console.log(`The sample board is already loaded: ${boardUrl}. Delete that board in the app to load it again.`);
+  const existing = boards.find((board) => board.key === sample.board.key);
+  if (existing) {
+    const snapshot = await sendAll(origin, api.cookie, existing.id, []);
+    if (isFullyLoaded(sample, snapshot)) {
+      console.log(`The sample board is already loaded: ${boardUrl}. Delete that board in the app to load it again.`);
+    } else {
+      console.log(`The sample board looks incomplete, likely from a run that failed partway: ${boardUrl}. Delete that board in the app, then run pnpm seed again.`);
+    }
     return;
   }
   const { workspaces } = await api.expect("GET", "/workspaces");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSampleBoard, SAMPLE_YOU } from "../packages/shared/src/sample-board.ts";
 import { readFile } from "node:fs/promises";
-import { REALTIME_PROTOCOL_VERSION, seedMessages } from "./seed.mjs";
+import { isFullyLoaded, REALTIME_PROTOCOL_VERSION, seedMessages } from "./seed.mjs";
 
 const NOW = Date.UTC(2026, 11, 5, 12);
 const ADMIN = "admin-user-id";
@@ -139,6 +139,16 @@ test("seed: every id a message names was created by an earlier message, and ever
   }
   assert.equal(new Set(messages.map((message) => message.mutationId)).size, messages.length);
   assert.ok(!JSON.stringify(messages).includes("sample-"), "a sample id leaked into the plan");
+});
+
+test("seed: a board with everything the sample has is loaded; one a failed run left short is not", () => {
+  const sample = createSampleBoard(NOW);
+  const { snapshot } = sample;
+  assert.equal(isFullyLoaded(sample, snapshot), true);
+  assert.equal(isFullyLoaded(sample, { ...snapshot, cards: snapshot.cards.slice(1) }), false);
+  assert.equal(isFullyLoaded(sample, { ...snapshot, cards: [], columns: snapshot.columns }), false);
+  // The comments are sent last: a run that failed among them leaves every card in place.
+  assert.equal(isFullyLoaded(sample, { ...snapshot, commentCounts: {} }), false);
 });
 
 // The script can't import the protocol module under plain Node, so it keeps its own copy of the version.

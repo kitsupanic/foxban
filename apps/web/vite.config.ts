@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { INSTANCE_PATHS, instancePathPattern, SOCKET_PATHS } from "./src/lib/instance-paths";
 
 const apiPort = Number(process.env.API_PORT ?? 8787);
 if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("API_PORT must be a valid TCP port");
@@ -70,18 +71,9 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: Number(process.env.VITE_PORT ?? 5173),
     // The demo has no instance behind it: nothing is proxied.
-    proxy: mode === "demo" ? undefined : {
-      "/boards": { target: apiOrigin, ws: true, changeOrigin: true },
-      "/presence": { target: apiOrigin, ws: true, changeOrigin: true },
-      "/auth": { target: apiOrigin, changeOrigin: true },
-      "/me": { target: apiOrigin, changeOrigin: true },
-      "^/mcp(?:/|$)": { target: apiOrigin, changeOrigin: true },
-      "/users": { target: apiOrigin, changeOrigin: true },
-      "/invites": { target: apiOrigin, changeOrigin: true },
-      "/github-app": { target: apiOrigin, changeOrigin: true },
-      "/workspaces": { target: apiOrigin, changeOrigin: true },
-      "/access-changes": { target: apiOrigin, changeOrigin: true },
-    },
+    proxy: mode === "demo" ? undefined : Object.fromEntries(
+      INSTANCE_PATHS.map((segment) => [instancePathPattern(segment), { target: apiOrigin, ws: SOCKET_PATHS.includes(segment), changeOrigin: true }]),
+    ),
   },
 }));
 

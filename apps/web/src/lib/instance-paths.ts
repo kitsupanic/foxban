@@ -1,0 +1,16 @@
+/**
+ * The first path segments the instance (the Worker) serves on the web app's origin; every other path is
+ * the web app's own. The dev server proxies these (vite.config.ts) and the demo answers them (ADR 0132).
+ */
+export const INSTANCE_PATHS = ["me", "boards", "workspaces", "users", "invites", "auth", "presence", "mcp", "github-app", "access-changes"] as const;
+
+/** The instance paths that also open a WebSocket. */
+export const SOCKET_PATHS: readonly (typeof INSTANCE_PATHS)[number][] = ["boards", "presence"];
+
+/** Matches `/<segment>` alone or followed by `/`, so `/mcp` is the instance's and `/mcp-server` the app's. */
+export const instancePathPattern = (segment: string) => `^/${segment}(?:/|$)`;
+
+const INSTANCE_PATH = new RegExp(`^/(${INSTANCE_PATHS.join("|")})(?:/|$)`);
+
+/** Whether `pathname` is one the instance serves. */
+export const isInstancePath = (pathname: string) => INSTANCE_PATH.test(pathname);

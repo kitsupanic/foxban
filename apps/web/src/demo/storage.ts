@@ -5,6 +5,28 @@ import type { BoardState } from "../lib/apply-mutation";
 /** The part of `localStorage` the demo uses; tests pass an in-memory one. */
 export type DemoStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** Storage that keeps nothing past the page: the demo's fallback when the browser's storage is unusable. */
+export function memoryStorage(): DemoStorage {
+  const items = new Map<string, string>();
+  return {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => void items.set(key, value),
+    removeItem: (key) => void items.delete(key),
+  };
+}
+
+/**
+ * The storage `open` gives, or memory when reaching it throws (site data blocked): the demo then runs
+ * without keeping changes past the page.
+ */
+export function openDemoStorage(open: () => DemoStorage): DemoStorage {
+  try {
+    return open();
+  } catch {
+    return memoryStorage();
+  }
+}
+
 /** The one localStorage key the demo board lives under (ADR 0132). */
 export const DEMO_STORAGE_KEY = "foxban-demo-board";
 /**

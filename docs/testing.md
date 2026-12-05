@@ -113,6 +113,17 @@ to Playwright through `apps/web/e2e/run-focused.mjs`, so pass files and
 `--grep` filters directly, with no extra `--` separator. Paths are resolved from
 `apps/web`.
 
+The demo build ([ADR 0132](decisions/0132-browser-only-demo.md)) has its own lane, with no
+instance, database or GitHub stub behind it:
+
+```bash
+pnpm test:demo                                 # builds the demo, serves it, runs apps/web/e2e-demo/
+pnpm --filter @foxban/web run check:no-demo    # the normal build has no demo code; the demo build has it
+```
+
+`test:demo` runs `apps/web/playwright.demo.config.ts` (`DEMO_PORT`, default 4174)
+over `apps/web/e2e-demo/`. It starts nothing but `vite preview`, so it takes no E2E lock.
+
 Internal diagnostics are direct Node invocations, not package scripts:
 
 ```bash

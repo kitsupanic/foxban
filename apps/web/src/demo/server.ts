@@ -2,7 +2,7 @@ import { ClientMessageSchema, type PresenceServerMessage, type ServerMessage } f
 import { SAMPLE_YOU } from "@foxban/shared/sample-board";
 import { DEMO_BOARD_ID, handleClientMessage } from "./board-messages";
 import { answerRest } from "./rest";
-import { loadDemoBoard, sampleDemoBoard, saveDemoBoard, snapshotOf, type DemoBoard, type DemoStorage } from "./storage";
+import { loadDemoBoard, memoryStorage, sampleDemoBoard, saveDemoBoard, snapshotOf, type DemoBoard, type DemoStorage } from "./storage";
 import type { DemoChannel } from "./tabs";
 
 export type { DemoStorage };
@@ -45,7 +45,14 @@ export function createDemoServer({
   now?: () => number;
   onOtherTabStartedOver?: () => void;
 }): DemoServer {
-  let board: DemoBoard = loadDemoBoard(storage, now());
+  let board: DemoBoard;
+  try {
+    board = loadDemoBoard(storage, now());
+  } catch {
+    // Storage that cannot save even the sample board (private browsing, no room): the demo runs in memory, keeping nothing.
+    storage = memoryStorage();
+    board = loadDemoBoard(storage, now());
+  }
   const boardSockets = new Set<(frame: ServerMessage) => void>();
 
   /** Saves `next`, then serves it. A save that throws (the browser's storage is full) leaves the board as it was. */

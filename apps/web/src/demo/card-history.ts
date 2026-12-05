@@ -1,6 +1,7 @@
 import type { Activity, ActivityDetail, ClientMessage } from "@foxban/shared";
 import { SAMPLE_YOU } from "@foxban/shared/sample-board";
 import type { BoardState } from "../lib/apply-mutation";
+import { DELETED_COLUMN_TITLE, unhandled } from "./board-mutations";
 
 /** How many history entries the demo keeps per card: the oldest go first (ADR 0132). One page of the activity route. */
 export const HISTORY_PER_CARD = 100;
@@ -8,7 +9,6 @@ export const HISTORY_PER_CARD = 100;
 type Draft = { cardId: string; detail: ActivityDetail };
 
 const DELETED_CARD_TITLE = "(deleted card)";
-const DELETED_COLUMN_TITLE = "(deleted column)";
 
 /**
  * Which client messages record each activity kind, as `activityDrafts` in apps/api/src/activity.ts records them.
@@ -226,9 +226,4 @@ export function cardHistoryPage(history: readonly Activity[], cardId: string) {
     if (detail.afterId !== null) assigneeIds.add(detail.afterId);
   }
   return { activities, nextBefore: null, creatorId, assigneeIds: [...assigneeIds] };
-}
-
-/** Reached only when a client message type has no case above: `msg` is then not `never`, and this call fails the typecheck. */
-function unhandled(msg: never): never {
-  throw new Error(`The demo records no history for ${(msg as ClientMessage).type}.`);
 }

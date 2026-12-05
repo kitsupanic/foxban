@@ -4,7 +4,7 @@ Thanks for helping. Small, focused pull requests are easiest to review.
 
 ## Set up
 
-You need Node.js 22 or newer and [pnpm](https://pnpm.io).
+You need Node.js 22.18 or newer and [pnpm](https://pnpm.io).
 
 ```bash
 pnpm install

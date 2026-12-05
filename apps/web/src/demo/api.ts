@@ -1,5 +1,6 @@
 import { hc } from "hono/client";
 import type { AppType } from "@foxban/api";
+import { isInstancePath } from "../lib/instance-paths";
 import { demoServer } from "./instance";
 
 /**
@@ -9,15 +10,12 @@ import { demoServer } from "./instance";
  */
 export type { Member, MemberCandidate } from "../lib/api";
 
-/** The paths the Worker serves (the dev proxy's list); everything else, like the built assets, is a real file. */
-const INSTANCE_PATHS = /^\/(me|boards|workspaces|users|invites|auth|presence|mcp|github-app|access-changes)(\/|$)/;
-
 const platformFetch = globalThis.fetch.bind(globalThis);
 
 function demoFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = new Request(input instanceof Request ? input : new URL(String(input), location.href), init);
   const url = new URL(request.url);
-  if (url.origin !== location.origin || !INSTANCE_PATHS.test(url.pathname)) return platformFetch(input, init);
+  if (url.origin !== location.origin || !isInstancePath(url.pathname)) return platformFetch(input, init);
   return demoServer.fetch(request);
 }
 

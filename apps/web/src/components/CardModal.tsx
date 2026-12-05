@@ -49,7 +49,6 @@ import { TransferCardDialog } from "./TransferCardDialog";
 import { DescriptionEditor } from "./DescriptionEditor";
 import { CardDevelopment } from "./CardDevelopment";
 import { UnavailableInDemo } from "./UnavailableInDemo";
-import { demoShell } from "../lib/demo-shell";
 import { CardChecklist } from "./CardChecklist";
 import { CardSubtasks } from "./CardSubtasks";
 import { CardRelations, useCardRelations } from "./CardRelations";
@@ -1083,7 +1082,7 @@ export function CardModal({
           );
         })}
       </ul>
-      {demoShell ? <UnavailableInDemo /> : <>
+      <UnavailableInDemo>
       <Button
         type="button"
         variant="secondary"
@@ -1109,7 +1108,7 @@ export function CardModal({
         }}
       />
       {upload.error && <p className="mt-1 text-xs text-destructive">{upload.error.message}</p>}
-      </>}
+      </UnavailableInDemo>
       </div>
     </details>
   );
@@ -1407,13 +1406,13 @@ export function CardModal({
           <details className="card-details-disclosure" open={hasConnectedRepos || developmentPullRequests.length > 0 || developmentBranches.length > 0}>
             <summary tabIndex={0}><h3><GitBranch aria-hidden="true" className="card-section-icon" />Development</h3><ChevronDown aria-hidden="true" /></summary>
             <div className="card-disclosure-content">
-          {demoShell ? <UnavailableInDemo /> : <CardDevelopment
+          <UnavailableInDemo><CardDevelopment
             boardId={boardId}
             cardId={card.id}
             pullRequests={developmentPullRequests}
             branches={developmentBranches}
             link={pullRequestLink}
-          />}
+          /></UnavailableInDemo>
             </div>
           </details>
           <CardRelations link={relationLink} cards={cards} boardKey={boardKey} commands={commands} navigate={navigate} />

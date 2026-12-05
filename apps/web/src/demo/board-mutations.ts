@@ -14,6 +14,9 @@ import { SAMPLE_PEOPLE, SAMPLE_YOU } from "@foxban/shared/sample-board";
 import type { BoardState } from "../lib/apply-mutation";
 import type { DemoBoard } from "./storage";
 
+/** The title a card or its history gives a column that no longer exists, as the BoardDO does. */
+export const DELETED_COLUMN_TITLE = "(deleted column)";
+
 /**
  * What the BoardDO's write of one message sends besides its echo (`ApplyResult` in apps/api/src/board-mutations.ts):
  * the demo writes nothing itself, the client's own reducers apply the echo and these frames.
@@ -67,7 +70,7 @@ function addsTo(state: BoardState, cardId: string): Ruling | null {
 
 /** The card as archiving leaves it: its completion frozen as its column had it, stamped with the column's title. */
 function archive(card: Card, column: Column | undefined, now: number): ArchivedCard {
-  return { ...card, subtaskDone: column?.completed === true, archivedAt: now, archivedColumnTitle: column?.title ?? "(deleted column)" };
+  return { ...card, subtaskDone: column?.completed === true, archivedAt: now, archivedColumnTitle: column?.title ?? DELETED_COLUMN_TITLE };
 }
 
 /**
@@ -315,7 +318,7 @@ export function rebalanceLongKeys(state: BoardState, msg: ClientMessage): Positi
   return { type: "positions.rebalanced", table: list.table, positions: rows.map((row, index) => ({ id: row.id, position: keys[index]! })) };
 }
 
-/** Reached only when a client message type has no case above: `msg` is then not `never`, and this call fails the typecheck. */
-function unhandled(msg: never): never {
+/** Reached only when a switch over client message types misses one: `msg` is then not `never`, and the call fails the typecheck. */
+export function unhandled(msg: never): never {
   throw new Error(`The demo does not handle ${(msg as ClientMessage).type}.`);
 }
