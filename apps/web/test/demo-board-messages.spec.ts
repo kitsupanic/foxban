@@ -109,7 +109,7 @@ test.describe("archive and restore", () => {
       {
         type: "cards.archived",
         mutationId: "m-archive",
-        cards: [{ ...sampleCard("sample-card-blocked"), archivedAt: expect.any(Number), archivedColumnTitle: "To do" }],
+        cards: [{ ...sampleCard("sample-card-blocked"), archivedAt: NOW, archivedColumnTitle: "To do" }],
       },
     ]);
     const snapshot = await snapshotOf(reload());
@@ -202,7 +202,7 @@ test.describe("columns", () => {
     expect(frames.slice(1)).toEqual([{ type: "cards.archived", mutationId: "m-delete", cards: expect.any(Array) }]);
     const archived = frames[1]!.type === "cards.archived" ? frames[1]!.cards : [];
     expect(archived.map((card) => card.id).sort()).toEqual(["sample-card-assign", "sample-card-comments", "sample-card-epic", "sample-card-subtask"]);
-    for (const card of archived) expect(card).toMatchObject({ archivedColumnTitle: "Doing", archivedAt: expect.any(Number), columnId: "sample-col-doing" });
+    for (const card of archived) expect(card).toMatchObject({ archivedColumnTitle: "Doing", archivedAt: NOW, columnId: "sample-col-doing" });
 
     const snapshot = await snapshotOf(reload());
     expect(snapshot.columns.map((column) => column.id)).toEqual(["sample-col-todo", "sample-col-done"]);

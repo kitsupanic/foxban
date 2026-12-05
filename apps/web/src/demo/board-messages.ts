@@ -21,7 +21,7 @@ export const DEMO_BOARD_ID = "demo-board";
  * The entry point for every board-socket message, at `now`: `ruleOn` refuses it or says what it sends besides
  * its echo, and the stored board becomes what every client's board becomes on those frames.
  */
-export function handleClientMessage(board: DemoBoard, msg: ClientMessage, now = Date.now()): MessageOutcome {
+export function handleClientMessage(board: DemoBoard, msg: ClientMessage, now: number): MessageOutcome {
   const ruling = ruleOn(board, msg, now);
   if ("refused" in ruling) return { kind: "refused", message: ruling.refused };
   const { purgedCardIds = [], archivedCards = [], numberedCard, restoredCard } = ruling;

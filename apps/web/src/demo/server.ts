@@ -79,7 +79,7 @@ export function createDemoServer({
           deliver({ type: "error", mutationId: mutationIdOf(json), message: "Invalid message." });
           return;
         }
-        const outcome = handleClientMessage(board, parsed.data);
+        const outcome = handleClientMessage(board, parsed.data, now());
         if (outcome.kind === "refused") {
           deliver({ type: "error", mutationId: parsed.data.mutationId, message: outcome.message });
           return;
