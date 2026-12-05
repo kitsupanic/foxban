@@ -96,7 +96,7 @@ local application stack. Full validation is root `pnpm test` **plus** the manual
 
 ## Deploy
 
-There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, and `pnpm --filter @foxban/web test:e2e` for UI changes. Deploy with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button.
+The only workflow is the demo's (ADR 0132): `.github/workflows/demo.yml` runs `check:no-demo` and the demo smoke test on pull requests and pushes to main, then deploys the demo from the `demo` GitHub Environment with `scripts/deploy-demo.mjs` (a no-op without `DEMO_DOMAIN`). Nothing else runs in CI (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, and `pnpm --filter @foxban/web test:e2e` for UI changes. Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button.
 
 ## Playwright lanes
 

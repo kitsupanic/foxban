@@ -15,6 +15,8 @@ foxban is a Kanban board that you run on your own Cloudflare account. When a tea
 
 ![A foxban board called Launch week with four columns: To do, Doing, Review and Done. Each card shows its type, key and priority.](docs/images/screenshot.webp)
 
+**[Try the demo](https://demo.foxban.app).** It runs in your browser, with no account. Your changes stay in your browser, and nobody else sees them.
+
 ## What you get
 
 - Boards with columns and cards. You drag cards to move them.
@@ -186,10 +188,26 @@ Each update can change the database. You do not need to do anything for that. Ev
 - Run it on your computer with `pnpm dev:api` and `pnpm dev:web`.
 - Want a board with cards on it? While `pnpm dev:api` runs, `FOXBAN_SEED_PASSWORD=<a password> pnpm seed` loads the sample board through the API. The first run creates a local admin account with that password. To use your own local account, set `FOXBAN_SEED_EMAIL` too.
 - Check your work with `pnpm typecheck` and `pnpm test`.
+- Want to try the demo on your computer? Run `pnpm dev:demo`. `pnpm test:demo` runs its smoke test.
+- [Deploying the demo](#deploying-the-demo) is for maintainers.
 - [docs/architecture.md](docs/architecture.md) shows how foxban works.
 - [docs/decisions/](docs/decisions/) says why it works that way.
 - [AGENTS.md](AGENTS.md) has the rules for coding agents, and they help people too.
 - Found a security bug? Read [SECURITY.md](SECURITY.md).
+
+### Deploying the demo
+
+The demo is a static build with no server behind it. The `demo` workflow in `.github/workflows/demo.yml` runs its smoke test on each pull request. On each push to `main`, it also deploys the demo as a Worker that only serves files. It reads its settings from a GitHub Environment named `demo`. If that environment has no `DEMO_DOMAIN`, as in a fork, the deploy does nothing.
+
+To set it up, in the repo's **Settings → Environments**, make an environment named `demo` and add:
+
+| Name | Kind | What it is |
+|---|---|---|
+| `DEMO_DOMAIN` | Variable | The demo's address, like `demo.example.com`. Its domain must be on your Cloudflare account. |
+| `CLOUDFLARE_API_TOKEN` | Secret | A Cloudflare API token that can edit Workers scripts and Workers routes, and read zones. |
+| `CLOUDFLARE_ACCOUNT_ID` | Variable | Your Cloudflare account id. Needed when the token can see more than one account. |
+
+GitHub Actions must be on for the repo. To try a deploy without uploading, run `DEMO_DOMAIN=demo.example.com pnpm run deploy:demo -- --dry-run`.
 
 ## License
 
