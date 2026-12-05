@@ -9,7 +9,7 @@
   "preview_urls": false,
   "assets": {
     "directory": "./dist-demo",
-    // Client-side routes (/b/:key and the rest) load index.html.
+    // Client-side routes (/board/:key and the rest) load index.html.
     "not_found_handling": "single-page-application"
   }
 }

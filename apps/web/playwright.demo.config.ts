@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// The demo smoke test (ADR 0132): builds the demo (`vite build --mode demo`) and serves the static
+// The demo smoke test (ADR 0132): builds the demo (`build:demo`, which checks it holds the demo) and serves the static
 // files, with no API, database or GitHub stub behind them.
 const port = Number(process.env.DEMO_PORT ?? 4174);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("DEMO_PORT must be a valid TCP port");
@@ -18,7 +18,7 @@ export default defineConfig({
   use: { baseURL: origin, trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: `pnpm exec vite build --mode demo && pnpm exec vite preview --mode demo --port ${port} --strictPort`,
+    command: `pnpm run build:demo && pnpm exec vite preview --mode demo --port ${port} --strictPort`,
     url: `${origin}/`,
     reuseExistingServer: false,
     timeout: 120_000,

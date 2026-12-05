@@ -196,7 +196,7 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
     const labelClass = rail ? sidebarLabelClass : undefined;
     const hintEnabled = rail && !openMenu;
     return <>
-    <NavigationHint label="Profile" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/profile"><UserRound /><span className={labelClass}>Profile</span></Link>}</NavigationHint>
+    <InstanceNavItem label="Profile" icon={<UserRound />} labelClass={labelClass} hintEnabled={hintEnabled}>{(hint) => <Link {...hint} to="/profile"><UserRound /><span className={labelClass}>Profile</span></Link>}</InstanceNavItem>
     <InstanceNavItem label="MCP server" icon={<Plug />} labelClass={labelClass} hintEnabled={hintEnabled}>{(hint) => <Link {...hint} to="/mcp-server"><Plug /><span className={labelClass}>MCP server</span></Link>}</InstanceNavItem>
     {user?.isAdmin && <NavigationHint label="Account invites" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/account-invites"><Mail /><span className={labelClass}>Account invites</span></Link>}</NavigationHint>}
     {user?.isAdmin && <NavigationHint label="GitHub" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/account-github"><GitBranch /><span className={labelClass}>GitHub</span></Link>}</NavigationHint>}
@@ -205,12 +205,12 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
   };
   const accountMenu = openMenu?.kind === "account" && <div ref={menuRef} id={menuId} role="menu" tabIndex={-1} aria-labelledby={`${id}-account-${openMenu.surface}`} className="boards-account-popover">
     <div className="boards-account-identity"><strong>{user?.name}</strong><span>{user?.email}</span></div>
-    <Link role="menuitem" tabIndex={-1} to="/profile" onClick={() => closeMenu()}>Profile</Link>
+    <InstanceMenuItem label="Profile"><Link role="menuitem" tabIndex={-1} to="/profile" onClick={() => closeMenu()}>Profile</Link></InstanceMenuItem>
     <InstanceMenuItem label="MCP server"><Link role="menuitem" tabIndex={-1} to="/mcp-server" onClick={() => closeMenu()}>MCP server</Link></InstanceMenuItem>
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/account-invites" onClick={() => closeMenu()}>Account invites</Link>}
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/account-github" onClick={() => closeMenu()}>GitHub</Link>}
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/all-workspaces" onClick={() => closeMenu()}>All workspaces</Link>}
-    <Button role="menuitem" tabIndex={-1} variant="ghost" disabled={logout.isPending} onClick={() => logout.mutate()}>Sign out</Button>
+    <InstanceMenuItem label="Sign out"><Button role="menuitem" tabIndex={-1} variant="ghost" disabled={logout.isPending} onClick={() => logout.mutate()}>Sign out</Button></InstanceMenuItem>
     {logout.isError && <p role="alert">Could not sign out.</p>}
   </div>;
   return <header ref={rootRef} className="boards-header" onKeyDown={onKeyDown}>

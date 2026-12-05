@@ -34,7 +34,6 @@ const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const position = (n: number) => `a${DIGITS[n]}`;
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
 
 type CardSpec = {
   id: string;
@@ -131,7 +130,12 @@ const CARDS: Record<(typeof COLUMNS)[number]["id"], CardSpec[]> = {
  * due dates a few days after, so a fresh copy never starts overdue.
  */
 export function createSampleBoard(now: number): SampleBoard {
-  const dueDate = (days: number) => new Date(now + days * DAY).toISOString().slice(0, 10);
+  // A due date is a local day (the app reads it that way), so it is formatted from local fields.
+  const dueDate = (days: number) => {
+    const day = new Date(now);
+    day.setDate(day.getDate() + days);
+    return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+  };
   const completedColumnId = COLUMNS[COLUMNS.length - 1].id;
 
   let taskNumber = 0;
