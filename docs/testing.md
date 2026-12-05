@@ -128,7 +128,9 @@ table of accept/refuse cases, `packages/shared/test/mutation-parity.ts`, run by 
 (the mutation pipeline) and `apps/web/test/mutation-parity.spec.ts` (the demo server). Both check each case's answer,
 its refusal's wording when it names one, and the rows it names after an accepted change; the demo suite also fails
 when a client message type has no case. Add a case when a rule is added. A case marked `knownMismatch` records a demo
-answer known to be wrong: the demo suite asserts that answer until it is fixed.
+answer known to be wrong: the demo suite asserts that answer until it is fixed. The demo's card history
+(`apps/web/src/demo/card-history.ts`) is held to the server's the same way, by `packages/shared/test/history-parity.ts`
+and its two runners, `history-parity.test.ts` and `history-parity.spec.ts`.
 
 The table leaves out what the demo deliberately does not keep: the comment clock (ADR 0077), the size and row bounds
 (board descriptions, rows per table, comments per card), transfer locks, and the column-manager check (the demo's
