@@ -1,16 +1,11 @@
 import { expect, test } from "@playwright/test";
-import type { ActivityDetail, ClientMessage, ServerMessage } from "@foxban/shared";
+import type { ActivityDetail, ClientMessage } from "@foxban/shared";
 import { SAMPLE_YOU } from "@foxban/shared/sample-board";
 import { demo, demoBoardId, NOW, openDemoBoard, type DemoServer } from "./demo-helpers";
 
 // Service-free (ADR 0049): card history in the demo (ADR 0132), sent as `activity.recorded` and read from the card's
 // activity route, after a reload too. What each change records is the shared parity table's
 // (packages/shared/test/history-parity.ts, run by history-parity.spec.ts); this file covers what only the demo does.
-
-/** The history a change's frames record, as `[cardId, detail]` pairs in order; empty when it records none. */
-function recorded(frames: ServerMessage[]): [string, ActivityDetail][] {
-  return frames.flatMap((frame) => (frame.type === "activity.recorded" ? frame.activities.map((activity) => [activity.cardId, activity.detail] as [string, ActivityDetail]) : []));
-}
 
 /** A card's history as its activity panel reads it. */
 async function historyOf(server: DemoServer, cardId: string) {
@@ -35,32 +30,6 @@ test("a change is recorded as You, sent after its echo, and read from the card's
   const history = await historyOf(reload(), "sample-card-drag");
   expect(history.activities).toEqual(frames[1]!.type === "activity.recorded" ? frames[1]!.activities : []);
   expect(history.nextBefore).toBeNull();
-});
-
-const comment = (id: string): ClientMessage => ({ type: "comment.create", mutationId: `m-${id}`, id, cardId: "sample-card-drag", authorId: SAMPLE_YOU.id, parentCommentId: null, body: "First", createdAt: NOW });
-
-test("a change that changes nothing a reader sees, a replayed subtask and a refused change record nothing", async () => {
-  const { server } = demo();
-  const board = await openDemoBoard(server);
-  const subtask: ClientMessage = { type: "subtask.create", mutationId: "m-sub", id: "sub-1", parentCardId: "sample-card-epic", relationId: "rel-sub-1", title: "Sub", position: "a9" };
-  board.send(subtask);
-  board.send(comment("c-1"));
-  const unchanged: unknown[] = [
-    { type: "card.update", mutationId: "m-1", id: "sample-card-drag", title: "Drag me to Done" },
-    { type: "card.move", mutationId: "m-2", id: "sample-card-drag", columnId: "sample-col-todo", position: "a0" },
-    { type: "card.assign", mutationId: "m-3", id: "sample-card-assign", assigneeId: "sample-mira" },
-    { type: "card.prioritize", mutationId: "m-4", id: "sample-card-labels", priority: "high" },
-    { type: "checklist.update", mutationId: "m-5", id: "sample-check-3", done: true },
-    // The same label again, under another join: the card already shows it.
-    { type: "label.assign", mutationId: "m-6", id: "join-2", cardId: "sample-card-drag", labelId: "sample-label-tutorial" },
-    { type: "comment.update", mutationId: "m-7", id: "c-1", cardId: "sample-card-drag", body: "First", updatedAt: NOW + 1 },
-    { type: "column.rename", mutationId: "m-8", id: "sample-col-todo", title: "Backlog" },
-    comment("c-2"),
-    subtask,
-    { type: "card.update", mutationId: "m-9", id: "no-such-card", title: "Ghost" },
-    { type: "card.assign", mutationId: "m-10", id: "sample-card-drag", assigneeId: "a-stranger" },
-  ];
-  for (const msg of unchanged) expect(recorded(board.send(msg as ClientMessage)), JSON.stringify(msg)).toEqual([]);
 });
 
 test("a change's history follows its lifecycle frames and comes before a rebalance", async () => {

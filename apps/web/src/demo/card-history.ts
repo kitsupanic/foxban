@@ -13,38 +13,6 @@ type Draft = { cardId: string; detail: ActivityDetail };
 
 const DELETED_CARD_TITLE = "(deleted card)";
 
-/**
- * Which client messages record each activity kind, as `activityDrafts` in apps/api/src/activity.ts records them.
- * Typed over every shared kind, so a new kind fails the typecheck here until the demo decides what records it.
- * The demo refuses attachments, and no message records a subtask's completion, so those kinds never appear in it.
- */
-export const RECORDED_BY = {
-  "card.created": ["card.create", "subtask.create"],
-  "card.renamed": ["card.update"],
-  "description.updated": ["card.update"],
-  "card.moved": ["card.move", "card.finish"],
-  "card.reordered": ["card.move", "card.finish"],
-  "assignee.changed": ["card.assign"],
-  "priority.changed": ["card.prioritize"],
-  "taskType.changed": ["card.retype"],
-  "dueDate.changed": ["card.schedule"],
-  "label.added": ["label.assign"],
-  "label.removed": ["label.unassign", "label.delete"],
-  "checklist.added": ["checklist.create"],
-  "checklist.renamed": ["checklist.update"],
-  "checklist.completed": ["checklist.update"],
-  "checklist.reopened": ["checklist.update"],
-  "checklist.deleted": ["checklist.delete", "subtask.create"],
-  "attachment.added": ["attachment.create"],
-  "attachment.deleted": ["attachment.delete"],
-  "relation.added": ["relation.create", "subtask.create"],
-  "relation.removed": ["relation.delete"],
-  "comment.edited": ["comment.update"],
-  "comment.deleted": ["comment.delete"],
-  "subtask.completed": [],
-  "subtask.reopened": [],
-} satisfies { [Kind in ActivityDetail["type"]]: readonly ClientMessage["type"][] };
-
 /** A card row as the server's `cards` table holds it: active or archived. */
 const cardRow = (state: BoardState, cardId: string) => state.cards.find((card) => card.id === cardId) ?? state.archivedCards.find((card) => card.id === cardId);
 const columnTitle = (state: BoardState, columnId: string) => state.columns.find((column) => column.id === columnId)?.title ?? DELETED_COLUMN_TITLE;

@@ -13,6 +13,8 @@ export type { DemoStorage };
 const STORAGE_FULL = "The demo's browser storage is full. Use Start over.";
 /** A change the demo itself failed on: refused, so the client rolls it back at once. */
 const CHANGE_FAILED = "The demo could not apply this change.";
+/** What a page whose board was replaced answers until it reloads: the visitor may have cancelled the reload, a card draft open. */
+const BOARD_REPLACED = "The demo board was replaced in another tab. Reload to see it.";
 
 /** One open socket, from the server's side: what the client sends goes to `receive`. */
 export type DemoConnection = { receive(data: string): void; close(): void };
@@ -44,7 +46,8 @@ export type DemoServer = {
  * `storage` is the visitor's storage, or what opens it; `channel` is the line to their other tabs, whose demo
  * servers share that storage, or what opens it. Given no channel, this server is alone over `storage`.
  * `onBoardReplaced` is what the page does when the board it shows is no longer the saved one: another tab
- * started over, or the saved board is gone (another tab may have started a fresh one since).
+ * started over, or the saved board is gone (another tab may have started a fresh one since). It is called once: the
+ * visitor may cancel the reload (a card draft open), and every later request asking again would reopen that prompt.
  */
 export function createDemoServer({
   storage: openStorage,
@@ -81,6 +84,15 @@ export function createDemoServer({
     ({ store, id: boardId } = open(memoryStorage()));
     channel = undefined;
   }
+  /** The board this page shows is no longer the saved one: every request is refused until the page reloads. */
+  let replaced = false;
+  let reloadAsked = false;
+  const replace = () => {
+    replaced = true;
+    if (reloadAsked) return;
+    reloadAsked = true;
+    onBoardReplaced?.();
+  };
   /**
    * The board this page shows, as last saved by this tab or another. Every request reads it, and a change is read,
    * applied and saved in one synchronous step, so it lands on every change this tab has read. localStorage is not
@@ -91,13 +103,13 @@ export function createDemoServer({
    * yet (`forward`).
    */
   const saved = (): SavedBoard => {
-    const current = store.read();
+    const current = replaced ? null : store.read();
     if (current?.id === boardId) return current;
     // The board this page shows is gone: another tab started over, or the site's data was cleared (another tab may
     // have started a fresh board since), or it no longer reads. The page reloads, which starts the sample board if
     // none is saved; answering from another board here would carry the page on over a board it never showed.
-    onBoardReplaced?.();
-    throw new Error("The demo board was replaced.");
+    replace();
+    throw new Error(BOARD_REPLACED);
   };
 
   /** A board socket: `revision` is the saved board's newest revision its client has, from its snapshot or the frames since. */
@@ -125,7 +137,8 @@ export function createDemoServer({
   // another board (a Start over, or a board started fresh after the site's data was cleared) means the board this page
   // shows was replaced; its frames, numbered from that board's revisions, are never passed on.
   channel?.listen((message) => {
-    if (message.id !== boardId) onBoardReplaced?.();
+    if (replaced) return;
+    if (message.id !== boardId) replace();
     else if (message.type === "changed") forward(message.frames, message.revision);
   });
 
@@ -164,7 +177,7 @@ export function createDemoServer({
           outcome = handleClientMessage(current.board, parsed.data, now());
         } catch {
           // Answered rather than left to the client's timeout: it rolls the change back now.
-          deliver({ type: "error", mutationId: parsed.data.mutationId, message: CHANGE_FAILED });
+          deliver({ type: "error", mutationId: parsed.data.mutationId, message: replaced ? BOARD_REPLACED : CHANGE_FAILED });
           return;
         }
         if (outcome.kind === "refused") {
@@ -197,7 +210,13 @@ export function createDemoServer({
 
   return {
     async fetch(request) {
-      return answerRest(request, () => saved().board, now());
+      try {
+        return answerRest(request, () => saved().board, now());
+      } catch (error) {
+        // Refused as the Worker refuses a request, with an `{ error }` the client shows as written.
+        if (replaced) return Response.json({ error: BOARD_REPLACED }, { status: 409 });
+        throw error;
+      }
     },
     connect(url, client) {
       const { pathname } = new URL(url);
@@ -214,6 +233,8 @@ export function createDemoServer({
         return false;
       }
       boardId = fresh.id;
+      // This page shows the fresh board now, though another tab replaced the one it showed before.
+      replaced = false;
       // This tab's sockets count the old board's revisions: they reopen on the fresh board (the page reloads too; the banner does).
       for (const socket of boardSockets) socket.resync();
       channel?.post({ type: "started-over", id: fresh.id });
