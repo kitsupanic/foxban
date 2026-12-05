@@ -10,7 +10,7 @@
 - Ordering via fractional indexing (string keys); a move writes one row.
 - TypeScript strict mode everywhere.
 - Keep the API's `AppType` export stable — the `hc` client depends on it.
-- No instance-specific values in committed files (emails, domains, resource ids). They come from the deployer's env — see ADR 0063.
+- No instance-specific values in committed files (emails, domains, resource ids). They come from the deployer's env — see ADR 0063. (Except the README demo link, ADR 0132.)
 
 ## Where things are
 

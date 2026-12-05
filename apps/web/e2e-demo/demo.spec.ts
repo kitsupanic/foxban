@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { DEMO_STORAGE_KEY } from "../src/demo/storage";
 import { cardIn, columnByTitle, dragCardTo, openCardSection } from "../e2e/helpers";
 
 // Against the built demo (ADR 0132): it opens on the visitor's demo board, a move survives a reload,
@@ -19,10 +20,10 @@ test("open the demo, move a card, reload, and start over", async ({ page }) => {
   await expect(cardIn(todo, "Drag me to Done")).toHaveCount(0);
   // Saved once the demo server took it, which is when it echoed the confirmation.
   const savedColumn = () =>
-    page.evaluate(() => {
-      const stored = JSON.parse(localStorage.getItem("foxban-demo-board-v2") ?? "null") as { board: { state: { cards: { id: string; columnId: string }[] } } } | null;
+    page.evaluate((key) => {
+      const stored = JSON.parse(localStorage.getItem(key) ?? "null") as { board: { state: { cards: { id: string; columnId: string }[] } } } | null;
       return stored?.board.state.cards.find((saved) => saved.id === "sample-card-drag")?.columnId;
-    });
+    }, DEMO_STORAGE_KEY);
   await expect.poll(savedColumn).toBe("sample-col-done");
 
   await page.reload();

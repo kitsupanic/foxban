@@ -118,7 +118,6 @@ instance, database or GitHub stub behind it:
 
 ```bash
 pnpm test:demo                                 # builds the demo, serves it, runs apps/web/e2e-demo/
-pnpm --filter @foxban/web run check:no-demo    # both builds: the normal one has no demo code, the demo one has it
 ```
 
 `test:demo` runs `apps/web/playwright.demo.config.ts` (`DEMO_PORT`, default 4174)
