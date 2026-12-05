@@ -14,7 +14,7 @@ const STORAGE_FULL = "The demo's browser storage is full. Use Start over.";
 /** A change the demo itself failed on: refused, so the client rolls it back at once. */
 const CHANGE_FAILED = "The demo could not apply this change.";
 /** What a page whose board was replaced answers until it reloads: the visitor may have cancelled the reload, a card draft open. */
-const BOARD_REPLACED = "The demo board was replaced in another tab. Reload to see it.";
+const BOARD_REPLACED = "The demo board was replaced (by Start over in another tab, or cleared site data). Reload to see it.";
 
 /** One open socket, from the server's side: what the client sends goes to `receive`. */
 export type DemoConnection = { receive(data: string): void; close(): void };

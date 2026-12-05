@@ -138,7 +138,7 @@ function reloading(storage: DemoStorage) {
 }
 
 /** What a page whose board was replaced answers every request with until it reloads. */
-const REPLACED = "The demo board was replaced in another tab. Reload to see it.";
+const REPLACED = "The demo board was replaced (by Start over in another tab, or cleared site data). Reload to see it.";
 
 test("a board that vanishes mid-session (site data cleared) reloads the page once, and refuses every request until it does", async () => {
   const storage = memoryStorage();
