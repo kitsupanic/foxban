@@ -147,3 +147,22 @@ test("the board page's REST reads answer as the instance would", async () => {
   expect((await get(`/boards/${id}/connected-repos`)).body).toEqual({ repos: [] });
   expect((await get(`/boards/${id}/cards/sample-card-drag/development`)).body).toEqual({ pullRequests: [], branches: [] });
 });
+
+test("a REST write is refused as not available in the demo, and changes nothing", async () => {
+  const server = createDemoServer({ storage: memoryStorage(), now: () => NOW });
+  const id = await boardId(server);
+  const writes = [
+    new Request(`http://localhost/boards/${id}/members`, { method: "POST", body: JSON.stringify({ userId: "someone" }) }),
+    new Request(`http://localhost/boards/${id}/connected-repos`, { method: "PUT", body: "{}" }),
+    new Request("http://localhost/workspaces/demo-workspace/invites", { method: "POST", body: "{}" }),
+    new Request(`http://localhost/boards/${id}`, { method: "PATCH", body: JSON.stringify({ name: "Renamed" }) }),
+    new Request("http://localhost/mcp/tokens", { method: "DELETE" }),
+  ];
+  for (const request of writes) {
+    const response = await server.fetch(request);
+    expect(response.status, `${request.method} ${request.url}`).toBe(403);
+    expect(await response.json()).toEqual({ error: "Not available in the demo." });
+  }
+  const board = await server.fetch(new Request(`http://localhost/boards/${id}`));
+  expect(((await board.json()) as { name: string }).name).toBe(sample.board.name);
+});

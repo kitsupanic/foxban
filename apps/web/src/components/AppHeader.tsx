@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronsUpDown, GitBranch, Globe, House, LayoutGrid, Mail, Menu, Plus, Plug, Settings, UserRound, Users, X } from "lucide-react";
@@ -9,6 +9,7 @@ import { workspacesQuery } from "../lib/workspaces";
 import { restoreFocusSoon } from "../lib/focus";
 import { inertElements } from "../lib/inert";
 import { cn } from "../lib/utils";
+import { demoShell } from "../lib/demo-shell";
 import { Avatar } from "./Avatar";
 import { Button } from "./ui/button";
 import { NavigationHint } from "./NavigationHint";
@@ -183,8 +184,8 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
             : <NavigationHint label={item.name} enabled={hintEnabled}>{(hint) => <Link {...hint} className="workspace-row" data-expanded={item.id === expandedWorkspaceId || undefined} to="/w/$workspaceId" params={{ workspaceId: item.id }}><span className="workspace-initials" aria-hidden="true">{item.name.slice(0, 2).toUpperCase()}</span><span className={labelClass} title={rail ? undefined : item.name}>{item.name}</span></Link>}</NavigationHint>}
           {item.id === expandedWorkspaceId && !rail && <ul className="workspace-sublist" aria-label={`${item.name} pages`}>
             <li><NavigationHint label="Boards" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/w/$workspaceId" params={{ workspaceId: item.id }} activeOptions={{ exact: true }}><LayoutGrid /><span className={labelClass}>Boards</span>{boardCount !== null && <span className={cn("boards-nav-count", labelClass)}>{boardCount}</span>}</Link>}</NavigationHint></li>
-            <li><NavigationHint label="Members" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/w/$workspaceId/members" params={{ workspaceId: item.id }}><Users /><span className={labelClass}>Members</span></Link>}</NavigationHint></li>
-            {item.role === "admin" && <li><NavigationHint label="Settings" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/w/$workspaceId/settings" params={{ workspaceId: item.id }}><Settings /><span className={labelClass}>Settings</span></Link>}</NavigationHint></li>}
+            <li>{demoShell ? <UnavailableNavItem label="Members" icon={<Users />} note={demoShell.unavailable} labelClass={labelClass} hintEnabled={hintEnabled} /> : <NavigationHint label="Members" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/w/$workspaceId/members" params={{ workspaceId: item.id }}><Users /><span className={labelClass}>Members</span></Link>}</NavigationHint>}</li>
+            {item.role === "admin" && <li>{demoShell ? <UnavailableNavItem label="Settings" icon={<Settings />} note={demoShell.unavailable} labelClass={labelClass} hintEnabled={hintEnabled} /> : <NavigationHint label="Settings" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/w/$workspaceId/settings" params={{ workspaceId: item.id }}><Settings /><span className={labelClass}>Settings</span></Link>}</NavigationHint>}</li>}
           </ul>}
         </li>)}
       </ul>
@@ -196,7 +197,7 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
     const hintEnabled = rail && !openMenu;
     return <>
     <NavigationHint label="Profile" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/profile"><UserRound /><span className={labelClass}>Profile</span></Link>}</NavigationHint>
-    <NavigationHint label="MCP server" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/mcp-server"><Plug /><span className={labelClass}>MCP server</span></Link>}</NavigationHint>
+    {demoShell ? <UnavailableNavItem label="MCP server" icon={<Plug />} note={demoShell.unavailable} labelClass={labelClass} hintEnabled={hintEnabled} /> : <NavigationHint label="MCP server" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/mcp-server"><Plug /><span className={labelClass}>MCP server</span></Link>}</NavigationHint>}
     {user?.isAdmin && <NavigationHint label="Account invites" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/account-invites"><Mail /><span className={labelClass}>Account invites</span></Link>}</NavigationHint>}
     {user?.isAdmin && <NavigationHint label="GitHub" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/account-github"><GitBranch /><span className={labelClass}>GitHub</span></Link>}</NavigationHint>}
     {user?.isAdmin && <NavigationHint label="All workspaces" enabled={hintEnabled}>{(hint) => <Link {...hint} to="/all-workspaces"><Globe /><span className={labelClass}>All workspaces</span></Link>}</NavigationHint>}
@@ -205,7 +206,7 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
   const accountMenu = openMenu?.kind === "account" && <div ref={menuRef} id={menuId} role="menu" tabIndex={-1} aria-labelledby={`${id}-account-${openMenu.surface}`} className="boards-account-popover">
     <div className="boards-account-identity"><strong>{user?.name}</strong><span>{user?.email}</span></div>
     <Link role="menuitem" tabIndex={-1} to="/profile" onClick={() => closeMenu()}>Profile</Link>
-    <Link role="menuitem" tabIndex={-1} to="/mcp-server" onClick={() => closeMenu()}>MCP server</Link>
+    {demoShell ? <span role="menuitem" aria-disabled="true" className="app-navigation-unavailable">MCP server<small>{demoShell.unavailable}</small></span> : <Link role="menuitem" tabIndex={-1} to="/mcp-server" onClick={() => closeMenu()}>MCP server</Link>}
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/account-invites" onClick={() => closeMenu()}>Account invites</Link>}
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/account-github" onClick={() => closeMenu()}>GitHub</Link>}
     {user?.isAdmin && <Link role="menuitem" tabIndex={-1} to="/all-workspaces" onClick={() => closeMenu()}>All workspaces</Link>}
@@ -275,4 +276,9 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
 
 function Brand({ compact }: { compact: boolean }) {
   return <div className="boards-brand"><span className="boards-brand-mark"><img src="/favicon-192.png" alt="" /></span><span className={compact ? "sr-only" : undefined}>Foxban</span></div>;
+}
+
+/** In the demo, a page that needs a real instance keeps its place in the navigation and says so (ADR 0132). */
+function UnavailableNavItem({ label, icon, note, labelClass, hintEnabled }: { label: string; icon: ReactNode; note: string; labelClass: string | undefined; hintEnabled: boolean }) {
+  return <NavigationHint label={`${label}: ${note}`} enabled={hintEnabled}>{(hint) => <button {...hint} type="button" aria-disabled="true" className="app-navigation-unavailable">{icon}<span className={labelClass}>{label}<small>{note}</small></span></button>}</NavigationHint>;
 }
