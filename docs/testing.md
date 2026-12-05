@@ -125,17 +125,10 @@ over `apps/web/e2e-demo/`. It starts nothing but `vite preview`, so it takes no 
 
 The demo's copy of the board's mutation rules (`apps/web/src/demo/board-mutations.ts`) is held to the server's by one
 table of accept/refuse cases, `packages/shared/test/mutation-parity.ts`, run by both `apps/api/test/mutation-parity.test.ts`
-(the mutation pipeline) and `apps/web/test/mutation-parity.spec.ts` (the demo server). Its board has explicit workflow
-roles over three columns, a parent with a subtask and a checklist item, and an archived card. The cases cover card
-create, move, update, archive, restore and purge; checklist items and labels on missing or archived cards; comments
-(authorship, replies, the card a change names, archived cards); finishing a parent (`card.finish`: completed column,
-stale parent or family, which subtasks go along); `subtask.create` (new, a replayed retry, a retry with another title,
-a link id in use, a subtask or archived or missing parent, checklist conversion); links, subtask hierarchy included
-(no subtask of a subtask, no second parent, no parent as a subtask); `workflow.configure` (stale roles, two distinct
-existing columns); deleting a column with and without a role; and frames the protocol schema refuses. A rule change
-on either side in those areas that the other does not follow fails one of them; add a case when a rule is added. A
-case marked `knownMismatch` records a demo answer known to be wrong: the demo suite asserts that answer until it is
-fixed.
+(the mutation pipeline) and `apps/web/test/mutation-parity.spec.ts` (the demo server). Both check each case's answer,
+its refusal's wording when it names one, and the rows it names after an accepted change; the demo suite also fails
+when a client message type has no case. Add a case when a rule is added. A case marked `knownMismatch` records a demo
+answer known to be wrong: the demo suite asserts that answer until it is fixed.
 
 The table leaves out what the demo deliberately does not keep: the comment clock (ADR 0077), the size and row bounds
 (board descriptions, rows per table, comments per card), transfer locks, and the column-manager check (the demo's
