@@ -58,11 +58,6 @@ const NO_DEVELOPMENT_ON_BOARD: Ok<BoardRoutes["development"]["$get"]> = { cards:
 const NO_DEVELOPMENT_ON_CARD: Ok<CardRoutes["development"]["$get"]> = { pullRequests: [], branches: [] };
 const NO_REPOS: Ok<BoardRoutes["connected-repos"]["$get"]> = { repos: [] };
 
-/** A card's history: one page holds all a card keeps, so the client never asks for an older one. */
-function cardActivity(board: DemoBoard, cardId: string): Ok<CardRoutes["activity"]["$get"]> {
-  return cardHistoryPage(board.history, cardId);
-}
-
 /** All of a card's comments in one page, newest first as the Worker pages them. */
 function cardComments(board: DemoBoard, cardId: string): Ok<CardRoutes["comments"]["$get"]> {
   const comments = board.state.comments.filter((comment) => comment.cardId === cardId).sort((a, b) => compareComments(b, a));
@@ -89,7 +84,8 @@ const ROUTES: Route[] = [
   { pattern: boardRoute("/connected-repos"), answer: () => NO_REPOS },
   { pattern: boardRoute("/cards/([^/]+)/development"), answer: () => NO_DEVELOPMENT_ON_CARD },
   { pattern: boardRoute("/cards/([^/]+)/comments"), answer: ([cardId], board) => cardComments(board, cardId!) },
-  { pattern: boardRoute("/cards/([^/]+)/activity"), answer: ([cardId], board) => cardActivity(board, cardId!) },
+  // One page holds all the card shows, so the client never asks for an older one.
+  { pattern: boardRoute("/cards/([^/]+)/activity"), answer: ([cardId], board): Ok<CardRoutes["activity"]["$get"]> => cardHistoryPage(board.history, cardId!) },
 ];
 
 export function answerRest(request: Request, board: DemoBoard, now: number): Response {

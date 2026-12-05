@@ -3,7 +3,10 @@ import { SAMPLE_YOU } from "@foxban/shared/sample-board";
 import type { BoardState } from "../lib/apply-mutation";
 import { DELETED_COLUMN_TITLE, unhandled } from "./board-mutations";
 
-/** How many history entries the demo keeps per card: the oldest go first (ADR 0132). One page of the activity route. */
+/**
+ * How many history entries the demo keeps per card: the oldest go first (ADR 0132), except the few its creator and
+ * assignees are read from. One page of the activity route.
+ */
 export const HISTORY_PER_CARD = 100;
 
 type Draft = { cardId: string; detail: ActivityDetail };
@@ -197,33 +200,59 @@ export function historyDrafts(state: BoardState, msg: ClientMessage): Draft[] {
 
 /**
  * `history` with `drafts` recorded as You at `now`, numbered after its last entry, keeping each card's newest
- * `HISTORY_PER_CARD`; and the recorded entries, for the `activity.recorded` frame.
+ * `HISTORY_PER_CARD` and the entries its creator and assignees are read from; and the recorded entries, for the
+ * `activity.recorded` frame.
  */
 export function recordHistory(history: readonly Activity[], drafts: readonly Draft[], now: number): { history: Activity[]; recorded: Activity[] } {
   let sequence = history.at(-1)?.sequence ?? 0;
   const recorded = drafts.map((draft): Activity => ({ id: crypto.randomUUID(), cardId: draft.cardId, actorId: SAMPLE_YOU.id, sequence: ++sequence, createdAt: now, detail: draft.detail }));
+  const all = [...history, ...recorded];
+  const contributors = contributorEntries(all);
   // Newest first, each card keeps the entries it has room for.
   const kept = new Map<string, number>();
-  const capped = [...history, ...recorded].reverse().filter((activity) => {
+  const capped = all.reverse().filter((activity) => {
     const count = (kept.get(activity.cardId) ?? 0) + 1;
     kept.set(activity.cardId, count);
-    return count <= HISTORY_PER_CARD;
+    return count <= HISTORY_PER_CARD || contributors.has(activity);
   });
   return { history: capped.reverse(), recorded };
 }
 
 /**
- * The activity route's first page (`readCardActivityPage`): all of the card's entries in sequence order, since it
- * keeps no more than a page, with the creator and assignees its history names.
+ * The entries a card's creator and assignees are read from, which the cap never drops: its first `card.created`,
+ * and the first entry to name each assignee. A few per card, however long its history grows.
+ */
+function contributorEntries(history: readonly Activity[]): Set<Activity> {
+  const entries = new Set<Activity>();
+  const named = new Map<string, Set<string>>();
+  for (const activity of history) {
+    const { detail } = activity;
+    const names =
+      detail.type === "card.created" ? ["creator"]
+      : detail.type === "assignee.changed" ? [detail.beforeId, detail.afterId].flatMap((id) => (id === null ? [] : [`assignee ${id}`]))
+      : [];
+    const seen = named.get(activity.cardId) ?? new Set<string>();
+    named.set(activity.cardId, seen);
+    if (names.every((name) => seen.has(name))) continue;
+    entries.add(activity);
+    for (const name of names) seen.add(name);
+  }
+  return entries;
+}
+
+/**
+ * The activity route's first page (`readCardActivityPage`): the card's newest `HISTORY_PER_CARD` entries in sequence
+ * order, the only page there is, with the creator and assignees its whole history names. A card with no
+ * `card.created` was on the sample board, which You were given: You made it, as `pnpm seed` makes its cards.
  */
 export function cardHistoryPage(history: readonly Activity[], cardId: string) {
-  const activities = history.filter((activity) => activity.cardId === cardId);
-  const creatorId = activities.find((activity) => activity.detail.type === "card.created")?.actorId ?? null;
+  const all = history.filter((activity) => activity.cardId === cardId);
+  const creatorId = all.find((activity) => activity.detail.type === "card.created")?.actorId ?? SAMPLE_YOU.id;
   const assigneeIds = new Set<string>();
-  for (const { detail } of activities) {
+  for (const { detail } of all) {
     if (detail.type !== "assignee.changed") continue;
     if (detail.beforeId !== null) assigneeIds.add(detail.beforeId);
     if (detail.afterId !== null) assigneeIds.add(detail.afterId);
   }
-  return { activities, nextBefore: null, creatorId, assigneeIds: [...assigneeIds] };
+  return { activities: all.slice(-HISTORY_PER_CARD), nextBefore: null, creatorId, assigneeIds: [...assigneeIds] };
 }

@@ -1,14 +1,16 @@
 import { ClientMessageSchema, type PresenceServerMessage, type ServerMessage } from "@foxban/shared";
 import { SAMPLE_YOU } from "@foxban/shared/sample-board";
-import { DEMO_BOARD_ID, handleClientMessage } from "./board-messages";
+import { DEMO_BOARD_ID, handleClientMessage, type MessageOutcome } from "./board-messages";
 import { answerRest } from "./rest";
-import { loadDemoBoard, memoryStorage, sampleDemoBoard, saveDemoBoard, snapshotOf, type DemoBoard, type DemoStorage } from "./storage";
+import { loadDemoBoard, memoryStorage, sampleDemoBoard, saveDemoBoard, snapshotOf, type DemoStorage } from "./storage";
 import type { DemoChannel } from "./tabs";
 
 export type { DemoStorage };
 
 /** A change the browser's storage has no room for is refused with this: Start over brings the board back to its small sample. */
 const STORAGE_FULL = "The demo's browser storage is full. Use Start over.";
+/** A change the demo itself failed on: refused, so the client rolls it back at once. */
+const CHANGE_FAILED = "The demo could not apply this change.";
 
 /** One open socket, from the server's side: what the client sends goes to `receive`. */
 export type DemoConnection = { receive(data: string): void; close(): void };
@@ -45,29 +47,27 @@ export function createDemoServer({
   now?: () => number;
   onOtherTabStartedOver?: () => void;
 }): DemoServer {
-  let board: DemoBoard;
   try {
-    board = loadDemoBoard(storage, now());
+    loadDemoBoard(storage, now());
   } catch {
-    // Storage that cannot save even the sample board (private browsing, no room): the demo runs in memory, keeping nothing.
+    // Storage that cannot save even the sample board (private browsing, no room): the demo runs in memory, keeping
+    // nothing, and alone, since no other tab can read this one's board.
     storage = memoryStorage();
-    board = loadDemoBoard(storage, now());
+    channel = undefined;
   }
+  /**
+   * The board as last saved, by this tab or another. Every request reads it, and a change is read, applied and
+   * saved in one synchronous step, so no other tab saves in between and each change lands on the others'.
+   */
+  const saved = () => loadDemoBoard(storage, now());
   const boardSockets = new Set<(frame: ServerMessage) => void>();
 
-  /** Saves `next`, then serves it. A save that throws (the browser's storage is full) leaves the board as it was. */
-  const commit = (next: DemoBoard) => {
-    saveDemoBoard(storage, next);
-    board = next;
-  };
   const toBoardSockets = (frames: ServerMessage[]) => {
     for (const socket of boardSockets) for (const frame of frames) socket(frame);
   };
 
-  // The other tab saved the board already. This one only catches its copy up, before anything else
-  // it does, so its own next save keeps the other tab's change.
+  // The other tab saved its change already: this one only passes its frames to its own sockets.
   channel?.listen((message) => {
-    board = message.board;
     if (message.type === "changed") toBoardSockets(message.frames);
     else onOtherTabStartedOver?.();
   });
@@ -75,7 +75,7 @@ export function createDemoServer({
   const connectBoard = (send: (frame: string) => void): DemoConnection => {
     const deliver = (frame: ServerMessage) => send(JSON.stringify(frame));
     boardSockets.add(deliver);
-    deliver(snapshotOf(board));
+    deliver(snapshotOf(saved()));
     return {
       receive(data) {
         let json: unknown;
@@ -90,19 +90,27 @@ export function createDemoServer({
           deliver({ type: "error", mutationId: mutationIdOf(json), message: "Invalid message." });
           return;
         }
-        const outcome = handleClientMessage(board, parsed.data, now());
+        let outcome: MessageOutcome;
+        try {
+          outcome = handleClientMessage(saved(), parsed.data, now());
+        } catch {
+          // Answered rather than left to the client's timeout: it rolls the change back now.
+          deliver({ type: "error", mutationId: parsed.data.mutationId, message: CHANGE_FAILED });
+          return;
+        }
         if (outcome.kind === "refused") {
           deliver({ type: "error", mutationId: parsed.data.mutationId, message: outcome.message });
           return;
         }
         try {
-          commit(outcome.board);
+          // A save that throws (the browser's storage is full) leaves the board as it was.
+          saveDemoBoard(storage, outcome.board);
         } catch {
           deliver({ type: "error", mutationId: parsed.data.mutationId, message: STORAGE_FULL });
           return;
         }
         toBoardSockets(outcome.frames);
-        channel?.post({ type: "changed", board, frames: outcome.frames });
+        channel?.post({ type: "changed", frames: outcome.frames });
       },
       close() {
         boardSockets.delete(deliver);
@@ -119,7 +127,7 @@ export function createDemoServer({
 
   return {
     async fetch(request) {
-      return answerRest(request, board, now());
+      return answerRest(request, saved(), now());
     },
     connect(url, send) {
       const { pathname } = new URL(url);
@@ -128,8 +136,8 @@ export function createDemoServer({
       return null;
     },
     startOver() {
-      commit(sampleDemoBoard(now()));
-      channel?.post({ type: "started-over", board });
+      saveDemoBoard(storage, sampleDemoBoard(now()));
+      channel?.post({ type: "started-over" });
     },
   };
 }

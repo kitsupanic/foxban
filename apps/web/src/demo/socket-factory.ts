@@ -10,6 +10,7 @@ import type { DemoConnection } from "./server";
 export type { AppSocket };
 
 export const SOCKET_OPEN = 1;
+const CLOSING = 2;
 const CLOSED = 3;
 
 class DemoSocket implements AppSocket {
@@ -48,9 +49,10 @@ class DemoSocket implements AppSocket {
   }
 
   close(code = 1000, reason = "") {
-    if (this.readyState === CLOSED) return;
+    // Already closing or closed: the first close's event is on its way, once.
+    if (this.readyState >= CLOSING) return;
     setTimeout(() => this.finish(code, reason), 0);
-    this.readyState = 2;
+    this.readyState = CLOSING;
   }
 
   private finish(code: number, reason: string) {

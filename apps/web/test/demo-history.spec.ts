@@ -218,8 +218,21 @@ test("a card's first page names its creator and everyone its history assigned", 
   board.send({ type: "card.assign", mutationId: "m-2", id: "card-1", assigneeId: "sample-mira" });
   board.send({ type: "card.assign", mutationId: "m-3", id: "card-1", assigneeId: null });
   expect(await historyOf(server, "card-1")).toMatchObject({ nextBefore: null, creatorId: SAMPLE_YOU.id, assigneeIds: ["sample-theo", "sample-mira"] });
-  // A sample card was made before the demo began: its history names no creator.
-  expect(await historyOf(server, "sample-card-drag")).toEqual({ activities: [], nextBefore: null, creatorId: null, assigneeIds: [] });
+  // A sample card was on the board You were given, as `pnpm seed` puts it on the board of whoever runs it.
+  expect(await historyOf(server, "sample-card-drag")).toEqual({ activities: [], nextBefore: null, creatorId: SAMPLE_YOU.id, assigneeIds: [] });
+});
+
+test("a card whose history outgrew its newest 100 entries still names its creator and everyone it was assigned to", async () => {
+  const { server, reload } = demo();
+  const board = await openDemoBoard(server);
+  board.send({ type: "card.create", mutationId: "m-create", id: "card-1", columnId: "sample-col-todo", title: "New", position: "a9" });
+  board.send({ type: "card.assign", mutationId: "m-theo", id: "card-1", assigneeId: "sample-theo" });
+  board.send({ type: "card.assign", mutationId: "m-mira", id: "card-1", assigneeId: "sample-mira" });
+  for (let n = 1; n <= 105; n++) board.send({ type: "card.update", mutationId: `m-${n}`, id: "card-1", title: `Title ${n}` });
+  const history = await historyOf(reload(), "card-1");
+  expect(history.activities).toHaveLength(100);
+  expect(history.activities[0]!.detail).toEqual({ type: "card.renamed", before: "Title 5", after: "Title 6" });
+  expect(history).toMatchObject({ nextBefore: null, creatorId: SAMPLE_YOU.id, assigneeIds: ["sample-theo", "sample-mira"] });
 });
 
 test("Start over clears every card's history, and a purged card's history goes with it", async () => {

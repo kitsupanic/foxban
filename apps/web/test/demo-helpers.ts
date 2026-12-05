@@ -1,19 +1,11 @@
 import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
-import { createDemoServer, type DemoStorage } from "../src/demo/server";
+import type { createDemoServer } from "../src/demo/server";
 
 /** Drives the demo server (ADR 0132) the way the web client does: socket messages and REST requests in, frames and answers out. */
 
 export type DemoServer = ReturnType<typeof createDemoServer>;
 
-export function memoryStorage(): DemoStorage & { items: Map<string, string> } {
-  const items = new Map<string, string>();
-  return {
-    items,
-    getItem: (key) => items.get(key) ?? null,
-    setItem: (key, value) => void items.set(key, value),
-    removeItem: (key) => void items.delete(key),
-  };
-}
+export { memoryStorage } from "../src/demo/storage";
 
 /** The demo board's id, read the way the board page reads it. */
 export async function demoBoardId(server: DemoServer): Promise<string> {

@@ -19,7 +19,8 @@ function demoFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   return demoServer.fetch(request);
 }
 
-// Some reads call `fetch` directly instead of through the typed client; they reach the demo server too.
+// Every request goes through the global `fetch`: the typed client's, which looks it up when it sends, and the reads
+// that call `fetch` directly. Both reach the demo server.
 globalThis.fetch = demoFetch;
 
-export const api = hc<AppType>("/", { fetch: demoFetch });
+export const api = hc<AppType>("/");

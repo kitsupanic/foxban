@@ -1,4 +1,4 @@
-import { SnapshotSchema, type Activity, type ServerMessage } from "@foxban/shared";
+import { ActivitySchema, CommentSchema, SnapshotSchema, type Activity, type ServerMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
 import type { BoardState } from "../lib/apply-mutation";
 
@@ -17,23 +17,24 @@ export function memoryStorage(): DemoStorage {
 
 /**
  * The storage `open` gives, or memory when reaching it throws (site data blocked): the demo then runs
- * without keeping changes past the page.
+ * without keeping changes past the page, and `persistent` is false, since no other tab can share it.
  */
-export function openDemoStorage(open: () => DemoStorage): DemoStorage {
+export function openDemoStorage(open: () => DemoStorage): { storage: DemoStorage; persistent: boolean } {
   try {
-    return open();
+    return { storage: open(), persistent: true };
   } catch {
-    return memoryStorage();
+    return { storage: memoryStorage(), persistent: false };
   }
 }
 
-/** The one localStorage key the demo board lives under (ADR 0132). */
-export const DEMO_STORAGE_KEY = "foxban-demo-board";
 /**
  * Bump when the stored shape changes: a board saved under another version is dropped for a
  * fresh copy of the sample board instead of being read as something it is not.
  */
 export const DEMO_STORAGE_VERSION = 2;
+const storageKey = (version: number) => `foxban-demo-board-v${version}`;
+/** The one localStorage key the demo board lives under (ADR 0132), named for its version so builds of two versions never share it. */
+export const DEMO_STORAGE_KEY = storageKey(DEMO_STORAGE_VERSION);
 
 /**
  * Everything one demo board is: the board state a snapshot is cut from (its `comments` are all of
@@ -64,6 +65,10 @@ export function snapshotOf({ state }: DemoBoard): Extract<ServerMessage, { type:
 export function loadDemoBoard(storage: DemoStorage, now: number): DemoBoard {
   const stored = readStored(storage);
   if (stored) return stored;
+  // Starting fresh, the boards older builds kept would only hold the visitor's storage: under the key from before
+  // it named its version, and under each earlier version's.
+  storage.removeItem("foxban-demo-board");
+  for (let version = 1; version < DEMO_STORAGE_VERSION; version++) storage.removeItem(storageKey(version));
   const board = sampleDemoBoard(now);
   saveDemoBoard(storage, board);
   return board;
@@ -75,9 +80,11 @@ function readStored(storage: DemoStorage): DemoBoard | null {
     if (raw === null) return null;
     const stored = JSON.parse(raw) as Partial<Stored> | null;
     if (stored?.version !== DEMO_STORAGE_VERSION || !stored.board) return null;
-    if (!SnapshotSchema.safeParse(snapshotOf(stored.board)).success) return null;
-    if (!Array.isArray(stored.board.state.comments) || !Number.isInteger(stored.board.nextTaskNumber) || !Array.isArray(stored.board.history)) return null;
-    return stored.board;
+    const { board } = stored;
+    if (!SnapshotSchema.safeParse(snapshotOf(board)).success || !Number.isInteger(board.nextTaskNumber)) return null;
+    // The card modal reads these: a bad entry there would crash it, not just look wrong.
+    if (!CommentSchema.array().safeParse(board.state.comments).success || !ActivitySchema.array().safeParse(board.history).success) return null;
+    return board;
   } catch {
     return null;
   }

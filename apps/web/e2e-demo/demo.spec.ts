@@ -20,7 +20,7 @@ test("open the demo, move a card, reload, and start over", async ({ page }) => {
   // Saved once the demo server took it, which is when it echoed the confirmation.
   const savedColumn = () =>
     page.evaluate(() => {
-      const stored = JSON.parse(localStorage.getItem("foxban-demo-board") ?? "null") as { board: { state: { cards: { id: string; columnId: string }[] } } } | null;
+      const stored = JSON.parse(localStorage.getItem("foxban-demo-board-v2") ?? "null") as { board: { state: { cards: { id: string; columnId: string }[] } } } | null;
       return stored?.board.state.cards.find((saved) => saved.id === "sample-card-drag")?.columnId;
     });
   await expect.poll(savedColumn).toBe("sample-col-done");

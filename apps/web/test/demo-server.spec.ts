@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
-import type { ClientMessage } from "@foxban/shared";
+import type { ClientMessage, ServerMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
 import { createDemoServer } from "../src/demo/server";
-import { openDemoStorage } from "../src/demo/storage";
+import { DEMO_STORAGE_KEY, openDemoStorage, type DemoStorage } from "../src/demo/storage";
 import { demoBoardId, memoryStorage, openDemoBoard, snapshotOf, type DemoServer } from "./demo-helpers";
 import type { DemoChannel, TabMessage } from "../src/demo/tabs";
 
@@ -14,17 +14,23 @@ const sample = createSampleBoard(NOW);
 
 /**
  * The visitor's tabs, as `BroadcastChannel` links them: each tab's end hears a copy of what every other
- * tab posts, never its own. `tab()` is one more tab's demo server over the shared storage.
+ * tab posts, never its own. `tab()` is one more tab's demo server over the shared storage. With `late`, a
+ * message waits until `deliver()`, as one does while the other tab is still busy.
  */
-function tabs() {
-  const storage = memoryStorage();
+function tabs({ late = false, storage = memoryStorage() }: { late?: boolean; storage?: DemoStorage } = {}) {
   const ends = new Set<{ receive?: (message: TabMessage) => void }>();
+  const pending: (() => void)[] = [];
   const tab = () => {
     const end: { receive?: (message: TabMessage) => void } = {};
     ends.add(end);
     const channel: DemoChannel = {
       post: (message) => {
-        for (const other of ends) if (other !== end) other.receive?.(structuredClone(message));
+        for (const other of ends) {
+          if (other === end) continue;
+          const copy = structuredClone(message);
+          if (late) pending.push(() => other.receive?.(copy));
+          else other.receive?.(copy);
+        }
       },
       listen: (receive) => void (end.receive = receive),
     };
@@ -32,7 +38,10 @@ function tabs() {
     const server = createDemoServer({ storage, channel, now: () => NOW, onOtherTabStartedOver: () => void startedOverElsewhere.count++ });
     return { server, startedOverElsewhere };
   };
-  return { storage, tab };
+  const deliver = () => {
+    for (const message of pending.splice(0)) message();
+  };
+  return { storage, tab, deliver };
 }
 
 /** The card as a fresh board socket on `server` sees it. */
@@ -67,18 +76,47 @@ test("a board saved under another storage version is replaced by the sample boar
   const storage = memoryStorage();
   const first = createDemoServer({ storage, now: () => NOW });
   (await openDemoBoard(first)).send(MOVE);
-  const [key, raw] = [...storage.items][0]!;
-  storage.setItem(key, JSON.stringify({ ...JSON.parse(raw), version: 0, board: { something: "older" } }));
+  storage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ ...JSON.parse(storage.getItem(DEMO_STORAGE_KEY)!), version: 0, board: { something: "older" } }));
 
   const reloaded = createDemoServer({ storage, now: () => NOW });
   expect(await snapshotOf(reloaded)).toEqual(sample.snapshot);
 });
 
+test("the board is saved under a key naming its storage version, so a build that stores another shape keeps its own", async () => {
+  const storage = memoryStorage();
+  (await openDemoBoard(createDemoServer({ storage, now: () => NOW }))).send(MOVE);
+  const stored = JSON.parse(storage.getItem("foxban-demo-board-v2") ?? "null") as { version: number; board: { state: { cards: { id: string; columnId: string }[] } } } | null;
+  expect(stored?.version).toBe(2);
+  expect(stored?.board.state.cards.find((card) => card.id === "sample-card-drag")?.columnId).toBe("sample-col-done");
+});
+
+test("a board older builds kept under the unversioned key is dropped when the demo starts fresh, freeing its room", () => {
+  const storage = memoryStorage();
+  storage.setItem("foxban-demo-board", JSON.stringify({ version: 2, board: { something: "older" } }));
+  createDemoServer({ storage, now: () => NOW });
+  expect(storage.getItem("foxban-demo-board")).toBeNull();
+});
+
+test("a saved board whose comments or history no longer parse is replaced by the sample board", async () => {
+  const storage = memoryStorage();
+  const server = createDemoServer({ storage, now: () => NOW });
+  (await openDemoBoard(server)).send({ type: "card.update", mutationId: "m-rename", id: "sample-card-drag", title: "Dragged" });
+  const good = storage.getItem(DEMO_STORAGE_KEY)!;
+  const broken = (change: (board: { state: { comments: unknown[] }; history: unknown[] }) => void) => {
+    const stored = JSON.parse(good);
+    change(stored.board);
+    storage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
+  };
+  broken((board) => void (board.state.comments[0] = { id: "c-1", cardId: "sample-card-drag" }));
+  expect(await snapshotOf(createDemoServer({ storage, now: () => NOW }))).toEqual(sample.snapshot);
+  broken((board) => void (board.history[0] = { id: "a-1", cardId: "sample-card-drag", detail: { type: "card.renamed" } }));
+  expect(await snapshotOf(createDemoServer({ storage, now: () => NOW }))).toEqual(sample.snapshot);
+});
+
 test("unreadable storage is replaced by the sample board", async () => {
   const storage = memoryStorage();
   createDemoServer({ storage, now: () => NOW });
-  const [key] = [...storage.items.keys()];
-  storage.setItem(key!, "{not json");
+  storage.setItem(DEMO_STORAGE_KEY, "{not json");
   const server = createDemoServer({ storage, now: () => NOW });
   expect(await snapshotOf(server)).toEqual(sample.snapshot);
 });
@@ -110,6 +148,25 @@ test("an invalid message is refused with its mutation id and changes nothing", a
   const board = await openDemoBoard(server);
   board.send({ type: "card.move", mutationId: "m-bad-1", id: "sample-card-drag" });
   expect(board.frames.slice(1)).toEqual([{ type: "error", mutationId: "m-bad-1", message: expect.any(String) }]);
+  expect(await cardIn(createDemoServer({ storage, now: () => NOW }), "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
+});
+
+test("a change the demo fails on is refused to its sender alone, with its mutation id, and changes nothing", async () => {
+  const storage = memoryStorage();
+  let broken = false;
+  // Anything the change runs into that throws: here the clock it is recorded at.
+  const server = createDemoServer({
+    storage,
+    now: () => {
+      if (broken) throw new Error("the clock broke");
+      return NOW;
+    },
+  });
+  const sender = await openDemoBoard(server);
+  const watcher = await openDemoBoard(server);
+  broken = true;
+  expect(sender.send(MOVE)).toEqual([{ type: "error", mutationId: MOVE.mutationId, message: expect.any(String) }]);
+  expect(watcher.frames.slice(1)).toEqual([]);
   expect(await cardIn(createDemoServer({ storage, now: () => NOW }), "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
 });
 
@@ -160,6 +217,59 @@ test("a tab's next change is saved on top of another tab's, so a reload shows bo
 
   const reloaded = createDemoServer({ storage, now: () => NOW });
   expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done" });
+  expect(await cardIn(reloaded, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
+});
+
+test("two tabs that change the board before hearing each other both keep their change after a reload", async () => {
+  const { storage, tab, deliver } = tabs({ late: true });
+  const [first, second] = [tab(), tab()];
+  const watcher = await openDemoBoard(second.server);
+  (await openDemoBoard(first.server)).send(MOVE);
+  watcher.send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
+  deliver();
+
+  const reloaded = createDemoServer({ storage, now: () => NOW });
+  expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done" });
+  expect(await cardIn(reloaded, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
+  // The other tab's change still reaches this one's socket when its message lands, once.
+  expect(watcher.frames.filter((frame) => frame.type === "card.move" && frame.mutationId === MOVE.mutationId)).toHaveLength(1);
+  expect(await cardIn(second.server, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
+});
+
+test("two tabs that create a card before hearing each other number them apart", async () => {
+  const { tab, deliver } = tabs({ late: true });
+  const [first, second] = [tab(), tab()];
+  const create = (id: string): ClientMessage => ({ type: "card.create", mutationId: `m-${id}`, id, columnId: "sample-col-todo", title: id, position: "a9" });
+  const numbered = (frames: ServerMessage[]) => frames.flatMap((frame) => (frame.type === "card.numbered" ? [frame.taskNumber] : []));
+  const one = numbered((await openDemoBoard(first.server)).send(create("card-1")));
+  const two = numbered((await openDemoBoard(second.server)).send(create("card-2")));
+  deliver();
+  expect(one).toEqual([sample.nextTaskNumber]);
+  expect(two).toEqual([sample.nextTaskNumber + 1]);
+});
+
+test("a tab's REST reads see another tab's change before its message lands", async () => {
+  const { tab } = tabs({ late: true });
+  const [first, second] = [tab(), tab()];
+  (await openDemoBoard(first.server)).send({ type: "comment.create", mutationId: "m-c-1", id: "c-1", cardId: "sample-card-drag", authorId: "sample-you", parentCommentId: null, body: "Hi", createdAt: NOW });
+  const response = await second.server.fetch(new Request(`http://localhost/boards/${await demoBoardId(second.server)}/cards/sample-card-drag/comments`));
+  expect(((await response.json()) as { comments: { id: string }[] }).comments.map((comment) => comment.id)).toEqual(["c-1"]);
+});
+
+test("a tab that has not heard of another's Start over yet does not bring the old board back", async () => {
+  const { storage, tab, deliver } = tabs({ late: true });
+  const [first, second] = [tab(), tab()];
+  const watcher = await openDemoBoard(second.server);
+  (await openDemoBoard(first.server)).send(MOVE);
+  // This tab heard the move, but not yet the Start over after it.
+  deliver();
+  first.server.startOver();
+  watcher.send({ type: "card.move", mutationId: "m-move-2", id: "sample-card-tabs", columnId: "sample-col-doing", position: "a1" });
+  deliver();
+  expect(second.startedOverElsewhere.count).toBe(1);
+
+  const reloaded = createDemoServer({ storage, now: () => NOW });
+  expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
   expect(await cardIn(reloaded, "sample-card-tabs")).toMatchObject({ columnId: "sample-col-doing" });
 });
 
@@ -228,10 +338,25 @@ const blocked = (): never => {
 };
 
 test("with the browser's storage blocked, the demo runs on the sample board without keeping changes", async () => {
-  const server = createDemoServer({ storage: openDemoStorage(blocked), now: () => NOW });
+  const server = createDemoServer({ storage: openDemoStorage(blocked).storage, now: () => NOW });
   const board = await openDemoBoard(server);
   expect(board.frames).toEqual([sample.snapshot]);
   expect(board.send(MOVE)[0]).toEqual(MOVE);
+});
+
+test("tabs whose storage refuses every save each run alone: they share no board, so they hear nothing of each other", async () => {
+  const { tab } = tabs({ storage: { ...memoryStorage(), setItem: () => void blocked() } });
+  const [first, second] = [tab(), tab()];
+  const watcher = await openDemoBoard(second.server);
+  (await openDemoBoard(first.server)).send(MOVE);
+  first.server.startOver();
+  expect(watcher.frames.slice(1)).toEqual([]);
+  expect(second.startedOverElsewhere.count).toBe(0);
+});
+
+test("blocked browser storage is reported as memory, which the page links to no other tab", () => {
+  expect(openDemoStorage(blocked).persistent).toBe(false);
+  expect(openDemoStorage(() => memoryStorage()).persistent).toBe(true);
 });
 
 test("with storage that refuses every save, the demo still opens and applies changes, without keeping them", async () => {
