@@ -5,7 +5,7 @@
  * activities it recorded, as `[cardId, detail]` in order: apps/api/test/history-parity.test.ts and
  * apps/web/test/history-parity.spec.ts. Every case is a change both accept.
  *
- * Attachments are not here: the demo refuses them. Nor is a subtask's completion, which no client message records.
+ * Attachments are not here: the demo refuses them (`UNCOVERED_HISTORY_MESSAGE_TYPES`). Nor is a subtask's completion, which no client message records.
  */
 
 import type { ActivityDetail } from "../src/index";
@@ -172,4 +172,22 @@ export const HISTORY_CASES: readonly HistoryCase[] = [
   { name: "a comment posted records nothing", message: m("comment.create", { id: "comment-new", cardId: "card-live", authorId: HISTORY_YOU, parentCommentId: null, body: "Hi", createdAt: HISTORY_NOW }), records: [] },
   { name: "a column renamed records nothing", message: m("column.rename", { id: "col-todo", title: "Backlog" }), records: [] },
   { name: "a card archived records nothing", message: m("card.delete", { id: "card-other" }), records: [] },
+  { name: "an archived card restored records nothing", message: m("card.restore", { id: "card-archived", columnId: "col-doing", position: "a9" }), records: [] },
+  { name: "an archived card purged records nothing", message: m("card.purge", { id: "card-archived" }), records: [] },
+  { name: "a column created records nothing", message: m("column.create", { id: "col-new", title: "New", position: "a3" }), records: [] },
+  { name: "a column moved records nothing", message: m("column.move", { id: "col-doing", position: "a3" }), records: [] },
+  { name: "a column deleted records nothing, though it archives its cards", message: m("column.delete", { id: "col-doing" }), records: [] },
+  {
+    name: "a workflow role moved records nothing",
+    message: m("workflow.configure", { expectedStartingColumnId: "col-todo", expectedCompletedColumnId: "col-done", startingColumnId: "col-doing", completedColumnId: "col-done" }),
+    records: [],
+  },
+  { name: "a label created records nothing", message: m("label.create", { id: "label-new", name: "Idea", color: "blue" }), records: [] },
+  { name: "a label renamed records nothing, even on the cards it is on", message: m("label.update", { id: "label-bug", name: "Defect" }), records: [] },
 ];
+
+/** Client message types with no case, and why: apps/web/test/history-parity.spec.ts checks every other type has one. */
+export const UNCOVERED_HISTORY_MESSAGE_TYPES: Readonly<Record<string, string>> = {
+  "attachment.create": "the demo refuses attachments, and the BoardDO needs an upload staged first",
+  "attachment.delete": "the demo refuses attachments",
+};

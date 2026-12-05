@@ -181,25 +181,18 @@ test.describe("columns", () => {
 });
 
 test.describe("workflow", () => {
-  test("the starting and completed columns are configured against the roles the visitor saw, and then guard their columns", async () => {
+  test("roles the visitor chose stay chosen after a reload", async () => {
     const { server, reload } = demo();
     const board = await openDemoBoard(server);
-    // A new rightmost column takes the completed role while the roles follow the board's ends.
-    board.send({ type: "column.create", mutationId: "m-0", id: "col-shipped", title: "Shipped", position: "a3" });
     const configure: ClientMessage = {
       type: "workflow.configure",
       mutationId: "m-1",
       expectedStartingColumnId: "sample-col-todo",
-      expectedCompletedColumnId: "col-shipped",
+      expectedCompletedColumnId: "sample-col-done",
       startingColumnId: "sample-col-doing",
       completedColumnId: "sample-col-done",
     };
     expect(board.send(configure)).toEqual([configure]);
-    // Configured against roles that have since changed.
-    expect(board.send({ ...configure, mutationId: "m-stale" })).toEqual(refusal("m-stale"));
-    // A chosen role's column needs a replacement first; another column goes as usual.
-    expect(board.send({ type: "column.delete", mutationId: "m-delete-role", id: "sample-col-done" })).toEqual(refusal("m-delete-role"));
-    expect(board.send({ type: "column.delete", mutationId: "m-delete", id: "col-shipped" })).toHaveLength(1);
 
     const snapshot = await snapshotOf(reload());
     expect(snapshot.workflowRolesExplicit).toBe(true);

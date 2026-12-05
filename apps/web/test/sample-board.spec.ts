@@ -137,12 +137,9 @@ test("due dates are local days after the given time, early or late in the day", 
   }
 });
 
-test("cards in the completed column are done and due dates follow the given time", () => {
+test("cards in the completed column are done, and the same time builds the same board", () => {
   const { snapshot } = board;
   const lastColumnId = snapshot.columns.at(-1)!.id;
   for (const card of snapshot.cards) expect(card.subtaskDone).toBe(card.columnId === lastColumnId);
-  const local = new Date(NOW);
-  const today = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")}`;
-  for (const card of snapshot.cards) if (card.dueDate) expect(card.dueDate > today).toBe(true);
   expect(createSampleBoard(NOW)).toEqual(board);
 });
