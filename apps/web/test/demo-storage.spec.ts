@@ -1,9 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { demoBoardStore, memoryStorage, sampleDemoBoard, saveDemoBoard } from "../src/demo/storage";
+import { NOW } from "./demo-helpers";
 
 // Service-free (ADR 0049): the demo board as one tab reads and saves it in the visitor's storage (ADR 0132).
-
-const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 
 test("a tab parses the saved board again only when the saved text changed: a large board takes tens of ms to read", () => {
   const storage = memoryStorage();

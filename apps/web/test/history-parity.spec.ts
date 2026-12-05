@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { RECORDED_BY } from "../src/demo/card-history";
 import { createDemoServer } from "../src/demo/server";
 import { saveDemoBoard } from "../src/demo/storage";
 import { demoBoardFrom, memoryStorage, openDemoBoard } from "./demo-helpers";
+import { ActivityDetailSchema } from "../../../packages/shared/src/protocol";
 import { HISTORY_BOARD, HISTORY_CASES, HISTORY_NOW } from "../../../packages/shared/test/history-parity";
 
 // Service-free (ADR 0049): the shared card-history table the BoardDO records too (apps/api/test/history-parity.test.ts),
@@ -24,8 +24,7 @@ for (const { name, message, records } of HISTORY_CASES) {
 
 test("the cases cover every kind the demo can record: all but attachments, which it refuses, and subtask completion, which nothing records", () => {
   const covered = new Set(HISTORY_CASES.flatMap(({ records }) => records.map(([, detail]) => detail.type)));
-  const recordable = Object.entries(RECORDED_BY)
-    .filter(([kind, by]) => by.length > 0 && !kind.startsWith("attachment."))
-    .map(([kind]) => kind);
+  // Every shared kind: a new one fails here until a case records it.
+  const recordable = ActivityDetailSchema.options.map((option) => option.shape.type.value).filter((kind) => !kind.startsWith("attachment.") && !kind.startsWith("subtask."));
   expect([...covered].sort()).toEqual(recordable.sort());
 });

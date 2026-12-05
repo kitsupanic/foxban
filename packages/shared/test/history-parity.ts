@@ -79,6 +79,7 @@ export const HISTORY_CASES: readonly HistoryCase[] = [
   { name: "a reassignment", message: m("card.assign", { id: "card-live", assigneeId: HISTORY_YOU }), records: [["card-live", { type: "assignee.changed", beforeId: "sample-mira", afterId: HISTORY_YOU }]] },
   { name: "the same assignee records nothing", message: m("card.assign", { id: "card-live", assigneeId: "sample-mira" }), records: [] },
   { name: "a new priority", message: m("card.prioritize", { id: "card-live", priority: "low" }), records: [["card-live", { type: "priority.changed", before: "high", after: "low" }]] },
+  { name: "the same priority records nothing", message: m("card.prioritize", { id: "card-live", priority: "high" }), records: [] },
   { name: "a new task type", message: m("card.retype", { id: "card-live", taskType: "task" }), records: [["card-live", { type: "taskType.changed", before: "bug", after: "task" }]] },
   { name: "a due date cleared", message: m("card.schedule", { id: "card-live", dueDate: null }), records: [["card-live", { type: "dueDate.changed", before: "2026-12-08", after: null }]] },
 
@@ -121,6 +122,7 @@ export const HISTORY_CASES: readonly HistoryCase[] = [
     ],
   },
   { name: "a done item reopened", message: m("checklist.update", { id: "item-done", done: false }), records: [["card-live", { type: "checklist.reopened", item: "Done step" }]] },
+  { name: "a done item ticked again records nothing", message: m("checklist.update", { id: "item-done", done: true }), records: [] },
   { name: "a checklist item deleted", message: m("checklist.delete", { id: "item-open" }), records: [["card-parent", { type: "checklist.deleted", item: "Step one" }]] },
 
   // Links and subtasks

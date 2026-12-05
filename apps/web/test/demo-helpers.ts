@@ -1,6 +1,7 @@
 import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
 import { createDemoServer } from "../src/demo/server";
-import { memoryStorage, sampleDemoBoard, type DemoBoard } from "../src/demo/storage";
+import { memoryStorage, sampleDemoBoard, type DemoBoard, type DemoStorage } from "../src/demo/storage";
+import type { DemoChannel } from "../src/demo/tabs";
 import { parityCard, parityComment, type ParityBoard } from "../../../packages/shared/test/parity-board";
 
 /** Drives the demo server (ADR 0132) the way the web client does: socket messages and REST requests in, frames and answers out. */
@@ -11,10 +12,12 @@ export { memoryStorage };
 
 export const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 
-/** A demo server over fresh storage at `NOW`; `reload()` is a fresh demo server over the same storage. */
-export function demo() {
-  const storage = memoryStorage();
-  return { storage, server: createDemoServer({ storage, now: () => NOW }), reload: () => createDemoServer({ storage, now: () => NOW }) };
+/**
+ * A demo server at `NOW` over `storage` (fresh by default), linked to other tabs by `channel` and asking for reloads
+ * with `onBoardReplaced` when given; `reload()` is a fresh demo server over the same storage, alone.
+ */
+export function demo({ storage = memoryStorage(), ...options }: { storage?: DemoStorage; channel?: DemoChannel; onBoardReplaced?: () => void } = {}) {
+  return { storage, server: createDemoServer({ storage, now: () => NOW, ...options }), reload: () => createDemoServer({ storage, now: () => NOW }) };
 }
 
 /** A parity table's starting board (packages/shared/test/parity-board.ts) as a stored demo board, its rows shaped like the sample board's. */
