@@ -44,7 +44,7 @@ export type DemoServer = {
  * `storage` is the visitor's storage, or what opens it; `channel` is the line to their other tabs, whose demo
  * servers share that storage, or what opens it. Given no channel, this server is alone over `storage`.
  * `onBoardReplaced` is what the page does when the board it shows is no longer the saved one: another tab
- * started over, or the saved board is gone.
+ * started over, or the saved board is gone (another tab may have started a fresh one since).
  */
 export function createDemoServer({
   storage: openStorage,
@@ -57,45 +57,47 @@ export function createDemoServer({
   now?: () => number;
   onBoardReplaced?: () => void;
 }): DemoServer {
-  /** The store over `storage`, holding the sample board first for a new visitor, or for a board this build cannot read. */
-  const open = (storage: DemoStorage): DemoBoardStore => {
+  /** A fresh copy of the sample board, under an id no other board has: revision 0 of a new board. */
+  const freshBoard = (): SavedBoard => ({ id: crypto.randomUUID(), revision: 0, board: sampleDemoBoard(now()) });
+  /** The store over `storage` and the id of the board saved there: a fresh sample board for a new visitor, or in place of a board this build cannot read. */
+  const open = (storage: DemoStorage): { store: DemoBoardStore; id: string } => {
     const store = demoBoardStore(storage);
-    if (!store.read()) store.save({ revision: 0, board: sampleDemoBoard(now()) });
-    return store;
+    let current = store.read();
+    if (!current) store.save((current = freshBoard()));
+    return { store, id: current.id };
   };
   let store: DemoBoardStore;
+  /** The id of the board this page shows, read when it opened: a board saved under another id replaced it. */
+  let boardId: string;
   let channel: DemoChannel | undefined;
   try {
     // The line first: a tab without one leaves the visitor's storage alone.
     channel = typeof openChannel === "function" ? openChannel() : openChannel;
-    store = open(typeof openStorage === "function" ? openStorage() : openStorage);
+    ({ store, id: boardId } = open(typeof openStorage === "function" ? openStorage() : openStorage));
   } catch {
     // No line to the other tabs (older Safari), whose pages would show a board they share stale; storage that is
     // blocked (site data off) or cannot save even the sample board (no room): the demo runs in memory, keeping
     // nothing, and alone, since no other tab can read this one's board.
-    store = open(memoryStorage());
+    ({ store, id: boardId } = open(memoryStorage()));
     channel = undefined;
   }
-  /** The newest revision this tab has read: one below it means the board was started afresh behind this page. */
-  let seen = store.read()?.revision ?? 0;
   /**
-   * The board as last saved, by this tab or another. Every request reads it, and a change is read, applied and saved
-   * in one synchronous step, so it lands on every change this tab has read. localStorage is not locked across the
-   * browser's processes, though: a tab can read a few ms before another tab's save reaches it, and its own save then
-   * drops that change under the same revision. Nothing catches that (a reload shows the saved board); the revision
-   * catches a change saved on top of one whose frames this tab has not passed on yet (`forward`).
+   * The board this page shows, as last saved by this tab or another. Every request reads it, and a change is read,
+   * applied and saved in one synchronous step, so it lands on every change this tab has read. localStorage is not
+   * locked across the browser's processes, though: another tab's save can reach this one a few ms late, even after its
+   * message, so a read can get the board some revisions behind what this tab's sockets show. It is still this board,
+   * read as it is; a change saved on it drops the other tab's under the same revision. Nothing catches that (a reload
+   * shows the saved board); the revision catches a change saved on top of one whose frames this tab has not passed on
+   * yet (`forward`).
    */
   const saved = (): SavedBoard => {
     const current = store.read();
-    if (current && current.revision >= seen) {
-      seen = current.revision;
-      return current;
-    }
-    // The board this page shows is gone: the site's data was cleared (another tab may have started the sample board
-    // since), or it no longer reads. The page reloads, as on another tab's Start over, which starts the sample board;
-    // saving one here would carry the page on over a board it never showed.
+    if (current?.id === boardId) return current;
+    // The board this page shows is gone: another tab started over, or the site's data was cleared (another tab may
+    // have started a fresh board since), or it no longer reads. The page reloads, which starts the sample board if
+    // none is saved; answering from another board here would carry the page on over a board it never showed.
     onBoardReplaced?.();
-    throw new Error("The demo board is gone.");
+    throw new Error("The demo board was replaced.");
   };
 
   /** A board socket: `revision` is the saved board's newest revision its client has, from its snapshot or the frames since. */
@@ -119,13 +121,12 @@ export function createDemoServer({
     }
   };
 
-  // The other tab saved its change already: this one only passes its frames to its own sockets.
+  // The other tab saved its change already: this one only passes its frames to its own sockets. A message about
+  // another board (a Start over, or a board started fresh after the site's data was cleared) means the board this page
+  // shows was replaced; its frames, numbered from that board's revisions, are never passed on.
   channel?.listen((message) => {
-    if (message.type === "changed") {
-      // This tab's sockets now show that revision, so a board below it is one this page never showed.
-      seen = Math.max(seen, message.revision);
-      forward(message.frames, message.revision);
-    } else onBoardReplaced?.();
+    if (message.id !== boardId) onBoardReplaced?.();
+    else if (message.type === "changed") forward(message.frames, message.revision);
   });
 
   const connectBoard = (client: DemoClient): DemoConnection => {
@@ -173,14 +174,13 @@ export function createDemoServer({
         const revision = current.revision + 1;
         try {
           // A save that throws (the browser's storage is full) leaves the board as it was.
-          store.save({ revision, board: outcome.board });
+          store.save({ id: boardId, revision, board: outcome.board });
         } catch {
           deliver({ type: "error", mutationId: parsed.data.mutationId, message: STORAGE_FULL });
           return;
         }
-        seen = revision;
         forward(outcome.frames, revision);
-        channel?.post({ type: "changed", revision, frames: outcome.frames });
+        channel?.post({ type: "changed", id: boardId, revision, frames: outcome.frames });
       },
       close() {
         boardSockets.delete(socket);
@@ -206,15 +206,17 @@ export function createDemoServer({
       return null;
     },
     startOver() {
-      // Above every revision saved or read, so every tab reads the fresh board as a new one, not an older one.
-      const revision = Math.max(seen, store.read()?.revision ?? 0) + 1;
+      // Under a new id, so every other tab reads it as another board, not as more changes to the one it shows.
+      const fresh = freshBoard();
       try {
-        store.save({ revision, board: sampleDemoBoard(now()) });
+        store.save(fresh);
       } catch {
         return false;
       }
-      seen = revision;
-      channel?.post({ type: "started-over" });
+      boardId = fresh.id;
+      // This tab's sockets count the old board's revisions: they reopen on the fresh board (the page reloads too; the banner does).
+      for (const socket of boardSockets) socket.resync();
+      channel?.post({ type: "started-over", id: fresh.id });
       return true;
     },
   };
