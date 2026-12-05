@@ -1,0 +1,15 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The demo (ADR 0132): the static `vite build --mode demo` output and no Worker
+  // code, so there is no API, database or storage behind it. scripts/deploy-demo.mjs
+  // deploys it to the custom domain in DEMO_DOMAIN; no domain or account is set here.
+  "name": "foxban-demo",
+  "compatibility_date": "2026-08-22",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist-demo",
+    // Client-side routes (/b/:key and the rest) load index.html.
+    "not_found_handling": "single-page-application"
+  }
+}

@@ -13,6 +13,9 @@ type CardRoutes = BoardRoutes["cards"][":cardId"];
 
 export const DEMO_WORKSPACE_ID = "demo-workspace";
 
+/** What a feature that needs a real instance says, in the UI and in a refused request. */
+export const DEMO_UNAVAILABLE = "Not available in the demo.";
+
 const SAMPLE = createSampleBoard(0).board;
 /** The demo board's key, which its route uses. */
 export const DEMO_BOARD_KEY = SAMPLE.key;
@@ -67,7 +70,7 @@ type Route = { pattern: RegExp; answer: (params: string[], board: DemoBoard, now
 const boardRoute = (rest: string) => new RegExp(`^/boards/${DEMO_BOARD_ID}${rest}$`);
 
 /**
- * The GET routes the board page and the card modal read. Anything else answers 404, which the
+ * The GET routes the board page and the card modal read. Any other GET answers 404, which the
  * client already shows as a failed read.
  */
 const ROUTES: Route[] = [
@@ -92,6 +95,9 @@ export function answerRest(request: Request, board: DemoBoard, now: number): Res
       const match = route.pattern.exec(path);
       if (match) return Response.json(route.answer(match.slice(1), board, now));
     }
+    return Response.json({ error: "That isn't available in the demo." }, { status: 404 });
   }
-  return Response.json({ error: "That isn't available in the demo." }, { status: 404 });
+  // Every change outside the board socket needs a real instance: refused the way the Worker refuses one,
+  // with an `{ error }` the client's request helpers show as written.
+  return Response.json({ error: DEMO_UNAVAILABLE }, { status: 403 });
 }
