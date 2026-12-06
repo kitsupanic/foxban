@@ -1,6 +1,6 @@
 import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
 import { createDemoServer } from "../src/demo/server";
-import { memoryStorage, sampleDemoBoard, type DemoBoard, type DemoStorage } from "../src/demo/storage";
+import { demoBoardStore, memoryStorage, sampleDemoBoard, type DemoBoard, type DemoStorage, type SavedBoard } from "../src/demo/storage";
 import type { DemoChannel } from "../src/demo/tabs";
 import { parityCard, parityComment, type ParityBoard } from "../../../packages/shared/test/parity-board";
 
@@ -18,6 +18,11 @@ export const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
  */
 export function demo({ storage = memoryStorage(), ...options }: { storage?: DemoStorage; channel?: DemoChannel; onBoardReplaced?: () => void } = {}) {
   return { storage, server: createDemoServer({ storage, now: () => NOW, ...options }), reload: () => createDemoServer({ storage, now: () => NOW }) };
+}
+
+/** Saves `board` as revision `revision` of board `id`: by default a fresh board's revision 0, under a new id. */
+export function saveDemoBoard(storage: DemoStorage, board: DemoBoard, { id = crypto.randomUUID(), revision = 0 }: Partial<Pick<SavedBoard, "id" | "revision">> = {}): void {
+  demoBoardStore(storage).save({ id, revision, board });
 }
 
 /** A parity table's starting board (packages/shared/test/parity-board.ts) as a stored demo board, its rows shaped like the sample board's. */

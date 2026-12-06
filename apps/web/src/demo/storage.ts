@@ -86,11 +86,6 @@ export function demoBoardStore(storage: DemoStorage): DemoBoardStore {
   };
 }
 
-/** Saves `board` as revision `revision` of board `id`: by default a fresh board's revision 0, under a new id. */
-export function saveDemoBoard(storage: DemoStorage, board: DemoBoard, { id = crypto.randomUUID(), revision = 0 }: Partial<Pick<SavedBoard, "id" | "revision">> = {}): void {
-  demoBoardStore(storage).save({ id, revision, board });
-}
-
 /** The saved board in `text`, or null for one that no longer parses as a snapshot: the demo never crashes on it. */
 function parseSaved(text: string | null): SavedBoard | null {
   if (text === null) return null;

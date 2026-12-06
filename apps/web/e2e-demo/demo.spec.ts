@@ -58,6 +58,9 @@ test("a tab that stays on a board another tab replaced says so in the banner, an
   await other.goto("/board/DEMO");
   const banner = other.getByRole("region", { name: "Demo" });
   await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+  // A move before Start over, so only the fresh board has the card back in To do.
+  await dragCardTo(other, cardIn(columnByTitle(other, "To do"), "Drag me to Done"), columnByTitle(other, "Done").locator("ul"));
+  await expect(cardIn(columnByTitle(page, "Done"), "Drag me to Done")).toBeVisible();
   // The visitor keeps this page (a card draft open): its leave prompt, needing a click first, is dismissed.
   await banner.getByText("This is a demo.").click({ position: { x: 2, y: 2 } });
   await other.evaluate(() => window.addEventListener("beforeunload", (event) => event.preventDefault(), { once: true }));
@@ -68,6 +71,7 @@ test("a tab that stays on a board another tab replaced says so in the banner, an
   await banner.getByRole("button", { name: "Reload" }).click();
   await expect(banner.getByRole("alert")).toHaveCount(0);
   await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+  await expect(cardIn(columnByTitle(other, "Done"), "Drag me to Done")).toHaveCount(0);
 });
 
 test("a board link with a trailing slash keeps the card it opens", async ({ page }) => {

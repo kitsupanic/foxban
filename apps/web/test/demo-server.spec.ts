@@ -124,18 +124,12 @@ test("unreadable storage is replaced by the sample board", async () => {
   expect(await snapshotOf(reload())).toEqual(sample.snapshot);
 });
 
-/** One tab's demo server over `storage`, counting the reloads it asks the page for. */
-function reloading(storage: DemoStorage) {
-  const reloads = { count: 0 };
-  return { reloads, server: demo({ storage, onBoardReplaced: () => void reloads.count++ }).server };
-}
-
 /** What a page whose board was replaced answers every request with until it reloads. */
 const REPLACED = "The demo board was replaced (by Start over in another tab, or cleared site data). Reload to see it.";
 
 test("a board that vanishes mid-session (site data cleared) reloads the page once, and refuses every request until it does", async () => {
-  const storage = memoryStorage();
-  const { server, reloads } = reloading(storage);
+  const { storage, tab } = tabs();
+  const { server, reloads } = tab();
   const board = await openDemoBoard(server);
   storage.removeItem(DEMO_STORAGE_KEY);
 
@@ -153,8 +147,8 @@ test("a board that vanishes mid-session (site data cleared) reloads the page onc
 });
 
 test("a saved board that turns unreadable mid-session reloads the page", async () => {
-  const storage = memoryStorage();
-  const { server, reloads } = reloading(storage);
+  const { storage, tab } = tabs();
+  const { server, reloads } = tab();
   storage.setItem(DEMO_STORAGE_KEY, "{not json");
   expect(() => server.connect(`ws://localhost/boards/${DEMO_BOARD_ID}/ws?realtimeVersion=15`, { send: () => {}, close: () => {} })).toThrow();
   expect(reloads.count).toBe(1);
@@ -162,8 +156,8 @@ test("a saved board that turns unreadable mid-session reloads the page", async (
 });
 
 test("a board another tab started fresh after the site data was cleared reloads this page, which showed the old one", async () => {
-  const storage = memoryStorage();
-  const { server, reloads } = reloading(storage);
+  const { storage, tab } = tabs();
+  const { server, reloads } = tab();
   const board = await openDemoBoard(server);
   board.send(MOVE);
   storage.removeItem(DEMO_STORAGE_KEY);
@@ -233,14 +227,6 @@ test("attachments are refused with their mutation id as not available in the dem
     { type: "error", mutationId: "m-attach-1", message: expect.stringContaining("not available in the demo") },
     { type: "error", mutationId: "m-attach-2", message: expect.stringContaining("not available in the demo") },
   ]);
-});
-
-test("an invalid message is refused with its mutation id and changes nothing", async () => {
-  const { server, reload } = demo();
-  const board = await openDemoBoard(server);
-  board.send({ type: "card.move", mutationId: "m-bad-1", id: "sample-card-drag" });
-  expect(board.frames.slice(1)).toEqual([{ type: "error", mutationId: "m-bad-1", message: expect.any(String) }]);
-  expect(await cardIn(reload(), "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
 });
 
 test("a change the demo fails on is refused to its sender alone, with its mutation id, and changes nothing", async () => {

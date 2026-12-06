@@ -50,13 +50,14 @@ test.describe("cards", () => {
   });
 
   // The board's membership check runs outside the BoardDO's mutation pipeline, so the shared parity table leaves it out.
-  test("a new card may be assigned to You or a teammate, and is refused for anyone else", async () => {
+  test("a card may be assigned to You or a teammate, and is refused for anyone else", async () => {
     const { server } = demo();
     const board = await openDemoBoard(server);
     expect(board.send(create("card-mira", { assigneeId: "sample-mira" }))).toHaveLength(2);
     expect(board.send(create("card-you", { assigneeId: "sample-you" }))).toHaveLength(2);
     expect(board.send(create("card-x", { mutationId: "m-stranger", assigneeId: "someone-else" }))).toEqual(refusal("m-stranger"));
     expect(board.send(create("sample-card-drag", { mutationId: "m-taken" }))).toEqual(refusal("m-taken"));
+    expect(board.send({ type: "card.assign", mutationId: "m-assign-stranger", id: "sample-card-drag", assigneeId: "someone-else" })).toEqual(refusal("m-assign-stranger"));
     // Refusals took no number.
     expect(board.send(create("card-next"))).toContainEqual(expect.objectContaining({ type: "card.numbered", taskNumber: 13 }));
   });
@@ -84,12 +85,6 @@ test.describe("cards", () => {
       taskType: "spike",
       dueDate: "2026-12-24",
     });
-  });
-
-  test("a card is not given to someone outside the board", async () => {
-    const { server } = demo();
-    const board = await openDemoBoard(server);
-    expect(board.send({ type: "card.assign", mutationId: "m-1", id: "sample-card-drag", assigneeId: "someone-else" })).toEqual(refusal("m-1"));
   });
 });
 
