@@ -93,3 +93,4 @@ When a decision is made or reversed, add a new numbered file. A fully superseded
 - [0131 — The reconnect breaker waits out a 30-second window](0131-reconnect-breaker-time-window.md) (amends 0045)
 - [0132 — The demo runs entirely in the visitor's browser](0132-browser-only-demo.md) (exception to the BoardDO rule and to 0063 for the README demo link)
 - [0133 — A reply is stamped strictly after the comment it answers](0133-reply-newer-than-parent.md) (extends 0077)
+- [0134 — One account's workspaces, boards and invite links are capped in total](0134-per-user-creation-caps.md) (extends the shared create rate limit)

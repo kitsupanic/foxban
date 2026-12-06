@@ -85,7 +85,7 @@ import { BoardKeySchema } from "./mcp-contract";
 import { agentCredentialsRouter, pruneAgentCredentials } from "./agent-credentials";
 import { readBoundedBody } from "./bounded-body";
 import { ACCESS_CHANGE_ABORT, ACCESS_CONFLICT, accessChangesRouter, answerAttempt, recoverAccessChanges, resolveAccessChangeAttempt, runAccessChange, AccessChangeConflict, OperationIdSchema } from "./access-changes";
-import { CREATE_RETRY_MS, workspacesRouter } from "./workspaces";
+import { BOARD_LIMIT, CREATED_BOARD_CAP, CREATE_RETRY_MS, workspacesRouter } from "./workspaces";
 import { adminRouter } from "./admin-routes";
 import { authRouter, NameSchema, passwordRequired } from "./auth-routes";
 const BoardCreateSchema = z.strictObject({
@@ -153,6 +153,12 @@ const ProfileSchema = z
 
 /** Where the sweep resumes: the last R2 key it fully handled (`maintenance_state`), kept only while a run stopped short. */
 const RECONCILE_RESUME_KEY = "attachment_reconcile_after";
+/**
+ * D1 queries the sweep's walk may make: the free plan allows 50 per invocation, and past them every query throws,
+ * so the mark could not be saved and the next night would walk the same keys. The mark's save and the lease sweep
+ * after the walk take two more. An orphaned avatar costs two; boards are reconciled by their DOs, not D1.
+ */
+const RECONCILE_D1_CAP = 40;
 
 /**
  * Safety-net GC for historical objects and any future blob that exists without
@@ -160,18 +166,18 @@ const RECONCILE_RESUME_KEY = "attachment_reconcile_after";
  * keep/delete decision; the global Worker only enumerates R2 keys.
  *
  * Subrequests are counted (rough worst case per object, like `drainBackfill`) and the run stops
- * before `ceiling`; it saves the last key it handled and the next run lists from after it (ADR 0088).
- * A run that reaches the end of the bucket clears the key.
+ * before `ceiling`, or before its D1 queries pass `d1Cap`; it saves the last key it handled and
+ * the next run lists from after it (ADR 0088). A run that reaches the end of the bucket clears the key.
  */
-export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING): Promise<void> {
+export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING, d1Cap = RECONCILE_D1_CAP): Promise<void> {
   const failures = new Set<string>();
   const saved = await env.DB.prepare("SELECT value FROM maintenance_state WHERE key = ?").bind(RECONCILE_RESUME_KEY).first<{ value: string }>();
   let ops = 1;
+  let d1 = 1;
   let lastKey = saved?.value;
   let outOfBudget = false;
   // Read once per run, not per page: each candidate is rechecked against D1 before its delete anyway.
   let activeAvatars: { map: Map<string, string>; leases: Set<string> } | null = null;
-  let avatarReadCounted = false;
   let cursor: string | undefined;
   do {
     const listed = await env.ATTACHMENTS.list(cursor !== undefined ? { cursor } : lastKey !== undefined ? { startAfter: lastKey } : undefined);
@@ -182,33 +188,14 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
     for (const object of listed.objects) {
       const avatar = object.key.startsWith("avatars/") ? parseAvatarObjectKey(object.key) : null;
       const attachment = object.key.startsWith("avatars/") ? null : parseAttachmentObjectKey(object.key);
-      // Worst case per object: an avatar is three D1 calls and an R2 delete (and the first reads the user tables twice); an attachment costs its board's one call.
-      const cost = avatar ? 4 + (avatarReadCounted ? 0 : 2) : attachment && !attachmentItemsByBoard.has(attachment.boardId) ? 1 : 0;
-      if (ops + cost > ceiling) {
-        outOfBudget = true;
-        break;
-      }
-      ops += cost;
-      if (avatar) avatarReadCounted = true;
-      lastKey = object.key;
-
-      if (avatar !== null) {
-        avatarKeysToCheck.push({
-          key: object.key,
-          userId: avatar.userId,
-          version: avatar.avatarVersion,
-        });
-        continue;
-      }
-
-      if (attachment === null) continue;
-      const items = attachmentItemsByBoard.get(attachment.boardId);
-      if (items) items.push({ key: object.key, attachmentId: attachment.attachmentId });
-      else attachmentItemsByBoard.set(attachment.boardId, [{ key: object.key, attachmentId: attachment.attachmentId }]);
-    }
-
-    if (avatarKeysToCheck.length > 0) {
-      if (activeAvatars === null) {
+      if (avatar !== null && activeAvatars === null) {
+        // The first avatar reads the user tables, two D1 queries, once for the run.
+        if (ops + 2 > ceiling || d1 + 2 > d1Cap) {
+          outOfBudget = true;
+          break;
+        }
+        ops += 2;
+        d1 += 2;
         const { results: activeUsers } = await env.DB.prepare(
           "SELECT id, avatar_version AS avatarVersion FROM users WHERE avatar_version IS NOT NULL",
         ).all<{ id: string; avatarVersion: string }>();
@@ -222,42 +209,59 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
           leases: new Set(activeLeases.map((l) => `${l.userId}:${l.version}`)),
         };
       }
-      const { map: activeAvatarMap, leases: activeLeaseSet } = activeAvatars;
+      // An avatar that is current or leased is skipped and costs nothing more.
+      const orphan = avatar !== null && activeAvatars !== null && activeAvatars.map.get(avatar.userId) !== avatar.avatarVersion && !activeAvatars.leases.has(`${avatar.userId}:${avatar.avatarVersion}`);
+      // Worst case per object: an orphaned avatar is two D1 calls and an R2 delete; an attachment costs its board's one call.
+      const cost = orphan ? 3 : attachment && !attachmentItemsByBoard.has(attachment.boardId) ? 1 : 0;
+      const d1Cost = orphan ? 2 : 0;
+      if (ops + cost > ceiling || d1 + d1Cost > d1Cap) {
+        outOfBudget = true;
+        break;
+      }
+      ops += cost;
+      d1 += d1Cost;
+      lastKey = object.key;
 
-      for (const { key, userId, version } of avatarKeysToCheck) {
-        // One avatar failing (a D1 or R2 blip) must not skip the board reconcile, the resume key or the lease sweep.
-        try {
-          if (activeAvatarMap.get(userId) === version || activeLeaseSet.has(`${userId}:${version}`)) {
-            continue;
-          }
-          const sweepNow = Date.now();
-          // Atomically remove/claim the unowned/expired lease before R2 delete so delayed upload/renewal cannot commit.
-          await env.DB.prepare(
-            "DELETE FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at <= ?",
-          )
-            .bind(userId, version, sweepNow)
-            .run();
-
-          // Re-check current authoritative ownership before deleting an object classified earlier.
-          // A user avatar upload or lease may have committed concurrently.
-          const currentOwnership = await env.DB.prepare(
-            `SELECT
-               (SELECT 1 FROM users WHERE id = ? AND avatar_version = ?) AS isCurrent,
-               (SELECT 1 FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at > ?) AS isLeased`,
-          )
-            .bind(userId, version, userId, version, Date.now())
-            .first<{ isCurrent: number | null; isLeased: number | null }>();
-
-          if (currentOwnership?.isCurrent || currentOwnership?.isLeased) {
-            continue;
-          }
-
-          await env.ATTACHMENTS.delete(key);
-        } catch {
-          failures.add(`avatar:${userId}`);
-        }
+      if (avatar !== null) {
+        if (orphan) avatarKeysToCheck.push({ key: object.key, userId: avatar.userId, version: avatar.avatarVersion });
+        continue;
       }
 
+      if (attachment === null) continue;
+      const items = attachmentItemsByBoard.get(attachment.boardId);
+      if (items) items.push({ key: object.key, attachmentId: attachment.attachmentId });
+      else attachmentItemsByBoard.set(attachment.boardId, [{ key: object.key, attachmentId: attachment.attachmentId }]);
+    }
+
+    for (const { key, userId, version } of avatarKeysToCheck) {
+      // One avatar failing (a D1 or R2 blip) must not skip the board reconcile, the resume key or the lease sweep.
+      try {
+        const sweepNow = Date.now();
+        // Atomically remove/claim the unowned/expired lease before R2 delete so delayed upload/renewal cannot commit.
+        await env.DB.prepare(
+          "DELETE FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at <= ?",
+        )
+          .bind(userId, version, sweepNow)
+          .run();
+
+        // Re-check current authoritative ownership before deleting an object classified earlier.
+        // A user avatar upload or lease may have committed concurrently.
+        const currentOwnership = await env.DB.prepare(
+          `SELECT
+             (SELECT 1 FROM users WHERE id = ? AND avatar_version = ?) AS isCurrent,
+             (SELECT 1 FROM avatar_leases WHERE user_id = ? AND version = ? AND expires_at > ?) AS isLeased`,
+        )
+          .bind(userId, version, userId, version, Date.now())
+          .first<{ isCurrent: number | null; isLeased: number | null }>();
+
+        if (currentOwnership?.isCurrent || currentOwnership?.isLeased) {
+          continue;
+        }
+
+        await env.ATTACHMENTS.delete(key);
+      } catch {
+        failures.add(`avatar:${userId}`);
+      }
     }
 
     for (const [boardId, items] of attachmentItemsByBoard) {
@@ -456,8 +460,9 @@ async function liveRepository(env: Env, token: string, repository: ConnectedRepo
 
 /**
  * Opens the pull request. GitHub's 422 means either a concurrent request already
- * opened one (that one is returned) or the branch has nothing to propose. Quota
- * refusals and non-GitHub errors propagate for the caller's classification.
+ * opened one (that one is returned) or the branch has nothing to propose. Every other
+ * failure (quota, a 403 for the integration, a 5xx or timeout, a non-GitHub error)
+ * propagates for the caller's classification, as the create-branch route's does.
  */
 async function openPullRequest(
   env: Env,
@@ -468,11 +473,9 @@ async function openPullRequest(
   try {
     return { pr: await createPullRequest(env.GITHUB_API_BASE, token, repository.owner, repository.name, pull.title, pull.head, pull.base, pull.body) };
   } catch (err) {
-    if (!(err instanceof GitHubApiError) || err.isRateLimited || err.status === 429) throw err;
-    if (err.status === 422) {
-      const winner = await getPullRequestForBranch(env.GITHUB_API_BASE, token, repository.owner, repository.name, pull.head);
-      if (winner) return { pr: winner };
-    }
+    if (!(err instanceof GitHubApiError) || err.isRateLimited || err.status !== 422) throw err;
+    const winner = await getPullRequestForBranch(env.GITHUB_API_BASE, token, repository.owner, repository.name, pull.head);
+    if (winner) return { pr: winner };
     const details = z.object({ errors: z.array(z.unknown()).max(20) }).safeParse(err.data);
     const customMessages = details.success ? details.data.errors.flatMap((detail) => {
       const parsed = z.object({ code: z.literal("custom"), message: z.string().max(500) }).safeParse(detail);
@@ -480,11 +483,10 @@ async function openPullRequest(
     }) : [];
     const errMsg = [err.message, ...customMessages].join("\n").toLowerCase();
     if (
-      err.status === 422 &&
-      (errMsg.includes("no commits") ||
-        errMsg.includes("identical") ||
-        errMsg.includes("nothing to compare") ||
-        errMsg.includes("commits were not found"))
+      errMsg.includes("no commits") ||
+      errMsg.includes("identical") ||
+      errMsg.includes("nothing to compare") ||
+      errMsg.includes("commits were not found")
     ) {
       return { status: 409, error: `Push at least one commit to ${pull.head} before creating a pull request.` };
     }
@@ -852,7 +854,8 @@ const app = new Hono<AppEnv>()
   .post("/boards", requireAuth, zValidator("json", BoardCreateSchema), async (c) => {
     const { name, key, icon, color, workspaceId, accessMode: requestedAccess } = c.req.valid("json");
     const user = c.get("user");
-    // Boards and workspaces share one per-user creation limit, so a script cannot fill D1 with rows.
+    // Boards and workspaces share one per-user creation rate. It counts per Cloudflare location, so it slows a script
+    // but cannot stop one filling D1: the total is CREATED_BOARD_CAP, counted by the insert below (ADR 0134).
     if (!(await underAuthLimit(c, `create:${user.id}`))) return c.json({ error: "too many requests" } as const, 429);
     const destination = await c.env.DB.prepare(`SELECT w.id,w.name,w.default_board_access AS defaultAccess FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=? WHERE w.id=?`).bind(user.id,workspaceId).first<{id:string;name:string;defaultAccess:"workspace"|"restricted"}>();
     if (!destination) return c.json({ error: "forbidden" } as const, 403);
@@ -864,34 +867,42 @@ const app = new Hono<AppEnv>()
       capabilities: { canManageBoard:true, canUseRepositories:true },
       viaWorkspaceAdmin: false,
     };
+    // A retry after a lost response finds the board its first try made: answered from the row, as POST answered it.
+    const madeBefore = () => c.env.DB.prepare(
+      `SELECT id,icon,color,access_mode AS accessMode,access_version AS accessVersion FROM boards
+        WHERE board_key=? AND workspace_id=? AND owner_id=? AND name=? AND created_at>?`,
+    ).bind(board.key,board.workspaceId,user.id,board.name,Date.now() - CREATE_RETRY_MS).first<Pick<BoardRow, "id" | "icon" | "color" | "accessMode" | "accessVersion">>();
     try {
       const [created] = await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO boards(id,name,board_key,owner_id,icon,color,workspace_id,access_mode,created_at)
            SELECT ?,?,?,?,?,?,?,?,?
             WHERE NOT EXISTS(SELECT 1 FROM access_change_scopes WHERE workspace_id=?)
-              AND EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=? AND wm.user_id=?)`,
-        ).bind(board.id,board.name,board.key,board.ownerId,board.icon,board.color,board.workspaceId,board.accessMode,Date.now(),board.workspaceId,board.workspaceId,user.id),
+              AND EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=? AND wm.user_id=?)
+              AND (SELECT COUNT(*) FROM boards WHERE owner_id=?)<?`,
+        ).bind(board.id,board.name,board.key,board.ownerId,board.icon,board.color,board.workspaceId,board.accessMode,Date.now(),board.workspaceId,board.workspaceId,user.id,user.id,CREATED_BOARD_CAP),
         c.env.DB.prepare(`INSERT INTO board_members(board_id,user_id,role) SELECT ?,?,'member' WHERE EXISTS(SELECT 1 FROM boards WHERE id=?)`).bind(board.id,board.ownerId,board.id),
       ]);
       // The destination membership read above happened before this insert could run.
       // The write re-asserts it, so a creation paused across a membership removal
-      // lands nothing, and the answer distinguishes the two reasons it can fail.
+      // lands nothing, and the answer distinguishes the reasons it can fail.
       if ((created?.meta.changes ?? 0) !== 1) {
-        const member = await c.env.DB.prepare(
-          `SELECT 1 AS present FROM workspace_members WHERE workspace_id=? AND user_id=?`,
-        ).bind(board.workspaceId,user.id).first();
-        if (!member) return c.json({ error: "forbidden" } as const, 403);
+        const state = await c.env.DB.prepare(
+          `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?) AS member,
+                  (SELECT COUNT(*) FROM boards WHERE owner_id=?) AS created`,
+        ).bind(board.workspaceId,user.id,user.id).first<{ member: number; created: number }>();
+        if (!state?.member) return c.json({ error: "forbidden" } as const, 403);
+        if (state.created >= CREATED_BOARD_CAP) {
+          // At the cap the retry's insert never reaches the key's unique index, so the first try's board is looked for here.
+          const made = await madeBefore();
+          return made ? c.json({ ...board, ...made }) : c.json(BOARD_LIMIT, 409);
+        }
         return c.json(ACCESS_CONFLICT,409);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.toLowerCase().includes("unique") && message.includes("board")) {
-        // A retry after a lost response finds the board its first try made: answered from the row, as POST answered it.
-        const made = await c.env.DB.prepare(
-          `SELECT id,icon,color,access_mode AS accessMode,access_version AS accessVersion FROM boards
-            WHERE board_key=? AND workspace_id=? AND owner_id=? AND name=? AND created_at>?`,
-        ).bind(board.key,board.workspaceId,user.id,board.name,Date.now() - CREATE_RETRY_MS).first<Pick<BoardRow, "id" | "icon" | "color" | "accessMode" | "accessVersion">>();
+        const made = await madeBefore();
         if (made) return c.json({ ...board, ...made });
         return c.json({ error: "board key already exists" } as const, 409);
       }
