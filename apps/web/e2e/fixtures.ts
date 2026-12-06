@@ -1,5 +1,6 @@
-import { test as base, type StorageState } from "@playwright/test";
+import { test as base, type BrowserContext } from "@playwright/test";
 import { openPersonalWorkspace, signup, uniqueEmail } from "./helpers";
+type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 type WorkerFixtures = {
   authenticatedStorageState: StorageState;
 };
@@ -37,4 +38,4 @@ export const authTest = base.extend<{}, WorkerFixtures>({
 
 export const mobileViewport = { width: 375, height: 667 };
 export { expect } from "@playwright/test";
-export type { Page } from "@playwright/test";
+export type { Locator, Page } from "@playwright/test";

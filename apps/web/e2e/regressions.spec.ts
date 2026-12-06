@@ -1,7 +1,4 @@
-declare const Buffer: {
-  from(str: string, encoding?: string): { buffer: ArrayBuffer };
-};
-import { test, expect, type Browser, type Page } from "@playwright/test";
+import { test, expect, type Browser, type Page, type WebSocketRoute } from "@playwright/test";
 import {
   createBoard,
   addColumn,
@@ -169,7 +166,7 @@ test.describe("editor, draft and layout regressions", () => {
     let triggerReplyReject: (() => void) | null = null;
     let rejectSave = true;
     let triggerSaveReject: (() => void) | null = null;
-    let lateWs: { send: (msg: string) => void; close: (opt?: { code?: number; reason?: string }) => void } | null = null;
+    let lateWs: WebSocketRoute | null = null;
     let snapshotCount = 0;
 
     await user.page.routeWebSocket(new RegExp(`/boards/${boardUuid}/ws`), (ws) => {
@@ -306,8 +303,10 @@ test.describe("editor, draft and layout regressions", () => {
     // Force a second disconnect and wait for positive second authoritative snapshot resync:
     // positively verify that second snapshot without A2 does NOT resurrect recovery strip
     const preSecondSnapshotCount = snapshotCount;
-    if (lateWs) {
-      lateWs.close({ code: 1012, reason: "second disconnect test" });
+    // Assigned in the route handler, which TypeScript's narrowing cannot see.
+    const lastWs = lateWs as WebSocketRoute | null;
+    if (lastWs) {
+      lastWs.close({ code: 1012, reason: "second disconnect test" });
     }
     // Positively observe that second authoritative snapshot arrives from server
     await expect.poll(() => snapshotCount, { timeout: 10_000 }).toBeGreaterThan(preSecondSnapshotCount);
@@ -1598,7 +1597,7 @@ test.describe("editor, draft and layout regressions", () => {
     let dropCommentCreate = true;
     let requestDroppedCount = 0;
     let snapshotCount = 0;
-    let serverWs: { send: (msg: string | Buffer) => void } | null = null;
+    let serverWs: WebSocketRoute | null = null;
     await user.page.routeWebSocket(new RegExp(`/boards/${boardUuid}/ws`), (ws) => {
       serverWs = ws.connectToServer();
       ws.onMessage((msg) => {
