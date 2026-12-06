@@ -507,7 +507,6 @@ test("timezone section renders Automatic (unavailable) and does not fabricate UT
       const origResolvedOptions = formatter.resolvedOptions.bind(formatter);
       formatter.resolvedOptions = () => {
         const opts = origResolvedOptions();
-        // @ts-expect-error override
         opts.timeZone = "";
         return opts;
       };

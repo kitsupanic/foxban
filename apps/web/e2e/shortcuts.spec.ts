@@ -132,8 +132,9 @@ test("m toggles Assigned to me only from an unmodified board target", async ({ p
     const editable = document.createElement("div");
     editable.contentEditable = "true";
     const nested = document.createElement("span");
-    editable.append(nested);
-    document.body.append(textarea, select, editable);
+    // appendChild: the Worker types' Element.append (HTMLRewriter) shadows the DOM's in this program.
+    editable.appendChild(nested);
+    for (const element of [textarea, select, editable]) document.body.appendChild(element);
     for (const target of [textarea, select, nested]) {
       target.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
     }
