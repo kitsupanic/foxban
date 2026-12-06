@@ -8,7 +8,7 @@ function objectValue(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`${label} is not an object`);
   }
-  return value;
+  return value as Record<string, unknown>;
 }
 
 function successValue(value: unknown): ToolSuccess {
@@ -35,8 +35,8 @@ function transport(token: string): StreamableHTTPClientTransport {
   });
 }
 
-function runHelper(args: string[], environment: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
-  const { promise, resolve } = Promise.withResolvers<{ code: number; stdout: string; stderr: string }>();
+function runHelper(args: string[], environment: Record<string, string>): Promise<{ code: number | string; stdout: string; stderr: string }> {
+  const { promise, resolve } = Promise.withResolvers<{ code: number | string; stdout: string; stderr: string }>();
   execFile(
     process.execPath,
     ["../api/scripts/mcp-client.mjs", ...args],

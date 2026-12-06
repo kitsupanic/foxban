@@ -253,7 +253,9 @@ test("account invites is a reloadable admin workspace route with guarded direct 
   await expect(admin).toHaveURL("/account-invites");
 
   await admin.evaluate(async () => {
-    const { queryClient } = await import("/src/lib/query-client.ts");
+    // A Vite dev-server path, resolved in the browser; typed from the source module.
+    const modulePath = "/src/lib/query-client.ts";
+    const { queryClient }: typeof import("../src/lib/query-client") = await import(modulePath);
     const current = queryClient.getQueryData<{ isAdmin: boolean }>(["me"]);
     queryClient.setQueryData(["me"], current ? { ...current, isAdmin: false } : null);
   });

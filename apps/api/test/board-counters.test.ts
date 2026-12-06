@@ -153,7 +153,7 @@ function commentCounts(instance: unknown, sql: SqlStorage) {
 }
 
 const commentCreate = (id: string, cardId: string, parentCommentId: string | null = null): ClientMessage => ({
-  type: "comment.create", mutationId: `m-${id}`, id, cardId, authorId: context.actorId, parentCommentId, body: "hi", createdAt: Date.now(),
+  type: "comment.create", mutationId: `m-${id}`, id, cardId, authorId: context.actorId, parentCommentId, body: "hi", createdAt: Date.now() + (parentCommentId === null ? 0 : 1), // a reply is stamped after its parent (ADR 0133)
 });
 
 const internalPost = (path: string, board: string, body: unknown) =>

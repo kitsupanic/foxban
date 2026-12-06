@@ -7,6 +7,21 @@ import { INVITE_TTL_MS, boardOpenSql, createInviteToken, isAdminEmail, rateLimit
 
 /** How long a create that lost its response may be repeated and answered with what the first one made (POST /workspaces, POST /boards). */
 export const CREATE_RETRY_MS = 2 * 60 * 1000;
+// Totals on what one account creates (ADR 0134). The `create:` rate limit counts per Cloudflare location, so it slows a
+// script but does not stop one from filling D1; these are counted in each insert's own statement, so concurrent creates
+// cannot pass them together.
+/** The most workspaces one user owns, their first workspace included; deleting an empty one frees room. */
+export const OWNED_WORKSPACE_CAP = 50;
+export const WORKSPACE_LIMIT = { code:"workspace_limit", error:`You can own at most ${OWNED_WORKSPACE_CAP} workspaces. Delete one you no longer need first.` } as const;
+/** The most boards one user has created (`boards.owner_id`, which a move keeps), across every workspace. */
+export const CREATED_BOARD_CAP = 500;
+export const BOARD_LIMIT = { code:"board_limit", error:`You can create at most ${CREATED_BOARD_CAP} boards. Delete one you no longer need first.` } as const;
+/** The most live (not revoked, not expired) invite links one workspace has at once. */
+export const LIVE_WORKSPACE_INVITE_CAP = 50;
+const INVITE_LIMIT = { code:"workspace_invite_limit", error:`A workspace can have at most ${LIVE_WORKSPACE_INVITE_CAP} open invite links. Revoke one first.` } as const;
+/** The most invite links one workspace has stored, ended ones the cron has not yet pruned (30 days) included, so create-and-revoke cannot grow the table. */
+export const TOTAL_WORKSPACE_INVITE_CAP = 200;
+const INVITE_CHURN_LIMIT = { code:"workspace_invite_churn_limit", error:"Too many invite links were created for this workspace recently. Try again later." } as const;
 const WorkspaceNameSchema = z.string().trim().min(1).max(40);
 const CreateSchema = z.strictObject({ name: WorkspaceNameSchema });
 const SettingsSchema = z.strictObject({ name: WorkspaceNameSchema.optional(), defaultBoardAccess: BoardAccessModeSchema.optional() }).refine((v)=>v.name!==undefined||v.defaultBoardAccess!==undefined);
@@ -98,7 +113,7 @@ export const workspacesRouter = new Hono<AppEnv>()
   .post("/",async(c)=>{
     const parsed=CreateSchema.safeParse(await c.req.json().catch(()=>null)); if(!parsed.success)return c.json({error:"invalid request"} as const,400);
     const user=c.get("user"),now=Date.now(),id=crypto.randomUUID();
-    // The per-user creation limit POST /boards shares, so a script cannot fill D1 with rows.
+    // The per-user creation rate POST /boards shares; the total is OWNED_WORKSPACE_CAP, counted by the insert.
     if(!(await underAuthLimit(c,`create:${user.id}`)))return c.json({error:"too many requests"} as const,429);
     // A retry after a lost response: the workspace this user just made with this name, while they still administer it, is the answer, not a second one.
     // An admin opens every board of the workspace, so its count is theirs.
@@ -106,10 +121,11 @@ export const workspacesRouter = new Hono<AppEnv>()
       FROM workspaces w JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=w.owner_id AND wm.role='admin'
      WHERE w.owner_id=? AND w.name=? AND w.created_at>? ORDER BY w.created_at DESC LIMIT 1`).bind(user.id,parsed.data.name,now-CREATE_RETRY_MS).first<{id:string;name:string;defaultBoardAccess:BoardAccessMode;boardCount:number;createdAt:number;updatedAt:number}>();
     if(made)return c.json({workspace:{...made,role:"admin",access:"member"}},201);
-    await c.env.DB.batch([
-      c.env.DB.prepare(`INSERT INTO workspaces(id,name,owner_id,default_board_access,created_at,updated_at) VALUES(?,?,?,'workspace',?,?)`).bind(id,parsed.data.name,user.id,now,now),
-      c.env.DB.prepare(`INSERT INTO workspace_members(workspace_id,user_id,role,created_at,updated_at) VALUES(?,?,'admin',?,?)`).bind(id,user.id,now,now),
+    const [inserted]=await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO workspaces(id,name,owner_id,default_board_access,created_at,updated_at) SELECT ?,?,?,'workspace',?,? WHERE (SELECT COUNT(*) FROM workspaces WHERE owner_id=?)<?`).bind(id,parsed.data.name,user.id,now,now,user.id,OWNED_WORKSPACE_CAP),
+      c.env.DB.prepare(`INSERT INTO workspace_members(workspace_id,user_id,role,created_at,updated_at) SELECT ?,?,'admin',?,? WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=?)`).bind(id,user.id,now,now,id),
     ]);
+    if(inserted?.meta.changes!==1)return c.json(WORKSPACE_LIMIT,409);
     return c.json({workspace:{id,name:parsed.data.name,defaultBoardAccess:"workspace",role:"admin",access:"member",boardCount:0,createdAt:now,updatedAt:now}},201);
   })
   .get("/:workspaceId",async(c)=>{
@@ -256,11 +272,18 @@ export const workspacesRouter = new Hono<AppEnv>()
     // The manager predicate and the transition lock are part of the insert: the
     // token is only returned when its row is really there, so an issuance that
     // raced a membership change can never hand out a link that grants nothing.
+    // The live and total caps are counted in the same statement.
     const {meta}=await c.env.DB.prepare(`INSERT INTO workspace_invites(id,workspace_id,role,token_hash,invited_by,created_at,expires_at)
       SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=? AND wm.user_id=? AND wm.role='admin')
-        AND NOT EXISTS(SELECT 1 FROM access_change_scopes WHERE workspace_id=?)`).bind(invite.id,id,invite.role,await sha256Hex(token),actor.id,now,invite.expiresAt,id,actor.id,id).run();
+        AND NOT EXISTS(SELECT 1 FROM access_change_scopes WHERE workspace_id=?)
+        AND (SELECT COUNT(*) FROM workspace_invites WHERE workspace_id=? AND revoked_at IS NULL AND expires_at>?)<?
+        AND (SELECT COUNT(*) FROM workspace_invites WHERE workspace_id=?)<?`).bind(invite.id,id,invite.role,await sha256Hex(token),actor.id,now,invite.expiresAt,id,actor.id,id,id,now,LIVE_WORKSPACE_INVITE_CAP,id,TOTAL_WORKSPACE_INVITE_CAP).run();
     if(meta.changes!==1){
       if(!await requireWorkspaceAdmin(c.env,actor.id,id))return c.json({error:"forbidden"} as const,403);
+      const counts=await c.env.DB.prepare(`SELECT COUNT(*) AS total,COUNT(CASE WHEN revoked_at IS NULL AND expires_at>? THEN 1 END) AS live FROM workspace_invites WHERE workspace_id=?`).bind(now,id).first<{total:number;live:number}>();
+      // Checked first: revoking frees no room under the total cap, so "revoke one" would be false here.
+      if((counts?.total??0)>=TOTAL_WORKSPACE_INVITE_CAP)return c.json(INVITE_CHURN_LIMIT,409);
+      if((counts?.live??0)>=LIVE_WORKSPACE_INVITE_CAP)return c.json(INVITE_LIMIT,409);
       return c.json(ACCESS_CONFLICT,409);
     }
     return c.json({invite,token},201);})

@@ -283,7 +283,7 @@ describe("mutation pipeline", () => {
     onBoard((sql, run) => {
       seedCard(sql, "p", 1);
       const comment = (id: string, parentCommentId: string | null) =>
-        ({ type: "comment.create", mutationId: `create-${id}`, id, cardId: "p", authorId: "u1", parentCommentId, body: id, createdAt: 1 });
+        ({ type: "comment.create", mutationId: `create-${id}`, id, cardId: "p", authorId: "u1", parentCommentId, body: id, createdAt: parentCommentId === null ? 1 : 2 });
       run(comment("root", null));
       run(comment("reply", "root"));
       // A root with a reply is kept as a tombstone, so later messages for it still find a row.

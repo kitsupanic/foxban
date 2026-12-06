@@ -260,6 +260,33 @@ test("cancelling a keyboard drag with Escape restores order, focus, and shortcut
   await expect(reloadedCards.nth(1)).toContainText("second card");
 });
 
+test("a keyboard drag announces the card and column by name, not by id", async ({ page }) => {
+  await signup(page, uniqueEmail("dnd-announce"), "Announce User");
+  const boardName = `Announce ${Date.now()}`;
+  await createBoard(page, boardName);
+  await page.getByRole("link", { name: boardName }).click();
+  await addColumn(page, "Todo");
+  await addColumn(page, "Done");
+  await addCard(page, "Todo", "first card");
+  await addCard(page, "Todo", "second card");
+
+  // dnd-kit's live region and its instructions, wired to the card body.
+  const live = page.locator('[id^="DndLiveRegion"]');
+  const body = cardBody(cardIn(columnByTitle(page, "Todo"), "first card"));
+  const describedBy = await body.getAttribute("aria-describedby");
+  await expect(page.locator(`[id="${describedBy}"]`)).toContainText("Left and Right to move it to another column");
+
+  await body.focus();
+  await page.keyboard.press("Space");
+  await expect(live).toHaveText('Picked up card "first card".');
+  await page.keyboard.press("ArrowDown");
+  await expect(live).toHaveText('Card "first card" is over column "Todo", position 2 of 2.');
+  await page.keyboard.press("ArrowRight");
+  await expect(live).toHaveText('Card "first card" is over column "Done", position 1 of 1.');
+  await page.keyboard.press("Escape");
+  await expect(live).toHaveText('Dragging was cancelled. Card "first card" returned to its original position.');
+});
+
 test("a card dropped into a filtered column keeps its place in the column's full order", async ({
   page,
 }) => {

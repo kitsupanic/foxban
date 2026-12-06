@@ -15,7 +15,7 @@ import {
 /**
  * The subtask family rules straight against a board's real SQLite (a fresh BoardDO
  * per case, so the schema is the migrated one). The socket tests in
- * board-do.test.ts remain the end-to-end contract.
+ * board-do-subtasks.test.ts remain the end-to-end contract.
  */
 type Row = { id: string; column: string; position: string; type?: "task" | "subtask"; archived?: boolean };
 type Board = {

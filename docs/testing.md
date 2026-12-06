@@ -29,6 +29,8 @@ Admin is an exact address on `ADMIN_EMAILS` (ADR 0071). The vitest config lists 
 
 The common HTTP helpers live in `test/http-kit.ts`: `ORIGIN`, `PASSWORD`, `request`/`post`/`get` through `SELF`, `cookieOf`, a password `signup` (so a `@foxban.test` one is an admin, as above) and `stub` for a board's Durable Object. A suite whose helper differs in what its tests rely on (another return shape, no invite, a direct `worker.fetch`) keeps its own.
 
+The BoardDO socket suites are `test/board-do*.test.ts`, one file per subject (core protocol, activity, card details, transfer, subtasks, ordering, workflow, columns, attachments, pull requests, lifecycle). Their shared fixtures live in `test/board-do-kit.ts`: `connect` (a real hibernatable socket, with `seedIdentity` writing the D1 rows it needs), the frame waiters (`awaitBroadcast`, `awaitMatching`, `awaitError`, …), `snapshotOf`, `mcpCommand` and the rest; each suite registers `closeOpenClients` after each test.
+
 MCP coverage uses the published `@modelcontextprotocol/client` 2.0.0 against
 `SELF.fetch`, real D1 migrations and real BoardDO SQLite. `mcp.test.ts` proves
 transport negotiation/discovery and the read/task/comment/subtask-completion/label-management paths;

@@ -37,11 +37,13 @@ const remote = {
   writes: [] as RemoteWrite[],
   /** Why the repo refuses every new branch, as a ruleset does. */
   refusedRefs: null as string | null,
+  /** The status and message GitHub answers every new pull request with, when set. */
+  refusedPulls: null as null | { status: number; message: string },
   onRead: null as null | (() => Promise<void>),
 };
 
 function resetRemote() {
-  Object.assign(remote, { defaultBranch: "trunk", branches: new Map([["trunk", TRUNK_SHA]]), ahead: new Set<string>(), pulls: [], writes: [], refusedRefs: null, onRead: null });
+  Object.assign(remote, { defaultBranch: "trunk", branches: new Map([["trunk", TRUNK_SHA]]), ahead: new Set<string>(), pulls: [], writes: [], refusedRefs: null, refusedPulls: null, onRead: null });
 }
 
 const pullPayload = (pull: RemotePull) => ({
@@ -90,6 +92,7 @@ async function remoteFetch(kitFetch: typeof fetch, input: RequestInfo | URL, ini
     return json(listed.reverse().map(pullPayload));
   }
   if (method === "POST" && rest === "/pulls") {
+    if (remote.refusedPulls) return json({ message: remote.refusedPulls.message }, remote.refusedPulls.status);
     if (!remote.ahead.has(String(body.head))) {
       return json({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: `No commits between ${body.base} and ${body.head}` }] }, 422);
     }
@@ -436,6 +439,31 @@ describe("creating a pull request from a card", () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: `Push at least one commit to ${name} before creating a pull request.` });
+  });
+
+  // Only GitHub's 422 is about the request itself; anything else is classified as the branch route classifies it.
+  for (const [status, message] of [[502, "Bad Gateway"], [504, "GitHub request timed out"]] as const) {
+    it(`answers a passing failure, not a bad request, when GitHub fails with ${status}`, async () => {
+      const board = await newBoard();
+      pushTaskBranch(board);
+      remote.refusedPulls = { status, message };
+
+      const response = await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: "transient github error" });
+    });
+  }
+
+  it("says the App lost access, not that the request was bad, when GitHub refuses the integration", async () => {
+    const board = await newBoard();
+    pushTaskBranch(board);
+    remote.refusedPulls = { status: 403, message: "Resource not accessible by integration" };
+
+    const response = await post(pullRequestPath(board), board.owner.cookie, { repositoryId: REPO_ID });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "The GitHub App no longer has access to this repository. Ask an Admin to check its installation." });
   });
 
   it("uses the branch the card links when it is not named from the task key, and the task branch once there is one", async () => {

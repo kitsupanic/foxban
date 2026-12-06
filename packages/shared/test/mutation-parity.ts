@@ -56,7 +56,8 @@ export const PARITY_BOARD = {
   ],
   comments: [
     { id: "comment-mine", cardId: "card-live", authorId: PARITY_YOU, parentCommentId: null, deleted: false },
-    { id: "comment-peer", cardId: "card-live", authorId: PARITY_PEER, parentCommentId: null, deleted: false },
+    /** Written at the sender's now, so a reply to it must be stamped later. */
+    { id: "comment-peer", cardId: "card-live", authorId: PARITY_PEER, parentCommentId: null, deleted: false, createdAt: PARITY_NOW },
     { id: "comment-reply", cardId: "card-live", authorId: PARITY_YOU, parentCommentId: "comment-mine", deleted: false },
     /** A deleted root kept for its reply. */
     { id: "comment-deleted", cardId: "card-doing", authorId: PARITY_YOU, parentCommentId: null, deleted: true },
@@ -146,6 +147,7 @@ export const UNCOVERED_MESSAGE_TYPES: Readonly<Record<string, string>> = {
 /** The BoardDO socket's answer to a create whose id is taken (SQLite's UNIQUE failure). */
 const ALREADY_EXISTS = "That item already exists.";
 const READ_ONLY = "archived cards are read-only";
+const REPLY_TOO_OLD = "Reply must be newer than the comment it answers. Check your device clock.";
 const REVIEW_SUBTASKS = "Review every unfinished subtask before finishing the family.";
 const ALL_ARCHIVED = ["card-archived"];
 
@@ -352,6 +354,9 @@ export const PARITY_CASES: readonly ParityCase[] = [
   { name: "a comment cannot take an id in use", message: comment({ id: "comment-mine" }), accepted: false, refusal: ALREADY_EXISTS },
   { name: "a reply answers a root comment", message: comment({ parentCommentId: "comment-mine" }), accepted: true },
   { name: "a reply needs a root comment on the same card", message: comment({ parentCommentId: "comment-archived" }), accepted: false, refusal: "Reply target is unavailable." },
+  { name: "a reply is newer than the comment it answers", message: comment({ parentCommentId: "comment-peer", createdAt: PARITY_NOW + 1 }), accepted: true },
+  { name: "a reply cannot be as old as the comment it answers", message: comment({ parentCommentId: "comment-peer" }), accepted: false, refusal: REPLY_TOO_OLD },
+  { name: "a reply cannot be older than the comment it answers", message: comment({ parentCommentId: "comment-peer", createdAt: PARITY_NOW - 1 }), accepted: false, refusal: REPLY_TOO_OLD },
   { name: "a reply cannot answer a reply", message: comment({ parentCommentId: "comment-reply" }), accepted: false, refusal: "Reply target is unavailable." },
   { name: "your own comment can be edited", message: m("comment.update", { id: "comment-mine", cardId: "card-live", body: "Edited", updatedAt: PARITY_NOW }), accepted: true },
   { name: "someone else's comment cannot be edited", message: m("comment.update", { id: "comment-peer", cardId: "card-live", body: "Edited", updatedAt: PARITY_NOW }), accepted: false, refusal: "Only the author can change this comment." },

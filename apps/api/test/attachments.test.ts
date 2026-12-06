@@ -23,6 +23,7 @@ import {
   STAGE_ATTACHMENT_PATH,
 } from "../src/board-api";
 import { ORIGIN, PASSWORD, cookieOf as sessionCookie, get, post } from "./http-kit";
+import { pausedD1 } from "./paused-d1";
 
 type UploadResult = { id: string; contentType: string; size: number };
 
@@ -1505,6 +1506,40 @@ describe("scheduled attachment and avatar reconciliation", () => {
     await reconcileAttachmentObjects(sweepOf([keys[2]!]), 4);
     expect(listedWith.at(-1)).toEqual({ startAfter: keys[1] });
     expect(reached).toEqual([keys[2]!.split("/")[0]]);
+    expect(await mark()).toBeNull();
+  });
+
+  it("keeps inside the free plan's 50 D1 queries however many orphaned avatars there are, saves where it stopped and resumes there", async () => {
+    // 30 orphans at two D1 queries each would be past 50: the run must stop short and save its mark, not throw.
+    const orphans = Array.from({ length: 30 }, () => `avatars/${crypto.randomUUID()}/${crypto.randomUUID()}`).sort();
+    const stored = new Set(orphans);
+    const bucket = {
+      list: async (options?: { startAfter?: string }) => ({
+        objects: [...stored].sort().filter((key) => options?.startAfter === undefined || key > options.startAfter).map((key) => ({ key })),
+        truncated: false,
+      }),
+      delete: async (key: string) => void stored.delete(key),
+    };
+    const sweepRun = async () => {
+      // A query past the 50th throws, as the free plan's per-invocation limit does.
+      const paused = pausedD1(async (n) => {
+        if (n >= 50) throw new Error("Too many API requests by single worker invocation.");
+      });
+      await reconcileAttachmentObjects({ ...env, DB: paused.db, ATTACHMENTS: bucket } as unknown as typeof env);
+      return paused.queries();
+    };
+    const mark = () => env.DB.prepare("SELECT value FROM maintenance_state WHERE key = 'attachment_reconcile_after'").first<{ value: string }>();
+    await env.DB.exec("DELETE FROM maintenance_state");
+
+    expect(await sweepRun()).toBeLessThanOrEqual(50);
+    const left = [...stored].sort();
+    expect(left.length).toBeGreaterThan(0);
+    expect(left.length).toBeLessThan(orphans.length);
+    // The mark is the last key handled: everything up to it is gone, everything after it is still there.
+    expect(await mark()).toEqual({ value: orphans[orphans.length - left.length - 1] });
+
+    expect(await sweepRun()).toBeLessThanOrEqual(50);
+    expect(stored.size).toBe(0);
     expect(await mark()).toBeNull();
   });
 

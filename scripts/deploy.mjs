@@ -5,7 +5,7 @@
 //
 //   node scripts/deploy.mjs [--dry-run]
 //
-// Node >= 20, no dependencies. Runs on a laptop or in CI, never in Workers.
+// Node >= 22.18 (package.json engines), no dependencies. Runs on a laptop or in CI, never in Workers.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";

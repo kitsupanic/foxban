@@ -37,7 +37,7 @@ export default defineConfig({
       },
     }),
   ],
-  // The full suite runs ~760 tests in one pool; DO restarts under that load push some past the 5 s default.
+  // The full suite runs well over a thousand tests in one pool; DO restarts under that load push some past the 5 s default.
   // A forgotten `.only` fails the run instead of skipping the rest (Vitest allows it off CI, and there is no CI).
   test: { setupFiles: ["./test/admin-signups.ts"], testTimeout: 20_000, allowOnly: false },
 });

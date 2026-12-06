@@ -312,6 +312,23 @@ test("a reply to a reply flattens to the thread root, goes out under it and acce
   expect(env.focused).toEqual(["c2"]);
 });
 
+test("a reply is stamped after its parent even when this clock is behind the parent's, and after now otherwise", () => {
+  const ahead = { ...comment("c1", "Root"), createdAt: Date.now() + 60_000 };
+  const { fake, thread } = setup([ahead]);
+  thread.startReply(ahead);
+  thread.setReplyDraft("Agreed");
+  thread.submitReply("c1");
+  expect((fake.sends[0] as { createdAt: number }).createdAt).toBe(ahead.createdAt + 1);
+
+  const past = comment("c2", "Old root");
+  const before = Date.now();
+  const second = setup([past]);
+  second.thread.startReply(past);
+  second.thread.setReplyDraft("Agreed");
+  second.thread.submitReply("c2");
+  expect((second.fake.sends[0] as { createdAt: number }).createdAt).toBeGreaterThanOrEqual(before);
+});
+
 test("a reply after its parent comment is deleted is rejected with the server's text and keeps the draft", () => {
   const root = comment("c1", "Root");
   const { fake, env, thread, last } = setup([root]);
