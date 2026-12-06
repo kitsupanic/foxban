@@ -3068,6 +3068,7 @@ export class BoardDO extends DurableObject<Env> {
             );
           }
           // Rows still due behind this batch are skipped (`after = now`): counting them would spin the alarm against a failing R2.
+          // An earlier alarm stays (e.g. reconcile's alarm for now): its pass finds these rows not yet due and re-arms for retryAt.
           const next = this.nextAttachmentWake(now);
           await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(retryAt, next ?? retryAt)));
           return false;
