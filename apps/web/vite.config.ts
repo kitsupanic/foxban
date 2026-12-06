@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { INSTANCE_PATHS, instancePathPattern, SOCKET_PATHS } from "./src/lib/instance-paths";
+import { INSTANCE_PATHS, instancePathPattern, SOCKET_PATHS } from "./src/lib/instance-paths.ts";
 
 const apiPort = Number(process.env.API_PORT ?? 8787);
 if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("API_PORT must be a valid TCP port");
