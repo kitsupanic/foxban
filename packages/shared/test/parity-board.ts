@@ -15,8 +15,8 @@ export type ParityBoard = {
     Partial<Pick<Card, "description" | "priority" | "assigneeId" | "dueDate">> & { archived: boolean })[];
   relations: readonly CardRelation[];
   checklistItems: readonly ChecklistItem[];
-  /** Left out: a root, not deleted, its body "Hello" (empty once deleted). */
-  comments: readonly { id: string; cardId: string; authorId: string; parentCommentId?: string | null; deleted?: boolean; body?: string }[];
+  /** Left out: a root, not deleted, its body "Hello" (empty once deleted), written at 1. */
+  comments: readonly { id: string; cardId: string; authorId: string; parentCommentId?: string | null; deleted?: boolean; body?: string; createdAt?: number }[];
   labels: readonly Label[];
   cardLabels: readonly CardLabel[];
   nextTaskNumber: number;
@@ -30,5 +30,5 @@ export function parityCard(card: ParityBoard["cards"][number]) {
 /** A comment's fields with the ones its board left out filled in. */
 export function parityComment(comment: ParityBoard["comments"][number]) {
   const deleted = comment.deleted ?? false;
-  return { ...comment, parentCommentId: comment.parentCommentId ?? null, deleted, body: comment.body ?? (deleted ? "" : "Hello") };
+  return { ...comment, parentCommentId: comment.parentCommentId ?? null, deleted, body: comment.body ?? (deleted ? "" : "Hello"), createdAt: comment.createdAt ?? 1 };
 }

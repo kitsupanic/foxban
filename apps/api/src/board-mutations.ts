@@ -760,13 +760,18 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       requireLiveCard(sql, message.cardId);
       if (message.parentCommentId !== null) {
         const parent = sql
-          .exec<{ card_id: string; parent_comment_id: string | null }>(
-            "SELECT card_id, parent_comment_id FROM comments WHERE id = ?",
+          .exec<{ card_id: string; parent_comment_id: string | null; created_at: number }>(
+            "SELECT card_id, parent_comment_id, created_at FROM comments WHERE id = ?",
             message.parentCommentId,
           )
           .toArray()[0];
         if (!parent || parent.card_id !== message.cardId || parent.parent_comment_id !== null) {
           throw new Error("Reply target is unavailable.");
+        }
+        // Strictly later, so (createdAt, id) order always puts a reply after its parent, whatever the ids:
+        // comment pages and the web reducer rely on it.
+        if (message.createdAt <= parent.created_at) {
+          throw new Error("Reply must be newer than the comment it answers. Check your device clock.");
         }
       }
       sql.exec(
