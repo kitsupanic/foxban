@@ -42,7 +42,7 @@ export function AppHeader({ expandedWorkspaceId, boardCount, compact = false, on
   const initialFocus = useRef<"first" | "last">("first");
   const typeahead = useRef({ text: "", time: 0 });
   const rootRef = useRef<HTMLElement>(null);
-  const menuItems = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])') ?? []);
+  const menuItems = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
   const closeMenu = (restore = false) => {
     setOpenMenu(null);
     if (restore && menuTriggerRef.current?.getClientRects().length) menuTriggerRef.current.focus();
@@ -291,5 +291,6 @@ function InstanceNavItem({ label, icon, labelClass, hintEnabled, children: link 
 /** The account menu's form of `InstanceNavItem`. */
 function InstanceMenuItem({ label, children: link }: { label: string; children: ReactNode }) {
   if (!demoShell) return link;
-  return <span role="menuitem" aria-disabled="true" className="app-navigation-unavailable">{label}<small>{demoShell.unavailable}</small></span>;
+  // Focusable, as the menu pattern keeps disabled items, so keyboard and screen-reader users hear the note.
+  return <span role="menuitem" tabIndex={-1} aria-disabled="true" className="app-navigation-unavailable">{label}<small>{demoShell.unavailable}</small></span>;
 }

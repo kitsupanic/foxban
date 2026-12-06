@@ -15,8 +15,8 @@ export const boardReplaced = (() => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    set() {
-      replaced = true;
+    set(next = true) {
+      replaced = next;
       for (const listener of listeners) listener();
     },
   };

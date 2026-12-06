@@ -8,7 +8,8 @@
 // It signs in as FOXBAN_SEED_EMAIL, by default the last admin address apps/api/.dev.vars lists. The first run
 // signs that account up with FOXBAN_SEED_PASSWORD (an admin address needs no invite); later runs sign in with
 // it. Use your own local account by setting both. FOXBAN_ORIGIN defaults to http://localhost:8787
-// (`pnpm dev:api`). Node >= 22.18, no dependencies.
+// (`pnpm dev:api`); FOXBAN_APP_ORIGIN, the web app the printed board link opens, to http://localhost:5173.
+// Node >= 22.18, no dependencies.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";

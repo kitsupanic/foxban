@@ -12,10 +12,10 @@ import type { BoardColor, BoardIcon, Card, Comment, Snapshot } from "./protocol"
 /** One person on the sample board; the demo answers its members route with these. */
 export type SamplePerson = { id: string; name: string; email: string };
 
-/** The demo's fixed current user. */
 /** The last card, whose description speaks of the browser-only demo: `pnpm seed` leaves it out on a real instance. */
 export const SAMPLE_DEMO_NOTE_CARD_ID = "sample-card-self-host";
 
+/** The demo's fixed current user. */
 export const SAMPLE_YOU: SamplePerson = { id: "sample-you", name: "You", email: "you@example.com" };
 const MIRA: SamplePerson = { id: "sample-mira", name: "Mira Okafor", email: "mira@example.com" };
 const THEO: SamplePerson = { id: "sample-theo", name: "Theo Lindqvist", email: "theo@example.com" };

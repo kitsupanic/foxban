@@ -27,6 +27,8 @@ function DemoBanner() {
       setStartOverFailed(true);
       return;
     }
+    // This page shows the fresh board now, even if the reload below is cancelled (a card draft open).
+    boardReplaced.set(false);
     // A fresh page drops every cache of the old board (comments, history) along with it.
     window.location.reload();
   };
