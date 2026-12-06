@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { installFakeClock, type FakeClock } from "./fake-clock";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RECONNECT_GIVE_UP_MS } from "../src/lib/access-attempt";
@@ -38,11 +39,13 @@ function fakeContainer() {
 }
 
 const g = globalThis as Record<string, unknown>;
-// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these real-timer waits hold.
+// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these fake-clock waits hold.
 const random = Math.random;
+let clock: FakeClock;
 test.beforeAll(() => {
   Math.random = () => 0.5;
-  g.window = globalThis;
+  clock = installFakeClock();
+  g.window = clock.window;
   g.location = { protocol: "http:", host: "localhost" };
   g.WebSocket = FakeSocket;
   g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,11 +56,12 @@ test.beforeAll(() => {
   g.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
 });
 test.afterAll(() => {
+  clock.uninstall();
   Math.random = random;
   for (const key of ["window", "location", "WebSocket", "IS_REACT_ACT_ENVIRONMENT", "addEventListener", "removeEventListener", "dispatchEvent", "document"]) delete g[key];
 });
 
-const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+const wait = (ms: number) => act(() => clock.advance(ms));
 const closeLatest = () =>
   act(async () => {
     const ws = FakeSocket.last!;

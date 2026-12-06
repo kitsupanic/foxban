@@ -8,6 +8,12 @@
   // Deploys to https://foxban.<your-subdomain>.workers.dev. scripts/deploy.mjs
   // can add a custom domain; see .env.deploy.example.
   "workers_dev": true,
+  // Keeps Workers Logs (console output and invocation logs) for the dashboard. The
+  // Free plan ingests 0.5 GB of logs a day (it was 200,000 events before December
+  // 2026's Observability pricing) and keeps them seven days; past the daily allowance
+  // it stops ingesting until 00:00 UTC, with no charge. Lower `head_sampling_rate`
+  // (1 = every request) if a busy instance runs out before the day ends.
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
   "durable_objects": {
     "bindings": [
       { "name": "BOARD_DO", "class_name": "BoardDO" },

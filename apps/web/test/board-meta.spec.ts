@@ -56,3 +56,9 @@ test("a 409 for an access change in progress is not called a taken key", async (
   expect(await message({ error: "access change conflict", code: "access_change_conflict" })).toBe("Access is changing. Try again in a moment.");
   expect(await message({ error: "board key already exists" })).toBe("That board key is already in use.");
 });
+
+test("a coded 409 such as the board limit shows the server's message", async () => {
+  const limit = { code: "board_limit", error: "You can create at most 100 boards. Delete one you no longer need first." };
+  expect((await boardRequestError(json(409, limit), "fallback")).message).toBe(limit.error);
+  expect((await boardRequestError(json(409, limit), "fallback", { showServerError: true })).message).toBe(limit.error);
+});

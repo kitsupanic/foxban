@@ -1509,6 +1509,37 @@ describe("scheduled attachment and avatar reconciliation", () => {
     expect(await mark()).toBeNull();
   });
 
+  it("stops after its key cap, saves where it stopped and resumes there, so a large bucket is walked over several runs", async () => {
+    const keys = ["board-cap-a", "board-cap-b", "board-cap-c"].map((board) => `${board}/${crypto.randomUUID()}`).sort();
+    const reached: string[] = [];
+    // Two pages, as R2 lists them: the cap falls inside the second, after the first's keys are all walked.
+    const pages = [{ objects: [{ key: keys[0]! }], truncated: true, cursor: "page-2" }, { objects: [{ key: keys[1]! }, { key: keys[2]! }], truncated: false }];
+    const sweep = {
+      ...env,
+      ATTACHMENTS: { list: async (options?: { cursor?: string; startAfter?: string }) => (options?.cursor === "page-2" ? pages[1] : options?.startAfter === keys[1] ? { objects: [{ key: keys[2]! }], truncated: false } : pages[0]) },
+      BOARD_DO: {
+        idFromName: (name: string) => name,
+        get: (name: string) => ({
+          fetch: async (...args: Parameters<DurableObjectStub["fetch"]>) => {
+            reached.push(name);
+            return env.BOARD_DO.get(env.BOARD_DO.idFromName(name)).fetch(...args);
+          },
+        }),
+      },
+    } as unknown as typeof env;
+    const mark = () => env.DB.prepare("SELECT value FROM maintenance_state WHERE key = 'attachment_reconcile_after'").first<{ value: string }>();
+    await env.DB.exec("DELETE FROM maintenance_state");
+
+    await reconcileAttachmentObjects(sweep, undefined, undefined, 2);
+    expect(reached).toEqual([keys[0]!.split("/")[0], keys[1]!.split("/")[0]]);
+    expect(await mark()).toEqual({ value: keys[1] });
+
+    reached.length = 0;
+    await reconcileAttachmentObjects(sweep, undefined, undefined, 2);
+    expect(reached).toEqual([keys[2]!.split("/")[0]]);
+    expect(await mark()).toBeNull();
+  });
+
   it("keeps inside the free plan's 50 D1 queries however many orphaned avatars there are, saves where it stopped and resumes there", async () => {
     // 30 orphans at two D1 queries each would be past 50: the run must stop short and save its mark, not throw.
     const orphans = Array.from({ length: 30 }, () => `avatars/${crypto.randomUUID()}/${crypto.randomUUID()}`).sort();

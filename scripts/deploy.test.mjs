@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildConfig, newEncryptionKey, parseEnvFile, parseSecretNames, stripJsonc } from "./deploy.mjs";
+import { buildConfig, ensureBucket, newEncryptionKey, parseEnvFile, parseSecretNames, stripJsonc } from "./deploy.mjs";
 
 test("parseEnvFile: comments, blanks, quotes, = in values", () => {
   const env = parseEnvFile('# c\n\nA=1\nB="two words"\nC=\'x\'\nD=a=b\r\n  E = 5 \nnoequals\n');
@@ -91,4 +91,19 @@ test("newEncryptionKey is 32 random bytes in base64", () => {
   const key = newEncryptionKey();
   assert.equal(Buffer.from(key, "base64").length, 32);
   assert.notEqual(key, newEncryptionKey());
+});
+
+test("ensureBucket creates the bucket only when `r2 bucket info` cannot find it", () => {
+  const calls = [];
+  const runner = (status, out = {}) => (args) => (calls.push(args.join(" ")), { status, stdout: "", stderr: "", ...out });
+  // Found: no create, so a redeploy prints no "already exists" error.
+  assert.equal(ensureBucket("b", runner(0), runner(1)), true);
+  assert.deepEqual(calls.splice(0), ["r2 bucket info b"]);
+  // Missing: created.
+  assert.equal(ensureBucket("b", runner(1), runner(0)), true);
+  assert.deepEqual(calls.splice(0), ["r2 bucket info b", "r2 bucket create b"]);
+  // info failed for another reason but the bucket is there: still fine.
+  assert.equal(ensureBucket("b", runner(1), runner(1, { stderr: "The bucket you tried to create already exists" })), true);
+  // A real create failure is reported.
+  assert.equal(ensureBucket("b", runner(1), runner(1, { stderr: "Authentication error" })), false);
 });

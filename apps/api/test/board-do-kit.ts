@@ -140,8 +140,6 @@ export async function connect(
       socket.send(raw);
     },
     close() {
-      // Explicit 1000: a codeless close makes the DO's `webSocketClose` handler
-      // throw on `ws.close(1005)` (see the note in the yield report).
       socket.close(1000, "test finished");
     },
   };

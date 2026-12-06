@@ -45,3 +45,15 @@ test.describe("deleting a workspace", () => {
     await expect(deleteWorkspaceRequest(new QueryClient(), "w1")).rejects.toThrow("workspace not empty");
   });
 });
+
+test("an invite link the server refused shows its reason; a lost answer or server failure may have created one", async () => {
+  const { inviteCreateErrorText } = await import("../src/components/WorkspacePages");
+  const { AccessRequestError } = await import("../src/lib/access-attempt");
+  const maybeCreated = "The invitation may have been created. Refresh the list and revoke unexpected metadata before trying again.";
+  const cap = "A workspace can have at most 50 open invite links. Revoke one first.";
+  expect(inviteCreateErrorText(new AccessRequestError(409, cap))).toBe(cap);
+  const churn = "Too many invite links were created for this workspace recently. Try again later.";
+  expect(inviteCreateErrorText(new AccessRequestError(409, churn))).toBe(churn);
+  expect(inviteCreateErrorText(new AccessRequestError(503, "unavailable"))).toBe(maybeCreated);
+  expect(inviteCreateErrorText(new TypeError("Failed to fetch"))).toBe(maybeCreated);
+});

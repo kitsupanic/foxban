@@ -2422,9 +2422,12 @@ describe("BoardDO card details", () => {
     expect(failedRow?.reason).toBe("deleted");
     expect(failedRow!.deleteAfter).toBeGreaterThanOrEqual(Date.now() + 50_000);
 
-    const retryAlarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-    expect(retryAlarm).not.toBeNull();
-    expect(retryAlarm).toBe(failedRow!.deleteAfter);
+    // Reconcile also armed an alarm for now, which the failed drain keeps as the earlier one; that
+    // pass finds the row not yet due and re-arms for the retry. Until it has run, getAlarm reads
+    // that alarm, or null while the runtime hands it to the handler, so poll for the settled value.
+    await expect
+      .poll(() => runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()))
+      .toBe(failedRow!.deleteAfter);
 
     // Assert continuous 409 fence against restaging
     const stageRes = await stub.fetch(`https://board.internal${STAGE_ATTACHMENT_PATH}`, {
