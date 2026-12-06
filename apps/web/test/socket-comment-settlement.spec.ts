@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { installFakeClock, type FakeClock } from "./fake-clock";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ClientMessage, Comment, ServerMessage } from "@foxban/shared";
@@ -48,11 +49,13 @@ const server = { comments: [] as Comment[], reads: [] as string[], failures: 0, 
 
 const g = globalThis as Record<string, unknown>;
 const realFetch = globalThis.fetch;
-// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these real-timer waits hold.
+// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these fake-clock waits hold.
 const random = Math.random;
+let clock: FakeClock;
 test.beforeAll(() => {
   Math.random = () => 0.5;
-  g.window = globalThis;
+  clock = installFakeClock();
+  g.window = clock.window;
   g.location = { protocol: "http:", host: "localhost" };
   g.WebSocket = FakeSocket;
   g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +81,7 @@ test.beforeAll(() => {
   };
 });
 test.afterAll(() => {
+  clock.uninstall();
   Math.random = random;
   for (const key of ["window", "location", "WebSocket", "IS_REACT_ACT_ENVIRONMENT", "addEventListener", "removeEventListener", "dispatchEvent", "document"]) delete g[key];
   g.fetch = realFetch;
@@ -96,7 +100,7 @@ const snapshot = (commentCounts: Record<string, number> = {}): ServerMessage => 
   checklistItems: [], attachments: [], commentCounts, relations: [], labels: [], cardLabels: [],
 });
 
-const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+const wait = (ms: number) => act(() => clock.advance(ms));
 
 async function mount() {
   const { createRoot } = await import("react-dom/client");
@@ -184,7 +188,9 @@ test("a read that fails once is retried, so a stored comment still settles accep
   server.failures = 1;
   server.comments = [stored];
   await resync({ [cardId]: 1 });
-  await expect.poll(() => outcomes, { timeout: 5_000 }).toEqual(["uncertain", "accepted"]);
+  // React Query waits out its retry delays (1 s, then 2 s) on the fake clock.
+  await wait(5_000);
+  expect(outcomes).toEqual(["uncertain", "accepted"]);
   expect(server.reads).toEqual([cardId, cardId]);
   await unmount();
 });
@@ -195,7 +201,9 @@ test("a card that keeps failing to read leaves the write unverified rather than 
   server.failures = Infinity;
   server.comments = [stored];
   await resync({ [cardId]: 1 });
-  await expect.poll(() => outcomes, { timeout: 8_000 }).toEqual(["uncertain", "verified-retry"]);
+  // React Query waits out its retry delays (1 s, then 2 s) on the fake clock.
+  await wait(8_000);
+  expect(outcomes).toEqual(["uncertain", "verified-retry"]);
   expect(server.reads).toHaveLength(3);
   await unmount();
 });

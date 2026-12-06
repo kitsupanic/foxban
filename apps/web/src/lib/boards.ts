@@ -84,7 +84,10 @@ export async function boardRequestError(
   const body: unknown = await response.json().catch(() => null);
   const { issues, error, code } = (body && typeof body === "object" ? body : {}) as { issues?: unknown; error?: unknown; code?: unknown };
   if (response.status === 409) {
-    return new Error(code === "access_change_conflict" ? "Access is changing. Try again in a moment." : "That board key is already in use.");
+    if (code === "access_change_conflict") return new Error("Access is changing. Try again in a moment.");
+    // A coded 409 (e.g. `board_limit`) carries its own message for people; only the key clash is uncoded.
+    if (typeof code === "string" && typeof error === "string") return new Error(error);
+    return new Error("That board key is already in use.");
   }
   const issueMessage = (list: unknown) => {
     const first: unknown = Array.isArray(list) ? list[0] : undefined;
