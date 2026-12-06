@@ -40,20 +40,6 @@ test("a change's history follows its lifecycle frames and comes before a rebalan
   expect(frames.map((frame) => frame.type)).toEqual(["card.create", "card.numbered", "activity.recorded", "positions.rebalanced"]);
 });
 
-test("a card keeps its newest 100 entries, the oldest dropped first, and other cards keep theirs", async () => {
-  const { server, reload } = demo();
-  const board = await openDemoBoard(server);
-  board.send({ type: "card.prioritize", mutationId: "m-other", id: "sample-card-tabs", priority: "low" });
-  for (let n = 1; n <= 105; n++) board.send({ type: "card.update", mutationId: `m-${n}`, id: "sample-card-drag", title: `Title ${n}` });
-  const { activities } = await historyOf(reload(), "sample-card-drag");
-  expect(activities).toHaveLength(100);
-  expect(activities[0]!.detail).toEqual({ type: "card.renamed", before: "Title 5", after: "Title 6" });
-  expect(activities.at(-1)!.detail).toEqual({ type: "card.renamed", before: "Title 104", after: "Title 105" });
-  // In the order they were recorded.
-  expect(activities.map((activity) => activity.sequence)).toEqual([...activities.map((activity) => activity.sequence)].sort((a, b) => a - b));
-  expect((await historyOf(reload(), "sample-card-tabs")).activities.map((activity) => activity.detail)).toEqual([{ type: "priority.changed", before: "medium", after: "low" }]);
-});
-
 test("a card's first page names its creator and everyone its history assigned", async () => {
   const { server } = demo();
   const board = await openDemoBoard(server);
@@ -65,9 +51,10 @@ test("a card's first page names its creator and everyone its history assigned", 
   expect(await historyOf(server, "sample-card-drag")).toEqual({ activities: [], nextBefore: null, creatorId: SAMPLE_YOU.id, assigneeIds: [] });
 });
 
-test("a card whose history outgrew its newest 100 entries still names its creator and everyone it was assigned to", async () => {
+test("a card keeps its newest 100 entries, oldest dropped first, still names its creator and assignees, and other cards keep theirs", async () => {
   const { server, reload } = demo();
   const board = await openDemoBoard(server);
+  board.send({ type: "card.prioritize", mutationId: "m-other", id: "sample-card-tabs", priority: "low" });
   board.send({ type: "card.create", mutationId: "m-create", id: "card-1", columnId: "sample-col-todo", title: "New", position: "a9" });
   board.send({ type: "card.assign", mutationId: "m-theo", id: "card-1", assigneeId: "sample-theo" });
   board.send({ type: "card.assign", mutationId: "m-mira", id: "card-1", assigneeId: "sample-mira" });
@@ -75,7 +62,12 @@ test("a card whose history outgrew its newest 100 entries still names its creato
   const history = await historyOf(reload(), "card-1");
   expect(history.activities).toHaveLength(100);
   expect(history.activities[0]!.detail).toEqual({ type: "card.renamed", before: "Title 5", after: "Title 6" });
+  expect(history.activities.at(-1)!.detail).toEqual({ type: "card.renamed", before: "Title 104", after: "Title 105" });
+  // In the order they were recorded.
+  const sequences = history.activities.map((activity) => activity.sequence);
+  expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
   expect(history).toMatchObject({ nextBefore: null, creatorId: SAMPLE_YOU.id, assigneeIds: ["sample-theo", "sample-mira"] });
+  expect((await historyOf(reload(), "sample-card-tabs")).activities.map((activity) => activity.detail)).toEqual([{ type: "priority.changed", before: "medium", after: "low" }]);
 });
 
 test("Start over clears every card's history, and a purged card's history goes with it", async () => {

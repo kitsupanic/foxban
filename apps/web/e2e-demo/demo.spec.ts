@@ -81,14 +81,18 @@ test("Start over on a tab whose board was replaced clears the notice, even when 
   const banner = other.getByRole("region", { name: "Demo" });
   await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
   await banner.getByText("This is a demo.").click({ position: { x: 2, y: 2 } });
-  // Both reloads below are cancelled, as with a card draft open.
-  await other.evaluate(() => window.addEventListener("beforeunload", (event) => event.preventDefault()));
+  // Both reloads below are cancelled, as with a card draft open; the marker shows the page was never reloaded.
+  await other.evaluate(() => {
+    window.addEventListener("beforeunload", (event) => event.preventDefault());
+    (window as { stayed?: boolean }).stayed = true;
+  });
   other.on("dialog", (dialog) => void dialog.dismiss());
 
   await page.getByRole("button", { name: "Start over" }).click();
   await expect(banner.getByRole("alert")).toBeVisible();
   await banner.getByRole("button", { name: "Start over" }).click();
   await expect(banner.getByRole("alert")).toHaveCount(0);
+  expect(await other.evaluate(() => (window as { stayed?: boolean }).stayed)).toBe(true);
 });
 
 test("a board link with a trailing slash keeps the card it opens", async ({ page }) => {
@@ -145,5 +149,6 @@ test("features that need a real instance say so where they live, and the page fi
 
   // Transfer, in the card's actions menu.
   await dialog.getByRole("button", { name: "Card actions" }).click();
+  await expect(dialog.getByRole("menuitem", { name: /Transfer card/ })).toBeFocused();
   await expect(dialog.getByRole("menuitem", { name: /Transfer card/ })).toContainText(note);
 });

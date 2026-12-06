@@ -680,6 +680,13 @@ export const CardNumberedSchema = z.strictObject({
 export const REBALANCE_MAX_POSITIONS = 10_000;
 
 /**
+ * ADR 0076: dropping again and again into one gap lengthens its key until the wire's 64-character bound refuses
+ * every further drop there. A mutation that writes a key longer than this has its whole list rewritten with short
+ * keys, by the board and by the browser-only demo alike (ADR 0132).
+ */
+export const REBALANCE_KEY_LENGTH = 40;
+
+/**
  * Server -> client, after the verbatim frame of the mutation that wrote a long key (ADR 0076):
  * the new keys of the cards of one column (`cards`) or of the board's columns (`columns`).
  * Clients set them by id and keep their pending mutations; it is not a snapshot.

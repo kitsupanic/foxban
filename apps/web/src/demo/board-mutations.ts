@@ -2,6 +2,7 @@ import { generateNKeysBetween } from "fractional-indexing";
 import {
   byPosition,
   familyCompletionRows,
+  REBALANCE_KEY_LENGTH,
   REBALANCE_MAX_POSITIONS,
   stripControlCharacters,
   type ArchivedCard,
@@ -271,12 +272,6 @@ export function ruleOn(board: DemoBoard, msg: ClientMessage, now: number): Rulin
       return unhandled(msg);
   }
 }
-
-/**
- * ADR 0076: dropping again and again into one gap lengthens its key until the wire's 64-character bound refuses
- * every further drop there. A message that writes a key longer than this has its whole list rewritten.
- */
-const REBALANCE_KEY_LENGTH = 40;
 
 /** The rows of the list a message's position keys landed in, the keys it wrote there and the row it wrote; null when it wrote none. */
 function keyedList(state: BoardState, msg: ClientMessage): { table: "cards" | "columns"; rows: Positioned[]; written: string[]; id: string } | null {

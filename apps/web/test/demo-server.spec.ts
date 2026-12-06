@@ -248,19 +248,17 @@ test("a change the demo fails on is refused to its sender alone, with its mutati
   expect(await cardIn(demo({ storage }).server, "sample-card-drag")).toMatchObject({ columnId: "sample-col-todo" });
 });
 
-test("a board socket the demo fails to open hears nothing afterwards", async () => {
-  const { storage, server } = demo();
+test("storage that fails mid-session counts as a replaced board: one reload is asked for, and requests are refused", async () => {
+  const reloads = { count: 0 };
+  const { storage, server } = demo({ onBoardReplaced: () => void reloads.count++ });
   const board = await openDemoBoard(server);
-  // The site's data blocked mid-session, then allowed again.
-  const { getItem, setItem } = storage;
+  // The site's data blocked mid-session: the board this page shows can no longer be read.
   storage.getItem = storage.setItem = () => {
     throw new DOMException("The operation is insecure.", "SecurityError");
   };
-  const heard: string[] = [];
-  expect(() => server.connect(`ws://localhost/boards/${DEMO_BOARD_ID}/ws?realtimeVersion=15`, { send: (frame) => void heard.push(frame), close: () => {} })).toThrow();
-  Object.assign(storage, { getItem, setItem });
-  board.send(MOVE);
-  expect(heard).toEqual([]);
+  expect(board.send(MOVE)).toEqual([{ type: "error", mutationId: MOVE.mutationId, message: REPLACED }]);
+  expect(() => server.connect(`ws://localhost/boards/${DEMO_BOARD_ID}/ws?realtimeVersion=15`, { send: () => {}, close: () => {} })).toThrow();
+  expect(reloads.count).toBe(1);
 });
 
 test("presence answers with only You, online", () => {

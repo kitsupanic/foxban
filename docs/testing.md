@@ -96,7 +96,7 @@ local application stack. Full validation is root `pnpm test` **plus** the manual
 
 ## Deploy
 
-There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, `pnpm --filter @foxban/web test:e2e` for UI changes, and `pnpm test:demo` for changes the demo could feel (ADR 0132). The web `build` script fails when the normal build contains demo code, and `build:demo` fails when the demo build lacks it (`apps/web/scripts/check-no-demo.mjs`), so `pnpm build`, `pnpm run deploy` and `pnpm run deploy:demo` all check it. Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button. A maintainer deploys the demo from their machine with `DEMO_DOMAIN=… pnpm run deploy:demo` (`scripts/deploy-demo.mjs`).
+There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, `pnpm --filter @foxban/web test:e2e` for UI changes, and `pnpm test:demo` for changes the demo could feel (ADR 0132). The normal build fails on any import of demo code (a Vite plugin) and when its output contains the demo's markers, and `build:demo` fails when the demo build lacks it (`apps/web/scripts/check-no-demo.mjs`), so `pnpm build`, `pnpm run deploy` and `pnpm run deploy:demo` all check it. Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button. A maintainer deploys the demo from their machine with `DEMO_DOMAIN=… pnpm run deploy:demo` (`scripts/deploy-demo.mjs`).
 
 ## Playwright lanes
 

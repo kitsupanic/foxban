@@ -37,9 +37,10 @@ export function CardActionsMenu({ onTransfer, triggerRef: externalTriggerRef }: 
         >
           {demoShell ? (
             // The demo has one board, so there is nowhere to transfer to (ADR 0132).
-            <span role="menuitem" aria-disabled="true" tabIndex={-1} autoFocus className="grid gap-px px-2 py-1.5 text-xs text-muted-foreground focus:bg-accent focus:outline-none">
+            // A button, since React focuses only form controls on autoFocus: the note is heard on opening.
+            <button type="button" role="menuitem" aria-disabled="true" tabIndex={-1} autoFocus className="grid w-full gap-px px-2 py-1.5 text-left text-xs text-muted-foreground focus:bg-accent focus:outline-none">
               Transfer card<small className="text-[10px] opacity-80">{demoShell.unavailable}</small>
-            </span>
+            </button>
           ) : (
           <Button
             type="button"

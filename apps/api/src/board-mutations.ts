@@ -5,6 +5,7 @@
  */
 import { generateNKeysBetween } from "fractional-indexing";
 import {
+  REBALANCE_KEY_LENGTH,
   REBALANCE_MAX_POSITIONS,
   removeAttachmentReferences,
   stripControlCharacters,
@@ -81,12 +82,8 @@ type ApplyResult = {
 
 const NO_LIFECYCLE_CHANGES: ApplyResult = { archivedCards: [], purgedCardIds: [] };
 
-/**
- * ADR 0076: dropping again and again into one gap lengthens its key until the
- * wire's 64-character bound refuses every further drop there. A mutation that
- * writes a key longer than this has its whole list rewritten with short keys.
- */
-export const REBALANCE_KEY_LENGTH = 40;
+/** The rebalance threshold lives in the protocol, shared with the demo (ADR 0076, 0132). */
+export { REBALANCE_KEY_LENGTH };
 
 /** A list some position keys landed in, and the keys written there. */
 type KeyedList = { table: "cards" | "columns"; where: string; args: string[]; written: string[]; id: string };
