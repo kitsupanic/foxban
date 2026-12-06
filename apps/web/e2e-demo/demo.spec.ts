@@ -5,6 +5,9 @@ import { cardIn, columnByTitle, dragCardTo, openCardSection } from "../e2e/helpe
 // Against the built demo (ADR 0132): it opens on the visitor's demo board, a move survives a reload,
 // Start over brings the sample board back, and what needs an instance says so.
 
+/** A real 1x1 PNG, for the image upload the demo refuses. */
+const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", "base64");
+
 test("open the demo, move a card, reload, and start over", async ({ page }) => {
   await page.goto("/login");
   await expect(page).toHaveURL(/\/board\/DEMO$/);
@@ -146,6 +149,10 @@ test("features that need a real instance say so where they live, and the page fi
   const development = dialog.locator("details", { has: page.getByRole("heading", { name: "Development" }) });
   await development.locator("summary").click();
   await expect(development).toContainText(note);
+
+  // An image put in a comment says the same, not that its upload failed.
+  await dialog.getByTestId("comment-image-input").first().setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: PNG_1X1 });
+  await expect(dialog.getByRole("alert").filter({ hasText: note })).toBeVisible();
 
   // Transfer, in the card's actions menu.
   await dialog.getByRole("button", { name: "Card actions" }).click();

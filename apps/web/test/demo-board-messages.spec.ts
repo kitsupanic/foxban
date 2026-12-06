@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { ClientMessage } from "@foxban/shared";
 import { createSampleBoard } from "@foxban/shared/sample-board";
-import { demo, NOW, openDemoBoard as openWithHistory, snapshotOf, type DemoServer } from "./demo-helpers";
+import { demo, LONG_POSITION, NOW, openDemoBoard as openWithHistory, snapshotOf, type DemoServer } from "./demo-helpers";
 
 // Service-free (ADR 0049): every board change a visitor can make, sent to the demo server as the web client sends it
 // (ADR 0132). What comes back is what the BoardDO would send: the echo, its server-only frames, or an error with the
@@ -385,12 +385,11 @@ test.describe("relations and subtasks", () => {
 
 test.describe("rebalance", () => {
   // Past the 40 characters at which the board rewrites the list a key landed in (ADR 0076).
-  const LONG_KEY = `a1${"V".repeat(39)}`;
 
   test("a card dropped with a long key gets its column's cards re-keyed in their order, after a reload too", async () => {
     const { server, reload } = demo();
     const board = await openDemoBoard(server);
-    const move: ClientMessage = { type: "card.move", mutationId: "m-move", id: "sample-card-drag", columnId: "sample-col-doing", position: LONG_KEY };
+    const move: ClientMessage = { type: "card.move", mutationId: "m-move", id: "sample-card-drag", columnId: "sample-col-doing", position: LONG_POSITION };
     const rekeyed = [
       { id: "sample-card-assign", position: "a0" },
       { id: "sample-card-comments", position: "a1" },
@@ -406,8 +405,8 @@ test.describe("rebalance", () => {
   test("a new card's long key is re-keyed after its number, and a column's long key re-keys the columns", async () => {
     const { server } = demo();
     const board = await openDemoBoard(server);
-    expect(board.send(create("card-long", { columnId: "sample-col-done", position: LONG_KEY })).map((frame) => frame.type)).toEqual(["card.create", "card.numbered", "positions.rebalanced"]);
-    const move: ClientMessage = { type: "column.move", mutationId: "m-column", id: "sample-col-todo", position: LONG_KEY };
+    expect(board.send(create("card-long", { columnId: "sample-col-done", position: LONG_POSITION })).map((frame) => frame.type)).toEqual(["card.create", "card.numbered", "positions.rebalanced"]);
+    const move: ClientMessage = { type: "column.move", mutationId: "m-column", id: "sample-col-todo", position: LONG_POSITION };
     expect(board.send(move)).toEqual([
       move,
       {

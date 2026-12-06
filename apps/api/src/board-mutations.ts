@@ -82,9 +82,6 @@ type ApplyResult = {
 
 const NO_LIFECYCLE_CHANGES: ApplyResult = { archivedCards: [], purgedCardIds: [] };
 
-/** The rebalance threshold lives in the protocol, shared with the demo (ADR 0076, 0132). */
-export { REBALANCE_KEY_LENGTH };
-
 /** A list some position keys landed in, and the keys written there. */
 type KeyedList = { table: "cards" | "columns"; where: string; args: string[]; written: string[]; id: string };
 

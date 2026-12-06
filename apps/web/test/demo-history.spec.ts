@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { ActivityDetail, ClientMessage } from "@foxban/shared";
 import { SAMPLE_YOU } from "@foxban/shared/sample-board";
-import { demo, demoBoardId, NOW, openDemoBoard, type DemoServer } from "./demo-helpers";
+import { demo, demoBoardId, LONG_POSITION, NOW, openDemoBoard, type DemoServer } from "./demo-helpers";
 
 // Service-free (ADR 0049): card history in the demo (ADR 0132), sent as `activity.recorded` and read from the card's
 // activity route, after a reload too. What each change records is the shared parity table's
@@ -35,8 +35,7 @@ test("a change is recorded as You, sent after its echo, and read from the card's
 test("a change's history follows its lifecycle frames and comes before a rebalance", async () => {
   const { server } = demo();
   const board = await openDemoBoard(server);
-  const longKey = `a1${"V".repeat(39)}`;
-  const frames = board.send({ type: "card.create", mutationId: "m-1", id: "card-long", columnId: "sample-col-done", title: "Long", position: longKey });
+  const frames = board.send({ type: "card.create", mutationId: "m-1", id: "card-long", columnId: "sample-col-done", title: "Long", position: LONG_POSITION });
   expect(frames.map((frame) => frame.type)).toEqual(["card.create", "card.numbered", "activity.recorded", "positions.rebalanced"]);
 });
 

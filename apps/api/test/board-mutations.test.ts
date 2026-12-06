@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { ClientMessageSchema, REBALANCE_MAX_POSITIONS, ServerMessageSchema } from "@foxban/shared";
+import { ClientMessageSchema, REBALANCE_KEY_LENGTH, REBALANCE_MAX_POSITIONS, ServerMessageSchema } from "@foxban/shared";
 import { describe, expect, it } from "vitest";
 import { generateKeyBetween } from "fractional-indexing";
-import { REBALANCE_KEY_LENGTH, runMutation } from "../src/board-mutations";
+import { runMutation } from "../src/board-mutations";
 import { COMMENT_TIME_TOLERANCE_MS, MutationRefusal, type MutationContext } from "../src/mutation-gate";
 
 /**

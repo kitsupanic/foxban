@@ -37,7 +37,7 @@ import {
 } from "../src/board-api";
 import { PreparedCardTransferBundleSchema } from "../src/board-do";
 import { boardDestination, boardSource, run as runCardTransfer } from "../src/card-transfer";
-import { REBALANCE_KEY_LENGTH } from "../src/board-mutations";
+import { REBALANCE_KEY_LENGTH } from "@foxban/shared";
 import { CARD_ACTIVITY_PAGE_SIZE } from "../src/activity";
 import { BOARD_DESCRIPTION_MAX_BYTES, BOARD_ROW_LIMITS, CARD_COMMENT_LIMIT, COMMENT_TIME_TOLERANCE_MS, ROW_LIMIT_REFUSALS } from "../src/mutation-gate";
 import { pausedD1 } from "./paused-d1";

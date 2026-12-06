@@ -87,20 +87,35 @@ const MOVE_TABS: ClientMessage = { type: "card.move", mutationId: "m-move-2", id
 /** A rename of the first card. */
 const RENAME: ClientMessage = { type: "card.update", mutationId: "m-rename-1", id: "sample-card-drag", title: "Dragged" };
 
-test("a card move is echoed to the sender as its confirmation", async () => {
-  const server = demo().server;
-  const board = await openDemoBoard(server);
-  board.send(MOVE);
-  // Its card history follows (demo-history.spec.ts).
-  expect(board.frames.slice(1)).toEqual([MOVE, expect.objectContaining({ type: "activity.recorded", mutationId: MOVE.mutationId })]);
+test("two tabs that open at once on no saved board share the one saved last, without a reload", async () => {
+  const storage = memoryStorage();
+  const reloads = { count: 0 };
+  const { server: first, reload } = demo({ storage, onBoardReplaced: () => void reloads.count++ });
+  const board = await openDemoBoard(first);
+  // The other tab read no board before the first one's save reached it, and started its own, which won.
+  let read = false;
+  demo({
+    storage: {
+      getItem: (key) => (read ? storage.getItem(key) : ((read = true), null)),
+      setItem: (key, value) => storage.setItem(key, value),
+      removeItem: (key) => storage.removeItem(key),
+    },
+  });
+  expect(board.send(MOVE)[0]).toEqual(MOVE);
+  expect(reloads.count).toBe(0);
+  expect(await cardIn(reload(), "sample-card-drag")).toMatchObject({ columnId: "sample-col-done" });
 });
 
-test("a moved card stays moved for a fresh demo server over the same storage, as after a reload", async () => {
-  const { storage, server } = demo();
-  (await openDemoBoard(server)).send(MOVE);
-
-  const reloaded = createDemoServer({ storage, now: () => NOW + 60_000 });
-  expect(await cardIn(reloaded, "sample-card-drag")).toMatchObject({ columnId: "sample-col-done", position: "a1" });
+test("a tab that changed its board still reloads when another board replaces it", async () => {
+  const storage = memoryStorage();
+  const reloads = { count: 0 };
+  const { server } = demo({ storage, onBoardReplaced: () => void reloads.count++ });
+  const board = await openDemoBoard(server);
+  board.send(MOVE);
+  storage.removeItem(DEMO_STORAGE_KEY);
+  demo({ storage });
+  expect(board.send(MOVE_TABS)).toEqual([{ type: "error", mutationId: MOVE_TABS.mutationId, message: REPLACED }]);
+  expect(reloads.count).toBe(1);
 });
 
 test("a saved board whose comments or history no longer parse is replaced by the sample board", async () => {
@@ -534,21 +549,13 @@ test("a browser that gives no line between tabs keeps the board in memory, since
   expect(storage.getItem(DEMO_STORAGE_KEY)).toBeNull();
 });
 
-test("tabs whose storage refuses every save each run alone: they share no board, so they hear nothing of each other", async () => {
+test("tabs whose storage refuses every save each run alone, still applying changes: they share no board, so they hear nothing of each other", async () => {
   const { tab } = tabs({ storage: { ...memoryStorage(), setItem: () => void blocked() } });
   const [first, second] = [tab(), tab()];
   const watcher = await openDemoBoard(second.server);
-  (await openDemoBoard(first.server)).send(MOVE);
+  expect((await openDemoBoard(first.server)).send(MOVE)[0]).toEqual(MOVE);
   first.server.startOver();
   expect(watcher.frames.slice(1)).toEqual([]);
   expect(second.reloads.count).toBe(0);
 });
 
-test("with storage that refuses every save, the demo still opens and applies changes, without keeping them", async () => {
-  const storage = { ...memoryStorage(), setItem: () => void blocked() };
-  const { server, reload } = demo({ storage });
-  const board = await openDemoBoard(server);
-  expect(board.frames).toEqual([sample.snapshot]);
-  expect(board.send(MOVE)[0]).toEqual(MOVE);
-  expect(await snapshotOf(reload())).toEqual(sample.snapshot);
-});

@@ -1,8 +1,11 @@
-import { ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
+import { REBALANCE_KEY_LENGTH, ServerMessageSchema, type ClientMessage, type ServerMessage } from "@foxban/shared";
 import { createDemoServer } from "../src/demo/server";
 import { demoBoardStore, memoryStorage, sampleDemoBoard, type DemoBoard, type DemoStorage, type SavedBoard } from "../src/demo/storage";
 import type { DemoChannel } from "../src/demo/tabs";
 import { parityCard, parityComment, type ParityBoard } from "../../../packages/shared/test/parity-board";
+
+/** A position key one character past the rebalance threshold: a change that writes it rewrites its list. */
+export const LONG_POSITION = `a1${"V".repeat(REBALANCE_KEY_LENGTH - 1)}`;
 
 /** Drives the demo server (ADR 0132) the way the web client does: socket messages and REST requests in, frames and answers out. */
 
