@@ -1062,6 +1062,47 @@ describe("the caps of 100 key-naming pull requests and branches", () => {
     expect(fake.branchReads).toEqual(expect.arrayContaining([...fake.branches.map((branch) => branch.name), ...Array.from({ length: 30 }, (_, index) => `stale-${index}`)]));
     expect((await branchNames(board)).length).toBeGreaterThan(0);
   });
+
+  // A drain a webhook delivery starts shares its invocation: the calls the delivery made count toward the same 50.
+  it("counts the GitHub calls its invocation made before it, so a webhook's drain stays under 50 too", async () => {
+    const board = await newBoard(1);
+    await connect();
+    fake.branches = Array.from({ length: 60 }, (_, index) => ({ name: `${board.key}-1-w${String(index).padStart(2, "0")}`, sha: "4".repeat(40) }));
+    const inner = globalThis.fetch;
+    const BEFORE = 30;
+    let outbound = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin === API && ++outbound > 50) throw new Error("Too many subrequests.");
+      return inner(input, init);
+    }) as typeof fetch;
+    await enqueueBackfill(env, [REPO_ID]);
+    const attempts = async () => (await env.DB.prepare("SELECT attempts FROM github_backfill_queue").first<{ attempts: number }>())?.attempts ?? 0;
+
+    // Too few calls left for even the token and the repo read: no GitHub call, and the repo waits untouched.
+    outbound = 0;
+    await drainBackfill(env, OPS_CEILING, undefined, 38);
+    expect(outbound).toBe(0);
+    expect(await env.DB.prepare("SELECT attempts, run_after AS at FROM github_backfill_queue").first()).toEqual({ attempts: 0, at: 0 });
+
+    // Drains that share an invocation never pass 50 or charge an attempt. A resumed branch phase needs its 30 name pages
+    // to fit, so it waits for a drain with its own invocation (the cron's), which finishes the repo.
+    const queued = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM github_backfill_queue").first<{ n: number }>())!.n;
+    for (let drain = 0; drain < 3; drain++) {
+      outbound = BEFORE;
+      await drainBackfill(env, OPS_CEILING, undefined, BEFORE);
+      expect(outbound).toBeLessThanOrEqual(50);
+      expect(outbound).toBeGreaterThan(BEFORE);
+      expect(await attempts()).toBe(0);
+    }
+    for (let drains = 0; drains < 10 && (await queued()) > 0; drains++) {
+      outbound = 0;
+      await drainBackfill(env);
+      expect(await attempts()).toBe(0);
+    }
+    expect(await queued()).toBe(0);
+    expect(fake.branchReads).toEqual(expect.arrayContaining(fake.branches.map((branch) => branch.name)));
+  });
 });
 
 describe("the backfill's installation token", () => {

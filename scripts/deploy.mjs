@@ -127,6 +127,18 @@ export function buildConfig(base, env, d1Id) {
   return cfg;
 }
 
+/**
+ * Creates the R2 bucket only when `wrangler r2 bucket info` cannot find it, so a redeploy does
+ * not print wrangler's "bucket already exists" error. `quiet` runs wrangler without echoing its
+ * output; `loud` echoes it. True when the bucket exists afterwards.
+ */
+export function ensureBucket(bucket, quiet, loud) {
+  if (quiet(["r2", "bucket", "info", bucket]).status === 0) return true;
+  // `info` also fails on a network or auth error, so a create that races an existing bucket still passes.
+  const r = loud(["r2", "bucket", "create", bucket]);
+  return r.status === 0 || /already exists/i.test(`${r.stdout}${r.stderr}`);
+}
+
 function fail(message) {
   console.error(`deploy: ${message}`);
   process.exit(1);
@@ -199,8 +211,13 @@ function main() {
     must(wrangler(["d1", "create", d1Name]), "d1 create");
     d1Id = findD1() || fail(`D1 database ${d1Name} not found after creating it`);
   }
-  const r2 = wrangler(["r2", "bucket", "create", bucket]);
-  if (r2.status !== 0 && !/already exists/i.test(`${r2.stdout}${r2.stderr}`)) fail("r2 bucket create failed");
+  // `info` is run quietly: on a first deploy its "not found" error is the expected answer.
+  const quiet = (args) => {
+    console.log(`> wrangler ${args.join(" ")}`);
+    if (dryRun) return { status: 1, stdout: "", stderr: "" };
+    return spawnSync("pnpm", ["exec", "wrangler", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+  };
+  if (!ensureBucket(bucket, quiet, wrangler)) fail("r2 bucket create failed");
 
   const cfg = buildConfig(base, env, d1Id);
   const generated = join(root, GENERATED);

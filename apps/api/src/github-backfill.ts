@@ -345,13 +345,20 @@ async function afterFailure(env: Env, claimed: { repoId: number; attempts: numbe
  */
 const REPOS_PER_DRAIN = 4;
 
-/** Runs due repos from the queue until it is empty or this invocation's budget is spent. Never throws. */
-export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = BYTE_BUDGET): Promise<void> {
+/**
+ * Runs due repos from the queue until it is empty or this invocation's budget is spent. Never throws.
+ * `githubUsed` is how many GitHub calls this invocation made before the drain (a webhook delivery's): they share the
+ * free plan's 50 outbound subrequests, so they count toward GITHUB_CALLS and the subrequest budget. A drain that starts
+ * with calls spent runs no repo as its first (`fresh`), so a repo that does not fit what is left waits, attempt refunded.
+ */
+export async function drainBackfill(env: Env, ceiling = OPS_CEILING, byteCap = BYTE_BUDGET, githubUsed = 0): Promise<void> {
+  // Not even a token and the repo read would fit: leave the queue to the cron's own invocation.
+  if (githubUsed >= GITHUB_CALLS - 2) return;
   try {
     const app = await loadInstanceGitHubApp(env);
     if (!app) return;
     const started = Date.now();
-    const budget: Budget = { ops: 0, ceiling, bytes: 0, byteCap, github: 0, started };
+    const budget: Budget = { ops: githubUsed, ceiling, bytes: 0, byteCap, github: githubUsed, started };
     for (let claims = 0; claims < REPOS_PER_DRAIN && Date.now() - started < TIME_BUDGET_MS && budget.ops < OPS_BUDGET && budget.bytes < byteCap && budget.github < GITHUB_CALLS - 2; claims++) {
       const claimed = await claim(env, Date.now());
       if (claimed === null) return;
