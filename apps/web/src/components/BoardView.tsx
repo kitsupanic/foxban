@@ -26,6 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { useBoardCommands } from "../lib/board-commands";
 import { cardDropPeers, resolveCardDrop, type CardDrop } from "../lib/card-drop";
+import { dragAnnouncements, dragInstructions } from "../lib/drag-announcements";
 import { Link, getRouteApi, useBlocker, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Member } from "../lib/api";
@@ -458,6 +459,11 @@ export function BoardView({
   const keyboardColumnTargetRef = useRef<string | null>(null);
   const keyboardCardTargetRef = useRef<string | null>(null);
   const pointerDropSideRef = useRef<"before" | "after" | undefined>(undefined);
+  // Stable identity: dnd-kit re-subscribes its live region when this object changes.
+  const dragAccessibility = useMemo(() => ({
+    announcements: dragAnnouncements(() => ({ state: stateRef.current, side: pointerDropSideRef.current })),
+    screenReaderInstructions: dragInstructions,
+  }), []);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [dropHint, setDropHint] = useState<CardDrop["hint"]>(null);
   const activeCardIds = useMemo(
@@ -1702,6 +1708,7 @@ export function BoardView({
           ) : (
             <DndContext
               sensors={sensors}
+              accessibility={dragAccessibility}
               collisionDetection={(args) => {
                 const point = args.pointerCoordinates;
                 const canvas = canvasRef.current?.getBoundingClientRect();
