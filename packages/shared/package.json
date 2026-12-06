@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./sample-board": "./src/sample-board.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

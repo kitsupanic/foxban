@@ -91,3 +91,4 @@ When a decision is made or reversed, add a new numbered file. A fully superseded
 - [0129 — Password attempts are counted per account in D1 before the check, so the account cap is global](0129-global-failed-login-counter.md) (extends 0011)
 - [0130 — A manager seat survives a demotion; a board move never leaves one with an admin of the destination](0130-manager-seats-survive-demotion.md) (reverses the demotion clause of the manager-seat rule)
 - [0131 — The reconnect breaker waits out a 30-second window](0131-reconnect-breaker-time-window.md) (amends 0045)
+- [0132 — The demo runs entirely in the visitor's browser](0132-browser-only-demo.md) (exception to the BoardDO rule and to 0063 for the README demo link)

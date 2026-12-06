@@ -1,10 +1,12 @@
 node_modules/
 dist/
+dist-demo/
 .wrangler/
 worker-configuration.d.ts
 playwright-report/
 test-results/
 test-results-logic/
+test-results-demo/
 graphify-out/
 .DS_Store
 # Playwright CLI output (may contain credentials)

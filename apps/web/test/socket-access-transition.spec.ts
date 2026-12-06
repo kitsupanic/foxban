@@ -157,7 +157,7 @@ test("an access transition no read confirms shows the ordinary reconnecting stat
   await unmount();
 });
 
-const goOnline = () => act(async () => void g.dispatchEvent(new Event("online")));
+const goOnline = () => act(async () => void (g.dispatchEvent as EventTarget["dispatchEvent"])(new Event("online")));
 const becomeVisible = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
 
 test("coming online during a pending retry connects at once and keeps the run of failures", async () => {

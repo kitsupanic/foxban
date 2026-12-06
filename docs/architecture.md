@@ -18,6 +18,8 @@ React SPA ──REST (Hono RPC)──▶ Worker (Hono) ──▶ D1 (users, auth
 
 The SPA talks REST (Hono RPC) for auth and the board list, and opens one WebSocket per board for live state. The Worker routes `GET /boards/:id/ws` to the board's Durable Object via `idFromName(boardId)`. There is exactly one `BoardDO` per board; it owns all board state and all live connections to that board.
 
+The one exception is the demo build, whose board lives in the visitor's browser and never reaches a BoardDO: see [The demo build](architecture/web.md#the-demo-build) and [ADR 0132](decisions/0132-browser-only-demo.md).
+
 ## Repo layout (monorepo)
 
 ```

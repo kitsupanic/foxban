@@ -2,14 +2,19 @@
   "name": "foxban",
   "private": true,
   "packageManager": "pnpm@11.24.0",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.18" },
   "scripts": {
     "dev:api": "pnpm --filter @foxban/api dev",
     "dev:web": "pnpm --filter @foxban/web dev",
+    "seed": "node scripts/seed.mjs",
     "build": "pnpm --filter @foxban/web build",
+    "dev:demo": "pnpm --filter @foxban/web dev:demo",
+    "build:demo": "pnpm --filter @foxban/web build:demo",
+    "test:demo": "pnpm --filter @foxban/web test:demo",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test && node --test scripts/*.test.mjs",
     "deploy": "node scripts/deploy.mjs",
+    "deploy:demo": "node scripts/deploy-demo.mjs",
     "deploy:button": "pnpm build && wrangler d1 migrations apply DB --remote && wrangler deploy"
   },
   "devDependencies": {

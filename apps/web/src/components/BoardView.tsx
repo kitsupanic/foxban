@@ -1372,7 +1372,7 @@ export function BoardView({
   }
   if (handshakeFailed && !state) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-2 bg-background text-foreground">
+      <div className="flex h-[var(--app-viewport,100vh)] flex-col items-center justify-center gap-2 bg-background text-foreground">
         <p className="text-sm text-foreground">Could not connect.</p>
         <Button
           type="button"

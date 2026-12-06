@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
-import { defineConfig, type Plugin } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { INSTANCE_PATHS, instancePathPattern, SOCKET_PATHS } from "./src/lib/instance-paths";
 
 const apiPort = Number(process.env.API_PORT ?? 8787);
 if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("API_PORT must be a valid TCP port");
@@ -35,25 +37,62 @@ function foxbanBuildIdPlugin(id: string): Plugin {
   };
 }
 
-export default defineConfig({
+// Forward slashes, as Vite resolves ids, so the swap below also matches on Windows.
+const source = (path: string) => normalizePath(fileURLToPath(new URL(`./src/${path}`, import.meta.url)));
+
+/**
+ * `vite --mode demo` (ADR 0132): the typed API client, the socket factory and the demo shell resolve to
+ * their in-browser versions under `src/demo/`, so only the demo build contains them. Matched on the
+ * resolved file, so every import path of a module is swapped; the demo modules' own type-only imports
+ * of the originals are erased before resolution.
+ */
+function demoModulesPlugin(): Plugin {
+  const swaps = new Map([
+    [source("lib/api.ts"), source("demo/api.ts")],
+    [source("lib/socket-factory.ts"), source("demo/socket-factory.ts")],
+    [source("lib/demo-shell.ts"), source("demo/shell.tsx")],
+  ]);
+  return {
+    name: "foxban-demo-modules",
+    enforce: "pre",
+    async resolveId(id, importer, options) {
+      const resolved = await this.resolve(id, importer, { ...options, skipSelf: true });
+      return (resolved && swaps.get(resolved.id)) ?? null;
+    },
+  };
+}
+
+/**
+ * The instance build (ADR 0132): any module of the demo, or the sample board it starts from, failing the build when
+ * imported. Exact where `check-no-demo.mjs`, run after it, only looks for marker strings.
+ */
+function noDemoModulesPlugin(): Plugin {
+  const demoDir = source("demo/");
+  return {
+    name: "foxban-no-demo-modules",
+    load(id) {
+      const file = normalizePath(id.split("?")[0]!);
+      if (file.startsWith(demoDir) || file.endsWith("/packages/shared/src/sample-board.ts")) {
+        this.error(`${file} is demo code and must not be imported outside the demo build (ADR 0132).`);
+      }
+      return null;
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   define: {
     __FOXBAN_BUILD_ID__: JSON.stringify(buildId),
   },
-  plugins: [foxbanBuildIdPlugin(buildId), react(), tailwindcss()],
+  plugins: [foxbanBuildIdPlugin(buildId), ...(mode === "demo" ? [demoModulesPlugin()] : [noDemoModulesPlugin()]), react(), tailwindcss()],
+  // The demo's static files, kept apart from the instance's `dist`.
+  build: mode === "demo" ? { outDir: "dist-demo" } : {},
   server: {
     port: Number(process.env.VITE_PORT ?? 5173),
-    proxy: {
-      "/boards": { target: apiOrigin, ws: true, changeOrigin: true },
-      "/presence": { target: apiOrigin, ws: true, changeOrigin: true },
-      "/auth": { target: apiOrigin, changeOrigin: true },
-      "/me": { target: apiOrigin, changeOrigin: true },
-      "^/mcp(?:/|$)": { target: apiOrigin, changeOrigin: true },
-      "/users": { target: apiOrigin, changeOrigin: true },
-      "/invites": { target: apiOrigin, changeOrigin: true },
-      "/github-app": { target: apiOrigin, changeOrigin: true },
-      "/workspaces": { target: apiOrigin, changeOrigin: true },
-      "/access-changes": { target: apiOrigin, changeOrigin: true },
-    },
+    // The demo has no instance behind it: nothing is proxied.
+    proxy: mode === "demo" ? undefined : Object.fromEntries(
+      INSTANCE_PATHS.map((segment) => [instancePathPattern(segment), { target: apiOrigin, ws: SOCKET_PATHS.includes(segment), changeOrigin: true }]),
+    ),
   },
-});
+}));
 

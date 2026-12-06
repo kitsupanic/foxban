@@ -4002,14 +4002,9 @@ export class BoardDO extends DurableObject<Env> {
         result.restoredCard,
       );
     } catch (error) {
-      // A rejected write must not be broadcast: peers only receive committed mutations. A create whose id is
-      // already taken (a retry of one that landed) is a plain refusal, not SQLite's constraint text.
+      // A rejected write must not be broadcast: peers only receive committed mutations.
       const detail = error instanceof Error ? error.message : "could not apply the mutation";
-      this.sendDirective(ws, {
-        type: "error",
-        mutationId: parsed.data.mutationId,
-        message: detail.includes("UNIQUE constraint failed") ? "That item already exists." : detail,
-      });
+      this.sendDirective(ws, { type: "error", mutationId: parsed.data.mutationId, message: socketRefusalMessage(detail) });
       return;
     }
     if (queuesCleanup) this.ctx.waitUntil(this.drainAttachmentCleanup());
@@ -4169,6 +4164,14 @@ function closeForResync(ws: WebSocket): void {
   } catch {
     // Already closing.
   }
+}
+
+/**
+ * What the socket tells the sender of a mutation the pipeline threw on. A create whose id is already taken (a retry of
+ * one that landed) is a plain refusal, not SQLite's constraint text.
+ */
+export function socketRefusalMessage(detail: string): string {
+  return detail.includes("UNIQUE constraint failed") ? "That item already exists." : detail;
 }
 
 /** Best-effort `mutationId` recovery so the sender can drop the right pending mutation. */

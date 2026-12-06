@@ -15,6 +15,8 @@ foxban is a Kanban board that you run on your own Cloudflare account. When a tea
 
 ![A foxban board called Launch week with four columns: To do, Doing, Review and Done. Each card shows its type, key and priority.](docs/images/screenshot.webp)
 
+**[Try the demo](https://demo.foxban.app).** It runs in your browser, with no account. Your changes stay in your browser, and nobody else sees them.
+
 ## What you get
 
 - Boards with columns and cards. You drag cards to move them.
@@ -28,7 +30,7 @@ foxban is a Kanban board that you run on your own Cloudflare account. When a tea
 
 - A Cloudflare account. The free plan works. One catch: someone who keeps guessing passwords from a few networks can use up its daily database writes, and then nobody can sign in until midnight UTC.
 - R2 turned on in that account. R2 is free for small use, but Cloudflare asks you to add a payment method and start a $0 R2 plan first.
-- To deploy from your own computer, you also need [Node.js](https://nodejs.org) 22 or newer and [pnpm](https://pnpm.io).
+- To deploy from your own computer, you also need [Node.js](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io).
 
 ## Pick how to deploy
 
@@ -184,11 +186,24 @@ Each update can change the database. You do not need to do anything for that. Ev
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md).
 - Run it on your computer with `pnpm dev:api` and `pnpm dev:web`.
+- Want a board with cards on it? While `pnpm dev:api` runs, `FOXBAN_SEED_PASSWORD=<a password> pnpm seed` loads the sample board through the API. The first run creates a local admin account with that password. To use your own local account, set `FOXBAN_SEED_EMAIL` too.
 - Check your work with `pnpm typecheck` and `pnpm test`.
+- Want to try the demo on your computer? Run `pnpm dev:demo`. `pnpm test:demo` runs its smoke test.
+- [Deploying the demo](#deploying-the-demo) is for maintainers.
 - [docs/architecture.md](docs/architecture.md) shows how foxban works.
 - [docs/decisions/](docs/decisions/) says why it works that way.
 - [AGENTS.md](AGENTS.md) has the rules for coding agents, and they help people too.
 - Found a security bug? Read [SECURITY.md](SECURITY.md).
+
+### Deploying the demo
+
+The demo is a static build with no server behind it, deployed as a Worker that only serves files. A maintainer deploys it from their own machine; there is no CI (ADR 0070).
+
+1. Sign in to Cloudflare once with `pnpm exec wrangler login`, or set `CLOUDFLARE_API_TOKEN` to a token that can edit Workers scripts and routes and read zones. Set `CLOUDFLARE_ACCOUNT_ID` too if you can see more than one account.
+2. Run `pnpm test:demo` to check the demo works.
+3. Run `DEMO_DOMAIN=demo.example.com pnpm run deploy:demo`. The domain must be on your Cloudflare account. Without `DEMO_DOMAIN` nothing deploys.
+
+To try a deploy without uploading, add `-- --dry-run`.
 
 ## License
 

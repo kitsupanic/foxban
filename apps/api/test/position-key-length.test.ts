@@ -1,8 +1,8 @@
-import { ClientMessageSchema, ServerMessageSchema } from "@foxban/shared";
+import { ClientMessageSchema, REBALANCE_KEY_LENGTH, ServerMessageSchema } from "@foxban/shared";
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readCardActivityPage } from "../src/activity";
-import { REBALANCE_KEY_LENGTH, runMutation } from "../src/board-mutations";
+import { runMutation } from "../src/board-mutations";
 import { boardDestination, boardSource, run } from "../src/card-transfer";
 import { INTERNAL_BOARD_ID_HEADER, INTERNAL_CAN_MANAGE_COLUMNS_HEADER, INTERNAL_USER_ID_HEADER } from "../src/internal-headers";
 import { stub } from "./http-kit";

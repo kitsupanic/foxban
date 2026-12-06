@@ -4,7 +4,7 @@ Thanks for helping. Small, focused pull requests are easiest to review.
 
 ## Set up
 
-You need Node.js 22 or newer and [pnpm](https://pnpm.io).
+You need Node.js 22.18 or newer and [pnpm](https://pnpm.io).
 
 ```bash
 pnpm install
@@ -28,7 +28,7 @@ See [docs/testing.md](docs/testing.md) for what each layer covers.
   They apply to people too: board state lives only in the board's Durable Object, never in D1.
 - A choice that is hard to undo gets an ADR in [docs/decisions/](docs/decisions/).
 - Project words are defined in [GLOSSARY.md](GLOSSARY.md).
-- Never commit instance values (emails, domains, Cloudflare ids). See ADR 0063.
+- Never commit instance values (emails, domains, Cloudflare ids). See ADR 0063. (Except the README demo link, ADR 0132.)
 
 ## Security bugs
 

@@ -96,7 +96,7 @@ local application stack. Full validation is root `pnpm test` **plus** the manual
 
 ## Deploy
 
-There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, and `pnpm --filter @foxban/web test:e2e` for UI changes. Deploy with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button.
+There is no CI or deploy workflow for now (ADR 0070). Before you open a pull request, run `pnpm typecheck` and `pnpm test` yourself, `pnpm --filter @foxban/web test:e2e` for UI changes, and `pnpm test:demo` for changes the demo could feel (ADR 0132). The normal build fails on any import of demo code (a Vite plugin) and when its output contains the demo's markers, and `build:demo` fails when the demo build lacks it (`apps/web/scripts/check-no-demo.mjs`), so `pnpm build`, `pnpm run deploy` and `pnpm run deploy:demo` all check it. Deploy an instance with `pnpm run deploy` (`scripts/deploy.mjs`) or the Deploy to Cloudflare button. A maintainer deploys the demo from their machine with `DEMO_DOMAIN=… pnpm run deploy:demo` (`scripts/deploy-demo.mjs`).
 
 ## Playwright lanes
 
@@ -112,6 +112,30 @@ pnpm --filter @foxban/web run test:e2e:focus boards.spec.ts
 to Playwright through `apps/web/e2e/run-focused.mjs`, so pass files and
 `--grep` filters directly, with no extra `--` separator. Paths are resolved from
 `apps/web`.
+
+The demo build ([ADR 0132](decisions/0132-browser-only-demo.md)) has its own lane, with no
+instance, database or GitHub stub behind it:
+
+```bash
+pnpm test:demo                                 # builds the demo, serves it, runs apps/web/e2e-demo/
+```
+
+`test:demo` runs `apps/web/playwright.demo.config.ts` (`DEMO_PORT`, default 4174)
+over `apps/web/e2e-demo/`. It starts nothing but `vite preview`, so it takes no E2E lock.
+
+The demo's copy of the board's mutation rules (`apps/web/src/demo/board-mutations.ts`) is held to the server's by one
+table of accept/refuse cases, `packages/shared/test/mutation-parity.ts`, run by both `apps/api/test/mutation-parity.test.ts`
+(the mutation pipeline) and `apps/web/test/mutation-parity.spec.ts` (the demo server). Both check each case's answer,
+its refusal's wording when it names one, and the rows it names after an accepted change; the demo suite also fails
+when a client message type has no case. Add a case when a rule is added. A case marked `knownMismatch` records a demo
+answer known to be wrong: the demo suite asserts that answer until it is fixed. The demo's card history
+(`apps/web/src/demo/card-history.ts`) is held to the server's the same way, by `packages/shared/test/history-parity.ts`
+and its two runners, `history-parity.test.ts` and `history-parity.spec.ts`.
+
+The table leaves out what the demo deliberately does not keep: the comment clock (ADR 0077), the size and row bounds
+(board descriptions, rows per table, comments per card), transfer locks, and the column-manager check (the demo's
+visitor manages the board). It also leaves out an assignee's board membership, which the server checks outside the
+mutation pipeline, so the API suite cannot run it.
 
 Internal diagnostics are direct Node invocations, not package scripts:
 
