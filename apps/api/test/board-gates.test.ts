@@ -22,7 +22,7 @@ beforeAll(async () => {
  * What each gate class of the BoardDO's internal API promises (`board-api.ts`), proved
  * once per class through one representative route: whether a deleted board or a frozen
  * one still answers it, what identity it asks for, and whether the actor is admitted.
- * The routes' own behaviour is the business of board-do.test.ts.
+ * The routes' own behaviour is the business of the board-do*.test.ts suites.
  */
 
 const OWNER = "gate-owner";
