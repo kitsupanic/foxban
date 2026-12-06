@@ -23,8 +23,8 @@ export function seed(sql: SqlStorage, board: ParityBoard): void {
   }
   for (const comment of board.comments.map(parityComment)) {
     sql.exec(
-      "INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)",
-      comment.id, comment.cardId, comment.authorId, comment.parentCommentId, Number(comment.deleted), comment.body,
+      "INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      comment.id, comment.cardId, comment.authorId, comment.parentCommentId, Number(comment.deleted), comment.body, comment.createdAt, comment.createdAt,
     );
   }
   for (const label of board.labels) sql.exec("INSERT INTO labels(id, name, color) VALUES (?, ?, ?)", label.id, label.name, label.color);

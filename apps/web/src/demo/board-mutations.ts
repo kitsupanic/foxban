@@ -176,6 +176,8 @@ export function ruleOn(board: DemoBoard, msg: ClientMessage, now: number): Rulin
         addsTo(state, msg.cardId) ??
         // A reply answers a root comment of the same card: threads are one level.
         refuseIf(msg.parentCommentId !== null && (parent?.cardId !== msg.cardId || parent.parentCommentId !== null), "Reply target is unavailable.") ??
+        // Strictly later, so (createdAt, id) order always puts a reply after its parent.
+        refuseIf(parent !== undefined && msg.createdAt <= parent.createdAt, "Reply must be newer than the comment it answers. Check your device clock.") ??
         refuseIf(taken(state.comments, msg.id), ALREADY_EXISTS) ??
         ACCEPTED
       );

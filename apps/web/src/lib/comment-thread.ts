@@ -153,17 +153,21 @@ export function createCommentThread(scope: AuthoredScope, env: CommentThreadEnv)
 
   // `authorId` and the timestamps ride the wire: the DO is identity-blind and
   // rebroadcasts frames verbatim, so a server stamp would not reach peers until
-  // their next snapshot.
-  const createMessage = (mutationId: string, { entityId, authorId, parentCommentId, body }: CommentSent): ClientMessage => ({
-    type: "comment.create",
-    mutationId,
-    id: entityId,
-    cardId: env.cardId(),
-    authorId,
-    parentCommentId,
-    body,
-    createdAt: Date.now(),
-  });
+  // their next snapshot. A reply is stamped after its parent even when this clock runs behind the
+  // parent's, as the server requires: (createdAt, id) order must put it after the parent.
+  const createMessage = (mutationId: string, { entityId, authorId, parentCommentId, body }: CommentSent): ClientMessage => {
+    const parent = parentCommentId === null ? undefined : env.comments().find((c) => c.id === parentCommentId);
+    return {
+      type: "comment.create",
+      mutationId,
+      id: entityId,
+      cardId: env.cardId(),
+      authorId,
+      parentCommentId,
+      body,
+      createdAt: Math.max(Date.now(), parent ? parent.createdAt + 1 : 0),
+    };
+  };
   const commentOp = scope.operation<CommentSent>({
     build: createMessage,
     onAccepted: ({ rawDraft }) => {
