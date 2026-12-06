@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { ClientMessageSchema } from "@foxban/shared";
 import { createDemoServer } from "../src/demo/server";
-import { demoBoardStore, saveDemoBoard, type DemoBoard } from "../src/demo/storage";
-import { demoBoardFrom, memoryStorage, openDemoBoard } from "./demo-helpers";
+import { demoBoardStore, type DemoBoard } from "../src/demo/storage";
+import { demoBoardFrom, memoryStorage, openDemoBoard, saveDemoBoard } from "./demo-helpers";
 import {
   PARITY_BOARD,
   PARITY_CASES,

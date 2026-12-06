@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createDemoServer } from "../src/demo/server";
-import { saveDemoBoard } from "../src/demo/storage";
-import { demoBoardFrom, memoryStorage, openDemoBoard } from "./demo-helpers";
+import { demoBoardFrom, memoryStorage, openDemoBoard, saveDemoBoard } from "./demo-helpers";
 import { ActivityDetailSchema, ClientMessageSchema } from "../../../packages/shared/src/protocol";
 import { HISTORY_BOARD, HISTORY_CASES, HISTORY_NOW, UNCOVERED_HISTORY_MESSAGE_TYPES } from "../../../packages/shared/test/history-parity";
 

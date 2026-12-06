@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { demoBoardStore, memoryStorage, sampleDemoBoard, saveDemoBoard } from "../src/demo/storage";
-import { NOW } from "./demo-helpers";
+import { demoBoardStore, memoryStorage, sampleDemoBoard } from "../src/demo/storage";
+import { NOW, saveDemoBoard } from "./demo-helpers";
 
 // Service-free (ADR 0049): the demo board as one tab reads and saves it in the visitor's storage (ADR 0132).
 

@@ -2,7 +2,6 @@ import { expect, test } from "@playwright/test";
 import { generateKeyBetween } from "fractional-indexing";
 import { CommentSchema, SnapshotSchema } from "@foxban/shared";
 import { createSampleBoard, SAMPLE_PEOPLE, SAMPLE_YOU } from "@foxban/shared/sample-board";
-import type { Member } from "../src/lib/api";
 
 const NOW = Date.UTC(2026, 11, 5, 9, 0, 0);
 const board = createSampleBoard(NOW);
@@ -42,16 +41,6 @@ test("its people are You plus two made-up teammates, usable as board members", (
   expect(SAMPLE_YOU.name).toBe("You");
   expect(new Set(SAMPLE_PEOPLE.map((person) => person.id)).size).toBe(3);
   for (const person of SAMPLE_PEOPLE) expect(person.email).toMatch(/@example\.com$/);
-  // The demo's members route answers in the web app's member shape.
-  const members: Member[] = SAMPLE_PEOPLE.map((person) => ({
-    ...person,
-    githubLogin: null,
-    avatarVersion: null,
-    isAdmin: false,
-    explicitRole: "member",
-    workspaceRole: null,
-  }));
-  expect(members).toHaveLength(3);
 
   const ids = new Set(SAMPLE_PEOPLE.map((person) => person.id));
   for (const card of board.snapshot.cards) if (card.assigneeId) expect(ids.has(card.assigneeId)).toBe(true);
