@@ -1061,7 +1061,7 @@ async function commitOrAbort(
   const evaluation = await evaluateCommit(env, op, payload);
   if (!evaluation.ok) {
     // An abort that did not land leaves the attempt open: report retry, or the release below unfences a live attempt.
-    return (await abortOperation(env, op, participants, evaluation.reason)) ? "aborted" : "retry";
+    return (await abortOperation(env, op, evaluation.reason)) ? "aborted" : "retry";
   }
   try {
     await env.DB.batch(
@@ -1071,14 +1071,13 @@ async function commitOrAbort(
   } catch (error) {
     const retryEvaluation = await evaluateCommit(env, op, payload);
     if (retryEvaluation.ok) throw error;
-    return (await abortOperation(env, op, participants, retryEvaluation.reason)) ? "aborted" : "retry";
+    return (await abortOperation(env, op, retryEvaluation.reason)) ? "aborted" : "retry";
   }
 }
 
 async function abortOperation(
   env: Env,
   op: OperationRow,
-  participants: ParticipantRow[],
   reason: string,
 ): Promise<boolean> {
   const now = Date.now();
@@ -1087,13 +1086,18 @@ async function abortOperation(
       `UPDATE access_change_operations SET phase='aborted',outcome='aborted',result_json=?,updated_at=?
         WHERE id=? AND phase='preparing' AND effect_started=0`,
     ).bind(JSON.stringify(reason), now, op.id),
-    ...participants.map((participant) =>
-      // The reserved generation is consumed without a policy change, so the
-      // release and every later handshake agree on the same fresh generation.
-      env.DB.prepare(
-        `UPDATE boards SET access_version=? WHERE id=? AND access_version=? AND pending_access_operation_id=?`,
-      ).bind(participant.nextVersion, participant.boardId, participant.expectedVersion, op.id),
-    ),
+    // The reserved generation is consumed without a policy change, so the release and every later
+    // handshake agree on the same fresh generation. One set-based statement, like the commit's bump,
+    // so a workspace with many boards stays a small batch.
+    env.DB.prepare(
+      `UPDATE boards SET access_version=(
+          SELECT p.next_version FROM access_change_boards p
+           WHERE p.operation_id=? AND p.board_id=boards.id)
+        WHERE pending_access_operation_id=?
+          AND EXISTS(SELECT 1 FROM access_change_boards p
+                      WHERE p.operation_id=? AND p.board_id=boards.id
+                        AND boards.access_version=p.expected_version)`,
+    ).bind(op.id, op.id, op.id),
     assertion(env, `(SELECT phase FROM access_change_operations WHERE id=? )='aborted'`, [op.id]),
   ];
   try {
@@ -1113,7 +1117,7 @@ async function stageBoardDeletion(
   const evaluation = await evaluateCommit(env, op, payload);
   if (!evaluation.ok) {
     const participants = await loadParticipants(env, op.id);
-    return (await abortOperation(env, op, participants, evaluation.reason)) ? "aborted" : "retry";
+    return (await abortOperation(env, op, evaluation.reason)) ? "aborted" : "retry";
   }
   try {
     await env.DB.batch([
@@ -1364,7 +1368,7 @@ async function driveOperation(
     const payload = parsePayload(op);
     if (!payload) {
       const participants = await loadParticipants(env, op.id);
-      if (!(await abortOperation(env, op, participants, ACCESS_CHANGE_ABORT.invalidPayload)))
+      if (!(await abortOperation(env, op, ACCESS_CHANGE_ABORT.invalidPayload)))
         return pendingOf("preparing", op.id);
       phase = "aborted";
     } else if (op.kind === "board-delete" && op.effectStarted === 1) {
