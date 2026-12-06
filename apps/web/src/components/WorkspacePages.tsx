@@ -366,6 +366,15 @@ const leavesInviteUsable = (error: unknown): error is AccessRequestError =>
 const workspaceErrorText = (error: string) =>
   error === "access change conflict" ? "A change to this workspace's access is still being applied. Try again in a moment." : error;
 
+/**
+ * Why creating an invite link failed. A 4xx was refused before anything was made, so the server's reason
+ * (such as the open-link cap) is shown; a lost answer or a 5xx may still have created one.
+ */
+export const inviteCreateErrorText = (error: unknown) =>
+  error instanceof AccessRequestError && error.status >= 400 && error.status < 500
+    ? workspaceErrorText(error.message)
+    : "The invitation may have been created. Refresh the list and revoke unexpected metadata before trying again.";
+
 /** A workspace has nothing left to lose but its members and links, so confirming is one click, with Cancel focused. */
 function DeleteWorkspaceDialog({ workspaceName, isPending, error, onCancel, onConfirm }: { workspaceName: string; isPending: boolean; error: string | null; onCancel: () => void; onConfirm: () => void }) {
   const titleId = useId();
@@ -396,7 +405,7 @@ function WorkspaceInvites({ workspaceId, enabled }: { workspaceId: string; enabl
   useEffect(() => {
     setCopyResult(null);
   }, [issued]);
-  const create = useMutation({ mutationFn: () => workspaceRequest<{ invite: WorkspaceInvite; token: string }>(`/workspaces/${encodeURIComponent(workspaceId)}/invites`, "POST", { role }), onSuccess: async (result) => { setIssued({ workspaceId, ...result }); await queryClient.cancelQueries({ queryKey: ["workspace-invites", workspaceId] }); await queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
+  const create = useMutation({ mutationFn: () => workspaceRequest<{ invite: WorkspaceInvite; token: string }>(`/workspaces/${encodeURIComponent(workspaceId)}/invites`, "POST", { role }), onError: () => { void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); }, onSuccess: async (result) => { setIssued({ workspaceId, ...result }); await queryClient.cancelQueries({ queryKey: ["workspace-invites", workspaceId] }); await queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
   const revoke = useMutation({ mutationFn: (id: string) => workspaceRequest(`/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(id)}`, "DELETE"), onSuccess: (_result, id) => { setIssued((current) => current?.invite.id === id ? null : current); void queryClient.invalidateQueries({ queryKey: ["workspace-invites", workspaceId] }); } });
   if (!enabled) return null;
   const link = issued ? `${location.origin}/join-workspace/${issued.workspaceId}#invite=${issued.token}` : "";
@@ -404,7 +413,7 @@ function WorkspaceInvites({ workspaceId, enabled }: { workspaceId: string; enabl
     {issued && <div className="workspace-issued-link"><Input aria-label="Workspace invitation link" readOnly value={link} onFocus={(e) => e.currentTarget.select()} /><Button onClick={() => { void navigator.clipboard.writeText(link).then(() => setCopyResult("copied"), () => setCopyResult("failed")); }}><Copy />Copy link</Button></div>}
     {copyResult === "copied" && <p role="status">Link copied.</p>}
     {copyResult === "failed" && <p role="alert">Could not copy. Select the link and copy it manually.</p>}
-    {create.error && <p role="alert">The invitation may have been created. Refresh the list and revoke unexpected metadata before trying again.</p>}
+    {create.error && <p role="alert">{inviteCreateErrorText(create.error)}</p>}
     {invites.isError && <div className="workspace-inline"><p role="alert">Could not load invitation links.</p><Button type="button" variant="outline" size="sm" onClick={() => void invites.refetch()}>Retry</Button></div>}
     {revoke.isError && <p role="alert">Could not revoke that invitation.</p>}
     <ul>{invites.data?.map((invite) => <li key={invite.id}><span>{invite.role} · expires {new Date(invite.expiresAt).toLocaleDateString()}</span><Button variant="ghost" size="sm" disabled={revoke.isPending} onClick={() => revoke.mutate(invite.id)}><Trash2 />Revoke</Button></li>)}</ul>

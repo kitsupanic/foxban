@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { installFakeClock, type FakeClock } from "./fake-clock";
 import { createElement, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ClientMessage, ServerMessage } from "@foxban/shared";
@@ -44,11 +45,13 @@ function fakeContainer() {
 }
 
 const g = globalThis as Record<string, unknown>;
-// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these real-timer waits hold.
+// Reconnect delays are jittered (0.5–1.5x); a fixed draw of 0.5 keeps them at their base so these fake-clock waits hold.
 const random = Math.random;
+let clock: FakeClock;
 test.beforeAll(() => {
   Math.random = () => 0.5;
-  g.window = globalThis;
+  clock = installFakeClock();
+  g.window = clock.window;
   g.location = { protocol: "http:", host: "localhost" };
   g.WebSocket = FakeSocket;
   g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,6 +63,7 @@ test.beforeAll(() => {
   g.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
 });
 test.afterAll(() => {
+  clock.uninstall();
   Math.random = random;
   for (const key of ["window", "location", "WebSocket", "IS_REACT_ACT_ENVIRONMENT", "addEventListener", "removeEventListener", "dispatchEvent", "document"]) delete g[key];
 });
@@ -120,7 +124,7 @@ async function mount(snapshotExtra: Record<string, unknown> = {}) {
     root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Probe)));
   });
   // The socket connects from a zero-delay timer scheduled by the mount effect.
-  await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+  await act(() => clock.advance(5));
   const ws = FakeSocket.last!;
   await act(async () => {
     ws.open();
@@ -163,7 +167,7 @@ test("a rejected delete is resolved by the rollback and clears the gate without 
   await unmount();
 });
 
-const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+const wait = (ms: number) => act(() => clock.advance(ms));
 
 test("an instant mutation a reconnect leaves uncertain is forgotten once its snapshot verifies it absent", async () => {
   const { calls, ws, deleteAttachment, unmount } = await mount();

@@ -1107,7 +1107,7 @@ export function CardModal({
           if (file) upload.mutate(file);
         }}
       />
-      {upload.error && <p className="mt-1 text-xs text-destructive">{upload.error.message}</p>}
+      {upload.error && <p role="alert" className="mt-1 text-xs text-destructive">{upload.error.message}</p>}
       </UnavailableInDemo>
       </div>
     </details>
