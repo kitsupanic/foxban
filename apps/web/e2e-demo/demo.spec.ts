@@ -74,6 +74,23 @@ test("a tab that stays on a board another tab replaced says so in the banner, an
   await expect(cardIn(columnByTitle(other, "Done"), "Drag me to Done")).toHaveCount(0);
 });
 
+test("Start over on a tab whose board was replaced clears the notice, even when its reload is cancelled", async ({ page, context }) => {
+  await page.goto("/board/DEMO");
+  const other = await context.newPage();
+  await other.goto("/board/DEMO");
+  const banner = other.getByRole("region", { name: "Demo" });
+  await expect(cardIn(columnByTitle(other, "To do"), "Drag me to Done")).toBeVisible();
+  await banner.getByText("This is a demo.").click({ position: { x: 2, y: 2 } });
+  // Both reloads below are cancelled, as with a card draft open.
+  await other.evaluate(() => window.addEventListener("beforeunload", (event) => event.preventDefault()));
+  other.on("dialog", (dialog) => void dialog.dismiss());
+
+  await page.getByRole("button", { name: "Start over" }).click();
+  await expect(banner.getByRole("alert")).toBeVisible();
+  await banner.getByRole("button", { name: "Start over" }).click();
+  await expect(banner.getByRole("alert")).toHaveCount(0);
+});
+
 test("a board link with a trailing slash keeps the card it opens", async ({ page }) => {
   await page.goto("/board/DEMO/?card=DEMO-1");
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -102,6 +119,10 @@ test("features that need a real instance say so where they live, and the page fi
   // Profile and Sign out, in the account menu.
   await page.getByRole("button", { name: "Your account" }).first().click();
   const accountMenu = page.getByRole("menu");
+  // Every item is unavailable, and still reached from the keyboard, so its note is heard.
+  await expect(accountMenu.getByRole("menuitem", { name: /Profile/ })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(accountMenu.getByRole("menuitem", { name: /MCP server/ })).toBeFocused();
   await expect(accountMenu.getByRole("menuitem", { name: /Profile/ })).toContainText(note);
   await expect(accountMenu.getByRole("menuitem", { name: /Sign out/ })).toContainText(note);
   await page.keyboard.press("Escape");
