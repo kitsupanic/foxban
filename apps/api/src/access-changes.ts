@@ -83,11 +83,23 @@ const RECOVERY_PASS_BUDGET_MS = 20_000;
 /**
  * Operations one cron pass drives, sized so the whole minute-cron invocation stays under the free plan's 50 D1 queries
  * (a batch counts as one; past them every D1 call throws). Its other D1 calls: this pass's select and three prunes, the
- * session sweep (1, plus up to 4 for the revocation's twice-tried reads) and the credential prune (1): 10. One operation
- * driven from `preparing` to notified takes 14, a board delete 15 (17 when its commit batch fails and is aborted), whatever its board count,
- * plus one more visibility read per ~75 recipients past the first 75. 10 + 2 x 17 = 44 leaves 6; a third would not fit.
+ * session sweep (1, plus up to 4 for the revocation's twice-tried reads), the credential prune (1) and the login-failure
+ * prune (1): 11. One operation driven from `preparing` to notified takes 14, a board delete 15 (17 when its commit batch
+ * fails and is aborted), whatever its board count, plus one more visibility read per ~75 recipients past the first 75.
+ * 11 + 2 x 17 = 45 leaves 5; a third would not fit.
  */
 const RECOVERY_OPERATION_LIMIT = 2;
+/**
+ * BoardDO calls (one prepare or release per board) one invocation spends on access changes, whatever it drives: a
+ * request's attempt, or both operations of a cron pass together. Each is a subrequest, and the free plan allows 1,000 to
+ * Cloudflare services per invocation; past them every call fails, and a pass that ran out never writes the
+ * acknowledgements it collected, so the next starts over. The minute cron's invocation is the fullest: the session
+ * sweep's revocation may make 500 (`REVOKE_CALL_CAP`), D1 at most 50, the presence notifications no more than their
+ * visibility reads (one per 80 recipients each, so D1 bounds them too: 50) and each board delete one DO deletion (2).
+ * 500 + 50 + 50 + 2 + 300 = 902 leaves about 100. A change with more boards than this prepares and releases them over
+ * several passes (the actor's status read or retry, the minute cron), each saving what it acknowledged.
+ */
+export const PARTICIPANT_CALLS_PER_PASS = 300;
 const PARTICIPANT_CONCURRENCY = 4;
 /**
  * Bound parameters D1 accepts in one statement, kept well under the documented cap:
@@ -180,19 +192,28 @@ const PAYLOAD_SCHEMAS: PayloadSchema = {
 };
 
 /**
- * Foreground orchestration is bounded; recovery shares one pass budget. Work that
- * does not fit stays in the journal for the cron pass, never dropped.
+ * Foreground orchestration is bounded; recovery shares one pass budget. Both bound time and participant calls
+ * (`PARTICIPANT_CALLS_PER_PASS`). Work that does not fit stays in the journal for the next pass, never dropped.
  */
 class Budget {
-  constructor(private readonly until: number) {}
+  constructor(
+    private readonly until: number,
+    private calls: number,
+  ) {}
   static foreground(): Budget {
-    return new Budget(Date.now() + FOREGROUND_BUDGET_MS);
+    return new Budget(Date.now() + FOREGROUND_BUDGET_MS, PARTICIPANT_CALLS_PER_PASS);
   }
-  static until(deadline: number): Budget {
-    return new Budget(deadline);
+  static until(deadline: number, calls: number): Budget {
+    return new Budget(deadline, calls);
   }
   get expired(): boolean {
     return Date.now() >= this.until;
+  }
+  /** Spends one participant call; false once the time or the calls have run out, so the caller does not make it. */
+  spendCall(): boolean {
+    if (this.expired || this.calls <= 0) return false;
+    this.calls -= 1;
+    return true;
   }
 }
 
@@ -472,8 +493,9 @@ function parsePayload(op: OperationRow): Record<string, unknown> | null {
 /**
  * Asks `participants` through `ask` (which answers false rather than throw), `PARTICIPANT_CONCURRENCY` at a
  * time, and records every acknowledgement in one write after the last answer, setting `column` on their journal
- * rows: a workspace change has a row per board, and the free plan allows 50 D1 queries per invocation. Returns
- * the acknowledged ones, and whether every participant acknowledged.
+ * rows: a workspace change has a row per board, and the free plan allows 50 D1 queries per invocation. `ask`
+ * spends the pass's `Budget`, so a pass asks at most `PARTICIPANT_CALLS_PER_PASS` boards and always reaches the
+ * write; the next pass asks the rest. Returns the acknowledged ones, and whether every participant acknowledged.
  */
 async function acknowledgeParticipants(
   env: Env,
@@ -511,7 +533,7 @@ async function ensurePrepared(
     participants.filter((participant) => participant.prepared === 0),
     "prepared",
     async (participant) =>
-      !budget.expired &&
+      budget.spendCall() &&
       (await boardClient(env, participant.boardId).prepareAccess(
         { operationId: op.id, generation: participant.nextVersion },
         PARTICIPANT_CALL_TIMEOUT_MS,
@@ -1135,8 +1157,9 @@ async function deleteBoardContent(env: Env, payload: Record<string, unknown>): P
 }
 
 /**
- * Lifts every participant's fence. Like `ensurePrepared`, it asks no participant once the budget has run out and
- * answers false (still pending), so a foreground request does not wait far past its budget; recovery finishes it.
+ * Lifts every participant's fence. Like `ensurePrepared`, it asks no participant once the budget's time or calls have
+ * run out and answers false (still pending), so a foreground request does not wait far past its budget; recovery
+ * finishes it.
  */
 async function releaseParticipants(env: Env, op: OperationRow, budget: Budget): Promise<boolean> {
   const participants = (await loadParticipants(env, op.id)).filter((row) => row.released === 0);
@@ -1160,7 +1183,7 @@ async function releaseParticipants(env: Env, op: OperationRow, budget: Budget): 
     participants,
     "released",
     async (participant) =>
-      !budget.expired &&
+      budget.spendCall() &&
       (await boardClient(env, participant.boardId).releaseAccess(
         { operationId: op.id, generation: participant.nextVersion },
         PARTICIPANT_CALL_TIMEOUT_MS,
@@ -1724,9 +1747,10 @@ export async function pruneSignupInvites(env: Env, now = Date.now()): Promise<vo
 /**
  * Cron recovery: resumes preparing attempts through commit/abort, releases and
  * completes them, and retries notifications that were lost after completion.
- * Every step is idempotent, so simultaneous passes and restarts converge.
+ * Every step is idempotent, so simultaneous passes and restarts converge. `participantCalls` is the pass's
+ * allowance of BoardDO calls, shared by the operations it drives.
  */
-export async function recoverAccessChanges(env: Env): Promise<void> {
+export async function recoverAccessChanges(env: Env, participantCalls: number = PARTICIPANT_CALLS_PER_PASS): Promise<void> {
   // The (phase,notified,updated_at) index serves this as range scans: a bare
   // `phase<>'completed'` would read every settled row (the table's bulk) instead.
   const { results } = await env.DB.prepare(
@@ -1737,7 +1761,8 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
     .bind(RECOVERY_OPERATION_LIMIT)
     .all<OperationRow>();
   if (results.length > 0) {
-    const deadline = Date.now() + RECOVERY_PASS_BUDGET_MS;
+    // One budget for the pass: its operations run side by side in one invocation, so they share its subrequests.
+    const budget = Budget.until(Date.now() + RECOVERY_PASS_BUDGET_MS, participantCalls);
     // A dependency failure (a throw) or a row that is still not completed (a participant that
     // did not answer) leaves it for the next pass; time never unlocks. Bumping `updated_at`
     // sends it to the back of the oldest-first queue, so a few rows that keep failing cannot
@@ -1752,7 +1777,7 @@ export async function recoverAccessChanges(env: Env): Promise<void> {
     // Rows past the limit are not read, so they keep their place at the front for the next pass.
     await Promise.all(results.map(async (operation) => {
       try {
-        await driveOperation(env, operation, Budget.until(deadline));
+        await driveOperation(env, operation, budget);
       } catch (error) {
         console.warn(`[access-changes] recovery of operation ${operation.id} failed:`, error instanceof Error ? error.message : error);
       }
