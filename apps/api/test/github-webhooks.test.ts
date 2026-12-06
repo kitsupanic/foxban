@@ -511,6 +511,25 @@ describe("installing the App", () => {
     expect(await drainsStarted("installation", { action: "deleted", installation: installation(7) })).toEqual({ result: "applied", drains: 0 });
   });
 
+  // A re-read can page through a big installation's repos, past the free plan's 50 outbound calls with the drain's on top:
+  // what it queued waits for the cron's own invocation.
+  it("leaves the backfill a re-read queued to the cron, asking GitHub nothing more in the delivery", async () => {
+    // 102 is reachable but not yet connected; 101 is gone, so a token scoped to both is refused and the delivery re-reads.
+    github.installations = [{ id: 7, account: OWNER, repos: [{ id: 102, full_name: `${OWNER}/web` }] }];
+    honorTokenScopes();
+    const body = JSON.stringify({ action: "added", installation: installation(7), repository_selection: "selected", repositories_added: [repo(101, `${OWNER}/api`), repo(102, `${OWNER}/web`)], repositories_removed: [] });
+    const headers = { "content-type": "application/json", "x-github-event": "installation_repositories", "x-hub-signature-256": await signature(body) };
+    const held: Promise<unknown>[] = [];
+    const response = await handleGitHubWebhook(env, new Request(`${ORIGIN}/webhooks/github`, { method: "POST", body, headers }), { waitUntil: (work) => void held.push(work) });
+    expect(response.status).toBe(200);
+    const callsBeforeDrain = github.calls.length;
+    await Promise.all(held);
+    // The drain started (the re-read queued 102) but made no GitHub call, and left 102 queued with no attempt counted.
+    expect(held.length).toBe(2);
+    expect(github.calls.length).toBe(callsBeforeDrain);
+    expect(await env.DB.prepare("SELECT repo_id AS id, attempts FROM github_backfill_queue WHERE repo_id = 102").first()).toEqual({ id: 102, attempts: 0 });
+  });
+
   it("connects nothing, and fails the delivery, when GitHub cannot say who owns the App", async () => {
     const admin = await adminSession();
     github.owner = null;
