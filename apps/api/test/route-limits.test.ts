@@ -2,10 +2,11 @@ import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstWorkspaceId } from "./first-workspace";
 import { ORIGIN, OWNER, adminSession, deliver, installApp, installation, repo, useFakeGitHub } from "./github-test-kit";
-import { post } from "./http-kit";
+import { post, request } from "./http-kit";
 
 /**
- * Creating a workspace invite and moving a board are rate limited (a move's replay is not), an avatar is
+ * Creating a workspace invite, moving or deleting a board and editing a profile, board or workspace are rate limited (a
+ * move's replay is not), an unchanged edit writes no row, an avatar is
  * at most 1 MiB, a GitHub sign-in callback whose state does not match leaves the flow's cookies alone, and a pasted
  * pull request URL naming no connected repo's stored name asks for the repository while any repo is connected.
  */
@@ -60,6 +61,90 @@ describe("moving a board to another workspace", () => {
     expect(limited.status).toBe(429);
     expect(await limited.json()).toEqual({ error: "too many requests" });
     expect(await env.DB.prepare("SELECT workspace_id AS w FROM boards WHERE id=?").bind(boardId).first()).toEqual({ w: to });
+  });
+});
+
+describe("deleting a board", () => {
+  it("answers 429 once the user's access-change limit is spent and keeps the board", async () => {
+    const cookie = await adminSession();
+    const workspaceId = await firstWorkspaceId(cookie);
+    const board = await post("/boards", { name: "Doomed", key: freshKey(), workspaceId }, cookie);
+    expect(board.status).toBe(200);
+    const boardId = (await board.json<{ id: string }>()).id;
+
+    await spend(`access:${await userId(cookie)}`);
+    const limited = await request(`/boards/${boardId}?operationId=${crypto.randomUUID()}`, "DELETE", undefined, cookie, IP);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: "too many requests" });
+    expect(await env.DB.prepare("SELECT id FROM boards WHERE id=?").bind(boardId).first()).toEqual({ id: boardId });
+  });
+});
+
+describe("editing a profile, a board or a workspace", () => {
+  /** Counts row updates on `table` from here on, through a trigger the test drops again. */
+  async function countUpdates(table: string): Promise<{ count: () => Promise<number>; done: () => Promise<void> }> {
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS test_row_updates (t TEXT)");
+    await env.DB.exec(`CREATE TRIGGER test_count_${table} AFTER UPDATE ON ${table} BEGIN INSERT INTO test_row_updates VALUES ('${table}'); END`);
+    return {
+      count: async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM test_row_updates WHERE t=?").bind(table).first<{ n: number }>())!.n,
+      done: async () => {
+        await env.DB.exec(`DROP TRIGGER test_count_${table}`);
+        await env.DB.exec("DELETE FROM test_row_updates");
+      },
+    };
+  }
+
+  it("answers 429 once each route's per-user limit is spent", async () => {
+    const cookie = await adminSession();
+    const id = await userId(cookie);
+    const workspaceId = await firstWorkspaceId(cookie);
+    const board = await post("/boards", { name: "Edited", key: freshKey(), workspaceId }, cookie);
+    const boardId = (await board.json<{ id: string }>()).id;
+
+    for (const [key, path, body] of [
+      [`profile:${id}`, "/me", { name: "Renamed" }],
+      [`board-edit:${id}`, `/boards/${boardId}`, { name: "Renamed" }],
+      [`workspace-edit:${id}`, `/workspaces/${workspaceId}`, { name: "Renamed" }],
+    ] as const) {
+      expect((await request(path, "PATCH", body, cookie, IP)).status).toBe(200);
+      await spend(key);
+      const limited = await request(path, "PATCH", { name: "Again" }, cookie, IP);
+      expect(limited.status).toBe(429);
+      expect(await limited.json()).toEqual({ error: "too many requests" });
+    }
+  });
+
+  it("writes no row when every value is already there, and still answers the current state", async () => {
+    const cookie = await adminSession();
+    const workspaceId = await firstWorkspaceId(cookie);
+    const key = freshKey();
+    const board = await post("/boards", { name: "Same", key, workspaceId }, cookie);
+    const boardId = (await board.json<{ id: string }>()).id;
+
+    const users = await countUpdates("users");
+    expect((await request("/me", "PATCH", { name: "Same name", timezone: "Europe/Berlin" }, cookie)).status).toBe(200);
+    expect(await users.count()).toBe(1);
+    const same = await request("/me", "PATCH", { name: "Same name", timezone: "Europe/Berlin" }, cookie);
+    expect(same.status).toBe(200);
+    expect(await same.json()).toMatchObject({ name: "Same name", timezone: "Europe/Berlin" });
+    expect(await users.count()).toBe(1);
+    await users.done();
+
+    const boards = await countUpdates("boards");
+    const unchanged = await request(`/boards/${boardId}`, "PATCH", { name: "Same", key }, cookie);
+    expect(unchanged.status).toBe(200);
+    expect(await unchanged.json()).toMatchObject({ id: boardId, name: "Same", key });
+    expect(await boards.count()).toBe(0);
+    expect((await request(`/boards/${boardId}`, "PATCH", { name: "Changed" }, cookie)).status).toBe(200);
+    expect(await boards.count()).toBe(1);
+    await boards.done();
+
+    const updatedAt = () => env.DB.prepare("SELECT name, updated_at AS at FROM workspaces WHERE id=?").bind(workspaceId).first<{ name: string; at: number }>();
+    const before = (await updatedAt())!;
+    const workspace = await request(`/workspaces/${workspaceId}`, "PATCH", { name: before.name }, cookie);
+    expect(workspace.status).toBe(200);
+    expect(await workspace.json()).toMatchObject({ workspace: { id: workspaceId, name: before.name } });
+    expect(await updatedAt()).toEqual(before);
   });
 });
 

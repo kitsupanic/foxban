@@ -159,6 +159,12 @@ const RECONCILE_RESUME_KEY = "attachment_reconcile_after";
  * after the walk take two more. An orphaned avatar costs two; boards are reconciled by their DOs, not D1.
  */
 const RECONCILE_D1_CAP = 40;
+/**
+ * R2 keys one sweep run may walk: five list pages. Listing waits on I/O, but each key is parsed and sorted into its
+ * board's batch on the CPU, and the free plan allows 10 ms of it. Unbounded, a bucket with tens of thousands of
+ * objects could be cut off at the CPU limit before the mark is saved, and every night would walk the same keys again.
+ */
+const RECONCILE_KEY_CAP = 5_000;
 
 /**
  * Safety-net GC for historical objects and any future blob that exists without
@@ -166,14 +172,20 @@ const RECONCILE_D1_CAP = 40;
  * keep/delete decision; the global Worker only enumerates R2 keys.
  *
  * Subrequests are counted (rough worst case per object, like `drainBackfill`) and the run stops
- * before `ceiling`, or before its D1 queries pass `d1Cap`; it saves the last key it handled and
- * the next run lists from after it (ADR 0088). A run that reaches the end of the bucket clears the key.
+ * before `ceiling`, before its D1 queries pass `d1Cap`, or once it has walked `keyCap` keys; it saves the last key it
+ * handled and the next run lists from after it (ADR 0088). A run that reaches the end of the bucket clears the key.
  */
-export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING, d1Cap = RECONCILE_D1_CAP): Promise<void> {
+export async function reconcileAttachmentObjects(
+  env: Env,
+  ceiling = OPS_CEILING,
+  d1Cap = RECONCILE_D1_CAP,
+  keyCap = RECONCILE_KEY_CAP,
+): Promise<void> {
   const failures = new Set<string>();
   const saved = await env.DB.prepare("SELECT value FROM maintenance_state WHERE key = ?").bind(RECONCILE_RESUME_KEY).first<{ value: string }>();
   let ops = 1;
   let d1 = 1;
+  let walked = 0;
   let lastKey = saved?.value;
   let outOfBudget = false;
   // Read once per run, not per page: each candidate is rechecked against D1 before its delete anyway.
@@ -186,6 +198,10 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
     const avatarKeysToCheck: { key: string; userId: string; version: string }[] = [];
 
     for (const object of listed.objects) {
+      if (walked >= keyCap) {
+        outOfBudget = true;
+        break;
+      }
       const avatar = object.key.startsWith("avatars/") ? parseAvatarObjectKey(object.key) : null;
       const attachment = object.key.startsWith("avatars/") ? null : parseAttachmentObjectKey(object.key);
       if (avatar !== null && activeAvatars === null) {
@@ -220,6 +236,7 @@ export async function reconcileAttachmentObjects(env: Env, ceiling = OPS_CEILING
       }
       ops += cost;
       d1 += d1Cost;
+      walked += 1;
       lastKey = object.key;
 
       if (avatar !== null) {
@@ -584,22 +601,29 @@ const app = new Hono<AppEnv>()
     if (disconnect && !user.hasPassword) return c.json(passwordRequired("set a password before disconnecting GitHub"), 403);
     // A real one ends the other sessions and closes their sockets on every board the account opens: capped per account.
     if (disconnect && !(await underAccountLimit(c, user.email))) return c.json({ error: "too many requests" } as const, 429);
+    // Every edit is a D1 row write, and the free plan allows 100,000 a day: capped per user like a create.
+    if (!(await underAuthLimit(c, `profile:${user.id}`))) return c.json({ error: "too many requests" } as const, 429);
     const updates: string[] = [];
+    const changed: string[] = [];
     const bindings: (string | null)[] = [];
 
     if (name !== undefined) {
       updates.push("name = ?");
+      changed.push("name IS NOT ?");
       bindings.push(name);
     }
     if (timezone !== undefined) {
       updates.push("timezone = ?");
+      changed.push("timezone IS NOT ?");
       bindings.push(timezone);
     }
 
     const statements: D1PreparedStatement[] = [];
     if (updates.length > 0) {
-      bindings.push(user.id);
-      statements.push(c.env.DB.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).bind(...bindings));
+      // A row that already holds every value is left alone: an unchanged save writes nothing.
+      statements.push(
+        c.env.DB.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ? AND (${changed.join(" OR ")})`).bind(...bindings, user.id, ...bindings),
+      );
     }
     // A linked GitHub id is a sign-in credential (ADR 0065): dropping it ends the other sessions and every agent
     // credential (ADR 0090), as a password change does, in the same batch so an unlinked account never keeps them.
@@ -920,8 +944,11 @@ const app = new Hono<AppEnv>()
       return c.json({ error: "forbidden" } as const, 403);
     }
     if (!existing.capabilities.canManageBoard) return c.json({ error: "forbidden" } as const, 403);
+    // Every edit is a D1 row write, and the free plan allows 100,000 a day: capped per user like a create.
+    if (!(await underAuthLimit(c, `board-edit:${user.id}`))) return c.json({ error: "too many requests" } as const, 429);
 
     let written: Pick<BoardRow, "name" | "key" | "icon" | "color">;
+    const values = [name ?? null, key ?? null, icon ?? null, color ?? null];
     const operator = isAdminEmail(c.env,user.email) ? 1 : 0;
     try {
       // The capability is part of the write. The route's read happened before this
@@ -931,9 +958,11 @@ const app = new Hono<AppEnv>()
         `UPDATE boards SET name = COALESCE(?, name), board_key = COALESCE(?, board_key), icon = COALESCE(?, icon), color = COALESCE(?, color)
           WHERE id = ? AND pending_access_operation_id IS NULL
             AND ${boardManageSql("boards", "?", `${operator}=1`)}
+            AND (name IS NOT COALESCE(?, name) OR board_key IS NOT COALESCE(?, board_key)
+              OR icon IS NOT COALESCE(?, icon) OR color IS NOT COALESCE(?, color))
           RETURNING name, board_key AS key, icon, color`,
       )
-        .bind(name ?? null, key ?? null, icon ?? null, color ?? null, boardId, user.id, user.id, user.id)
+        .bind(...values, boardId, user.id, user.id, user.id, ...values)
         .first<typeof written>();
       if (!row) {
         const current = await findAccessibleBoard(c.env, user, boardId);
@@ -942,9 +971,12 @@ const app = new Hono<AppEnv>()
           return c.json({ error: "forbidden" } as const, 403);
         }
         if (!current.capabilities.canManageBoard) return c.json({ error: "forbidden" } as const, 403);
-        return c.json(ACCESS_CONFLICT, 409);
-      }
-      written = row;
+        // A board that already holds every requested value was left alone: an unchanged save writes nothing.
+        const unchanged = (name ?? current.name) === current.name && (key ?? current.key) === current.key
+          && (icon ?? current.icon) === current.icon && (color ?? current.color) === current.color;
+        if (!unchanged) return c.json(ACCESS_CONFLICT, 409);
+        written = { name: current.name, key: current.key, icon: current.icon, color: current.color };
+      } else written = row;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const isUniqueConstraint =
@@ -997,6 +1029,7 @@ const app = new Hono<AppEnv>()
         return c.json({ error: "forbidden" } as const, 403);
       }
       if (!board.capabilities.canManageBoard) return c.json({ error: "forbidden" } as const, 403);
+      if (!(await underAccessChangeLimit(c))) return c.json({ error: "too many requests" } as const, 429);
 
       const result = await runAccessChange(c.env, user, {
         operationId,

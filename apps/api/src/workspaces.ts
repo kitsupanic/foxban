@@ -140,16 +140,21 @@ export const workspacesRouter = new Hono<AppEnv>()
   .patch("/:workspaceId",async(c)=>{
     const parsed=SettingsSchema.safeParse(await c.req.json().catch(()=>null));if(!parsed.success)return c.json({error:"invalid request"} as const,400);
     const id=c.req.param("workspaceId"),user=c.get("user"),now=Date.now();
+    // Every edit is a D1 row write, and the free plan allows 100,000 a day: capped per user like a create.
+    if(!(await underAuthLimit(c,`workspace-edit:${user.id}`)))return c.json({error:"too many requests"} as const,429);
+    const name=parsed.data.name??null,access=parsed.data.defaultBoardAccess??null;
     // The manager predicate rides the write: a role read before it could be
     // revoked while the request was in flight, and the answer below is the row
-    // that actually landed rather than the values that were requested.
+    // that actually landed rather than the values that were requested. A row that
+    // already holds every value is left alone, so an unchanged save writes nothing.
     const {meta}=await c.env.DB.prepare(`UPDATE workspaces SET name=COALESCE(?,name),default_board_access=COALESCE(?,default_board_access),updated_at=?
       WHERE id=? AND EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=workspaces.id AND wm.user_id=? AND wm.role='admin')
-        AND NOT EXISTS(SELECT 1 FROM access_change_scopes WHERE workspace_id=?)`).bind(parsed.data.name??null,parsed.data.defaultBoardAccess??null,now,id,user.id,id).run();
+        AND NOT EXISTS(SELECT 1 FROM access_change_scopes WHERE workspace_id=?)
+        AND (name IS NOT COALESCE(?,name) OR default_board_access IS NOT COALESCE(?,default_board_access))`).bind(name,access,now,id,user.id,id,name,access).run();
     if(meta.changes!==1){
       const row=await workspaceRecord(c.env,user.id,id);
       if(row?.role!=="admin")return c.json({error:"forbidden"} as const,403);
-      return c.json(ACCESS_CONFLICT,409);
+      if((name??row.name)!==row.name||(access??row.defaultBoardAccess)!==row.defaultBoardAccess)return c.json(ACCESS_CONFLICT,409);
     }
     const view=await workspaceView(c.env,user,id);
     if(!view)return c.json({error:"forbidden"} as const,403);

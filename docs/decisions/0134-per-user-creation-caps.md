@@ -17,6 +17,6 @@ Creating a workspace, a board or a workspace invite link was bounded only by the
 ## Consequences
 What one account can keep is bounded: 50 workspaces, 500 boards, and 50 × 200 = 10,000 invite rows, these last gone 30 days after they end. Filling every cap costs a few tens of thousands of row writes once, not every day.
 
-Not bounded: a create-and-delete loop. A deleted workspace or board frees its room, so a script that deletes what it creates still writes at the rate limit's pace. A board delete runs an access change with its own limit; a workspace delete has none beyond the create it follows. A board keeps counting against its creator after they leave its workspace; an admin of that workspace can delete it.
+Not bounded: a create-and-delete loop. A deleted workspace or board frees its room, so a script that deletes what it creates still writes at the rate limit's pace. A board delete runs an access change under the access-change limit (`access:<userId>`); a workspace delete has none beyond the create it follows. A board keeps counting against its creator after they leave its workspace; an admin of that workspace can delete it.
 
 Rejected: a cap per workspace for boards (does not bound an account). Rejected: counting with a read before the insert (concurrent creates pass it together). Rejected: a Durable Object or D1 counter of creates per day (one more write on every create, for a limit the totals already give).
