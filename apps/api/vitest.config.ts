@@ -1,8 +1,8 @@
-import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { unstable_readConfig } from "wrangler";
 
-// pool-workers >= 0.22 (the Vitest 4 line) is a Vite plugin, not the old
+// @cloudflare/vitest-plugin (formerly vitest-pool-workers, a Vite plugin since 0.22) replaces the old
 // `defineWorkersConfig` + `test.poolOptions.workers` shape.
 // Tests get the real schema: D1 bindings in the pool start empty, so the
 // migrations are read here (Node side) and applied per test file.

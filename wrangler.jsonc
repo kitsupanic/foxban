@@ -2,7 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "foxban",
   "main": "apps/api/src/index.ts",
-  // Capped by @cloudflare/vitest-pool-workers' bundled workerd, which supports
+  // Capped by @cloudflare/vitest-plugin's workerd when this was set, which supported
   // no date newer than 2026-08-22.
   "compatibility_date": "2026-08-22",
   // Deploys to https://foxban.<your-subdomain>.workers.dev. scripts/deploy.mjs
