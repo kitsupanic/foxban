@@ -25,9 +25,10 @@ The one exception is the demo build, whose board lives in the visitor's browser 
 ```
 apps/
   web/        # Vite + React SPA
-  api/        # Hono Worker + Durable Object classes + wrangler.jsonc
+  api/        # Hono Worker + Durable Object classes
 packages/
   shared/     # Zod schemas + TS types (Board, Column, Card, WS message protocol)
+wrangler.jsonc  # the Worker's config, at the repo root
 ```
 
 pnpm workspaces; TypeScript strict mode everywhere. `apps/web` imports `AppType` from `apps/api` for the `hc` RPC client.
