@@ -11,7 +11,7 @@ two are cheap and automatic, the third is manual and owns real services.
 
 ### API integration — `apps/api/test`
 
-Vitest + `@cloudflare/vitest-pool-workers`, executing against the real Workers
+Vitest + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), executing against the real Workers
 runtime with BoardDO SQLite storage, D1 and R2 bindings. Priority target: board
 mutation logic in the DO — CRUD, fractional-index moves, snapshot correctness.
 Run with `pnpm --filter @foxban/api test`. These are integration tests against a
