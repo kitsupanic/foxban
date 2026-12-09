@@ -1,0 +1,14 @@
+# Cloudflare Workers static assets honour this file (vite copies public/ into dist/).
+# Images load only from this origin, blob:/data: previews and GitHub avatars
+# (Avatar.tsx: github.com/<login>.png redirects to avatars.githubusercontent.com),
+# so Markdown cannot pull in tracking pixels from other hosts. The YouTube embed
+# is an iframe, not an image, so it is unaffected. MarkdownEditor is stricter
+# still: it loads only the card's own image attachments as images
+# (isCardImageSrc in src/lib/markdown-image.ts); keep the two in step.
+# frame-ancestors 'none' stops other sites framing the app (clickjacking); it
+# governs who may embed this page, not the YouTube iframe this page embeds.
+/*
+  Content-Security-Policy: img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com; frame-ancestors 'none'
+# Vite names every built asset by its content hash, so a cached copy never goes stale.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

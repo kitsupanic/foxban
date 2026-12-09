@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    // vite.config.ts names its import's extension, as Vite's native config loader needs.
+    "allowImportingTsExtensions": true
+  },
+  // `src/lib/api.ts` imports `AppType` from the Worker's source, which pulls the
+  // Worker's own sources into this program; they need the generated Worker globals.
+  "include": ["src", "vite.config.ts", "../api/worker-configuration.d.ts"]
+}

@@ -1,0 +1,3181 @@
+import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
+import {
+  CARD_ARCHIVE_RETENTION_MS,
+  ClientMessageSchema,
+  Identifier,
+  REALTIME_PROTOCOL_VERSION,
+  rewriteAttachmentUrls,
+  type Activity,
+  type ArchivedCard,
+  type Attachment,
+  type Card,
+  type BoardDevelopment,
+  type CardDevelopment,
+  type CardLabel,
+  type CardRelation,
+  type ChecklistItem,
+  type ClientMessage,
+  type Column,
+  type Label,
+  type LabelColor,
+  type PositionsRebalanced,
+  type ServerMessage,
+  TRANSFER_TERMINAL_CODE,
+  type TransferTerminalCode,
+} from "@foxban/shared";
+import {
+  ATTACHMENT_BOARD_ID,
+  ATTACHMENT_ID,
+  STAGED_ATTACHMENT_TTL_MS,
+  attachmentObjectKey,
+  attachmentTransferObjectKey,
+  parseAttachmentObjectKey,
+} from "./attachment-lifecycle";
+import {
+  INTERNAL_BOARD_ID_HEADER,
+  INTERNAL_CAN_MANAGE_COLUMNS_HEADER,
+  INTERNAL_USER_ID_HEADER,
+} from "./internal-headers";
+import { readCardActivities, readCardActivityPage } from "./activity";
+import {
+  ARCHIVED_CARD_LIST_SELECT,
+  allocateTaskNumber,
+  createsArchiveDeadline,
+  deleteCards,
+  inColumn,
+  isStagedLease,
+  queuesCleanupKeys,
+  readCardComments,
+  readCardCommentsPage,
+  rebalanceLongKeys,
+  rolesExplicit,
+  runMutation,
+  withSubtaskDone,
+  type ArchivedCardRow,
+  type HeldRoutes,
+} from "./board-mutations";
+import {
+  MutationRefusal,
+  checkMutation,
+  descriptionBytesSql,
+  descriptionWireBytes,
+  exceedsBoardDescriptionBound,
+  exceedsBoardRowBound,
+  isCardActive,
+  isCardLocked,
+  ROW_LIMIT_REFUSALS,
+  type MutationContext,
+} from "./mutation-gate";
+import {
+  linkPullRequestToCard,
+  importCardBranches,
+  importCardPullRequests,
+  importCardUnlinks,
+  readBoardPullRequests,
+  readCardUnlinks,
+  readCardBranches,
+  readCardBranchesForTransfer,
+  readCardPullRequests,
+  unlinkBranchFromCard,
+  unlinkPullRequestFromCard,
+  writeBranch,
+  writePullRequest,
+} from "./development-info";
+import { branchRouteStatement } from "./github-branch-routes";
+import { pullRequestRouteStatement } from "./github-pr-routes";
+import { boardMemberSql, canManageBoard, canOpenBoard, isAdminEmail } from "./auth";
+import { closeRevokedSockets, sessionHashOf } from "./session-revocation";
+import { generateKeyBetween } from "fractional-indexing";
+import type { McpToolResult } from "./mcp-contract";
+import { executeMcpCommand, mcpFailure, readMcpBoard, readMcpTask, readMcpTasks } from "./mcp-board";
+
+import {
+  decodeParams,
+  matchRoute,
+  type CardTransferCheck,
+  type CardTransferReceipt,
+  type Gate,
+  type PreparedCardTransferBundle,
+  type RouteGate,
+  type RouteInput,
+  type RouteMatch,
+  type RouteName,
+  type WriteBackCard,
+} from "./board-api";
+import { boardDestination, settle, type SourceParticipant } from "./card-transfer";
+// The bundle is the transfer's wire contract and lives with the routes; tests and the coordinator read it from here.
+export { PreparedCardTransferBundleSchema, type PreparedCardTransferBundle } from "./board-api";
+class ImportConflictError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly code?: TransferTerminalCode,
+  ) {
+    super(message);
+  }
+}
+
+const ATTACHMENT_CLEANUP_RETRY_MS = 60_000;
+const TRANSFER_LOCK_TTL_MS = 5 * 60 * 1000;
+const TRANSFER_RETRY_DELAY_MS = 60_000;
+/**
+ * An MCP operation receipt answers a retry of its operation key for this long; the alarm prunes older ones.
+ * A day covers any retry of an ambiguous failure. A task tool's receipt keeps a description only up to 2,000
+ * characters (a replay of a longer one reads the card's current one), so one is a few KB at most.
+ */
+const MCP_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** The alarm comes this long after a receipt's day is over, so one alarm prunes an hour's writes instead of one each. */
+const MCP_RECEIPT_ALARM_MS = MCP_RECEIPT_RETENTION_MS + 60 * 60 * 1000;
+/** Outbound transfer locks an access fence settles in one prepare pass. */
+const FENCE_TRANSFER_SETTLE_LIMIT = 50;
+type TransferLock = { cardId: string; transferId: string; destinationBoardId: string };
+/**
+ * Schema version bookkeeping. workerd's SQLite refuses `PRAGMA user_version`
+ * (SQLITE_AUTH), so the version lives in a table of our own. A new board reads
+ * as version 0 and runs every step.
+ */
+const META_TABLE = `CREATE TABLE IF NOT EXISTS meta(
+     key TEXT PRIMARY KEY,
+     value INTEGER NOT NULL
+   )`;
+
+type MigrationStep = string;
+
+/**
+ * The tables the gate bounds (`BOARD_ROW_LIMITS`), each counted in `board_row_counts`. Frozen with the schema: a table
+ * added to the bounds needs a step that counts it.
+ */
+const ROW_COUNTED_TABLES = [
+  "cards",
+  "checklist_items",
+  "labels",
+  "card_labels",
+  "card_relations",
+  "attachments",
+  "columns",
+] as const;
+
+/**
+ * One batch per schema version, applied in order; index + 1 is the version it produces. Version 1 creates the
+ * current schema; a schema change appends a batch after it.
+ */
+const MIGRATIONS: MigrationStep[][] = [
+  [
+    `CREATE TABLE columns(
+       id TEXT PRIMARY KEY,
+       title TEXT NOT NULL,
+       position TEXT NOT NULL,
+       completed INTEGER NOT NULL DEFAULT 0,
+       starting INTEGER NOT NULL DEFAULT 0
+     )`,
+    `CREATE TABLE cards(
+       id TEXT PRIMARY KEY,
+       column_id TEXT NOT NULL,
+       title TEXT NOT NULL,
+       description TEXT NOT NULL DEFAULT '',
+       position TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL,
+       assignee_id TEXT,
+       priority TEXT NOT NULL DEFAULT 'medium',
+       due_date TEXT,
+       archived_at INTEGER,
+       archived_column_title TEXT,
+       task_number INTEGER,
+       task_type TEXT NOT NULL DEFAULT 'task',
+       subtask_done INTEGER NOT NULL DEFAULT 0
+     )`,
+    `CREATE INDEX cards_archived_at ON cards(archived_at)`,
+    `CREATE UNIQUE INDEX cards_task_number ON cards(task_number)`,
+    // One column's active cards in board order: an MCP move and a transfer import read only the column they place a card in, not every card.
+    `CREATE INDEX cards_column_position ON cards(column_id, position, id) WHERE archived_at IS NULL`,
+    `CREATE TABLE checklist_items(
+       id TEXT PRIMARY KEY,
+       card_id TEXT NOT NULL,
+       text TEXT NOT NULL,
+       done INTEGER NOT NULL DEFAULT 0,
+       position TEXT NOT NULL
+     )`,
+    `CREATE TABLE attachments(
+       id TEXT PRIMARY KEY,
+       card_id TEXT NOT NULL,
+       file_name TEXT NOT NULL,
+       content_type TEXT NOT NULL,
+       size INTEGER NOT NULL,
+       object_key TEXT NOT NULL
+     )`,
+    // Cleanup and reconcile look an attachment up by its R2 key, and the card cascade by its card.
+    `CREATE INDEX attachments_object_key ON attachments(object_key)`,
+    `CREATE INDEX attachments_card ON attachments(card_id)`,
+    `CREATE TABLE comments(
+       id TEXT PRIMARY KEY,
+       card_id TEXT NOT NULL,
+       author_id TEXT NOT NULL,
+       body TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL,
+       parent_comment_id TEXT,
+       deleted INTEGER NOT NULL DEFAULT 0
+     )`,
+    // A card's comments (opening it, the cascade) and a comment's replies (comment.delete).
+    `CREATE INDEX comments_card ON comments(card_id)`,
+    `CREATE INDEX comments_parent ON comments(parent_comment_id)`,
+    `CREATE TABLE card_relations(
+       id TEXT PRIMARY KEY,
+       source_card_id TEXT NOT NULL,
+       target_card_id TEXT NOT NULL,
+       kind TEXT NOT NULL
+     )`,
+    `CREATE TABLE labels(
+       id TEXT PRIMARY KEY,
+       name TEXT NOT NULL,
+       color TEXT NOT NULL
+     )`,
+    `CREATE TABLE card_labels(
+       id TEXT PRIMARY KEY,
+       card_id TEXT NOT NULL,
+       label_id TEXT NOT NULL
+     )`,
+    // A card's checklist, its label joins (and a label's, on label.delete) and its relations from either end, which
+    // the cascade, the transfer bundle and the family reads all walk.
+    `CREATE INDEX checklist_items_card ON checklist_items(card_id)`,
+    `CREATE INDEX card_labels_card ON card_labels(card_id)`,
+    `CREATE INDEX card_labels_label ON card_labels(label_id)`,
+    `CREATE INDEX card_relations_source ON card_relations(source_card_id)`,
+    `CREATE INDEX card_relations_target ON card_relations(target_card_id)`,
+    // `content_type` and `size` are what the upload route measured, held with a staging lease so `attachment.create`
+    // records those; `staged_by` is the uploader, so the upload bound counts only the caller's own leases.
+    `CREATE TABLE attachment_cleanup(
+       object_key TEXT PRIMARY KEY,
+       attachment_id TEXT NOT NULL,
+       reason TEXT NOT NULL CHECK(reason IN ('staged', 'deleted')),
+       delete_after INTEGER NOT NULL,
+       claim_token TEXT,
+       claimed_at INTEGER,
+       deleted_at INTEGER,
+       content_type TEXT,
+       size INTEGER,
+       staged_by TEXT
+     )`,
+    `CREATE INDEX attachment_cleanup_attachment ON attachment_cleanup(attachment_id)`,
+    `CREATE INDEX attachment_cleanup_deleted_at ON attachment_cleanup(deleted_at)`,
+    // Idle tombstones (deleted_at set, delete_after = 0) are never pruned, so this holds only pending rows: the drain
+    // and the next wake-up never walk the tombstones.
+    `CREATE INDEX attachment_cleanup_pending
+     ON attachment_cleanup(delete_after)
+     WHERE deleted_at IS NULL OR delete_after > 0`,
+    `CREATE TRIGGER attachments_preserve_imported_object
+     AFTER INSERT ON attachments
+     BEGIN
+       DELETE FROM attachment_cleanup
+        WHERE object_key = NEW.object_key AND reason = 'staged' AND deleted_at IS NULL;
+     END`,
+    `CREATE TRIGGER attachments_queue_object_delete
+     AFTER DELETE ON attachments
+     BEGIN
+       INSERT INTO attachment_cleanup(
+         object_key, attachment_id, reason, delete_after
+       ) VALUES (OLD.object_key, OLD.id, 'deleted', 0)
+       ON CONFLICT(object_key) DO UPDATE SET
+         reason = 'deleted',
+         delete_after = 0
+       WHERE attachment_cleanup.claim_token IS NULL
+         AND attachment_cleanup.deleted_at IS NULL;
+     END`,
+    `CREATE TABLE activities(
+       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+       id TEXT NOT NULL UNIQUE,
+       card_id TEXT NOT NULL,
+       actor_id TEXT NOT NULL,
+       detail_json TEXT NOT NULL,
+       created_at INTEGER NOT NULL
+     )`,
+    `CREATE INDEX activities_card_sequence ON activities(card_id, sequence)`,
+    // A card's assignee changes, which opening it reads (`readCardContributors`), without walking the rest of its history.
+    // The query repeats this WHERE word for word, or SQLite does not use the index.
+    `CREATE INDEX activities_assignee_changed
+     ON activities(card_id, sequence)
+     WHERE json_extract(detail_json, '$.type') = 'assignee.changed'`,
+    `CREATE TABLE card_transfer_locks(
+       card_id TEXT PRIMARY KEY,
+       transfer_id TEXT NOT NULL UNIQUE,
+       destination_board_id TEXT NOT NULL,
+       phase TEXT NOT NULL DEFAULT 'prepared',
+       expires_at INTEGER NOT NULL
+     )`,
+    `CREATE TABLE card_transfer_receipts(
+       transfer_id TEXT PRIMARY KEY,
+       source_board_id TEXT NOT NULL,
+       card_id TEXT NOT NULL,
+       task_number INTEGER NOT NULL
+     )`,
+    `CREATE TABLE card_transfer_operations(
+       transfer_id TEXT PRIMARY KEY,
+       card_id TEXT NOT NULL,
+       destination_board_id TEXT NOT NULL,
+       state TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL
+     )`,
+    `CREATE TABLE mcp_operation_receipts(
+       credential_id TEXT NOT NULL,
+       operation_key TEXT NOT NULL,
+       actor_id TEXT NOT NULL,
+       operation TEXT NOT NULL,
+       input_hash TEXT NOT NULL,
+       result_json TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       PRIMARY KEY (credential_id, operation_key)
+     )`,
+    `CREATE TABLE board_access_state(
+       id INTEGER PRIMARY KEY CHECK(id=1),
+       generation INTEGER NOT NULL,
+       pending_operation_id TEXT,
+       frozen INTEGER NOT NULL CHECK(frozen IN (0,1))
+     )`,
+    `INSERT INTO board_access_state(id,generation,pending_operation_id,frozen) VALUES(1,0,NULL,0)`,
+    // Development info (ADR 0018): the pull requests webhooks linked to a card, one
+    // row per (card, PR) holding the PR's last accepted state. `updated_at` is
+    // GitHub's `updated_at` in epoch ms and orders writes, so a late or repeated
+    // event cannot roll a row back. No history, body or branches here.
+    `CREATE TABLE card_development_pull_requests(
+       card_id TEXT NOT NULL,
+       repository_id INTEGER NOT NULL,
+       number INTEGER NOT NULL,
+       repository TEXT NOT NULL,
+       title TEXT NOT NULL,
+       state TEXT NOT NULL CHECK(state IN ('open','draft','merged','closed')),
+       url TEXT NOT NULL,
+       updated_at INTEGER NOT NULL,
+       PRIMARY KEY (card_id, repository_id, number)
+     )`,
+    `CREATE INDEX card_development_pull_requests_pr
+       ON card_development_pull_requests(repository_id, number)`,
+    // Development info (ADR 0018): the branches whose names linked them to a card, one
+    // row per (card, branch) holding only the branch's latest commit. Branch events carry
+    // no clock, so `observed_at` is when the Worker's re-read of the branch began; it
+    // orders writes. `committed_at` is the commit's own time and is for display.
+    `CREATE TABLE card_development_branches(
+       card_id TEXT NOT NULL,
+       repository_id INTEGER NOT NULL,
+       name TEXT NOT NULL,
+       repository TEXT NOT NULL,
+       url TEXT NOT NULL,
+       sha TEXT NOT NULL,
+       message TEXT NOT NULL,
+       committed_at INTEGER NOT NULL,
+       observed_at INTEGER NOT NULL,
+       PRIMARY KEY (card_id, repository_id, name)
+     )`,
+    `CREATE INDEX card_development_branches_branch
+       ON card_development_branches(repository_id, name)`,
+    // Unlink tombstones (ADR 0018): `(card, kind, repository, ref)` that key matching must skip,
+    // so an unlink holds. `ref` is a PR number as text, or a branch name for kind 'branch'.
+    `CREATE TABLE card_development_unlinks(
+       card_id TEXT NOT NULL,
+       kind TEXT NOT NULL CHECK(kind IN ('pull_request','branch')),
+       repository_id INTEGER NOT NULL,
+       ref TEXT NOT NULL,
+       PRIMARY KEY (card_id, kind, repository_id, ref)
+     )`,
+    // The active cards' description bytes, the board bound's one row: triggers keep it on every write to `cards`
+    // (create, edit, archive, restore, purge, transfer in and out), so a save never sums every description.
+    `CREATE TABLE board_description_total(
+       id INTEGER PRIMARY KEY CHECK(id = 1),
+       bytes INTEGER NOT NULL
+     )`,
+    `INSERT INTO board_description_total(id, bytes) VALUES (1, 0)`,
+    `CREATE TRIGGER cards_description_total_insert
+     AFTER INSERT ON cards
+     WHEN NEW.archived_at IS NULL
+     BEGIN
+       UPDATE board_description_total SET bytes = bytes + ${descriptionBytesSql("NEW.description")} WHERE id = 1;
+     END`,
+    `CREATE TRIGGER cards_description_total_delete
+     AFTER DELETE ON cards
+     WHEN OLD.archived_at IS NULL
+     BEGIN
+       UPDATE board_description_total SET bytes = bytes - ${descriptionBytesSql("OLD.description")} WHERE id = 1;
+     END`,
+    `CREATE TRIGGER cards_description_total_update
+     AFTER UPDATE OF description, archived_at ON cards
+     BEGIN
+       UPDATE board_description_total
+          SET bytes = bytes
+            - CASE WHEN OLD.archived_at IS NULL THEN ${descriptionBytesSql("OLD.description")} ELSE 0 END
+            + CASE WHEN NEW.archived_at IS NULL THEN ${descriptionBytesSql("NEW.description")} ELSE 0 END
+        WHERE id = 1;
+     END`,
+    // Each card's active (not deleted) comments, the snapshot's `commentCounts`: triggers keep it on every write to
+    // `comments` (create, delete, a root's soft delete, purge, transfer in and out), so a connect never counts every
+    // comment on the board. A card with none has no row.
+    `CREATE TABLE card_comment_counts(
+       card_id TEXT PRIMARY KEY,
+       count INTEGER NOT NULL
+     )`,
+    `CREATE TRIGGER comments_count_insert
+     AFTER INSERT ON comments
+     WHEN NEW.deleted = 0
+     BEGIN
+       INSERT INTO card_comment_counts(card_id, count) VALUES (NEW.card_id, 1)
+       ON CONFLICT(card_id) DO UPDATE SET count = count + 1;
+     END`,
+    `CREATE TRIGGER comments_count_delete
+     AFTER DELETE ON comments
+     WHEN OLD.deleted = 0
+     BEGIN
+       UPDATE card_comment_counts SET count = count - 1 WHERE card_id = OLD.card_id;
+       DELETE FROM card_comment_counts WHERE card_id = OLD.card_id AND count <= 0;
+     END`,
+    `CREATE TRIGGER comments_count_update
+     AFTER UPDATE OF deleted, card_id ON comments
+     BEGIN
+       INSERT INTO card_comment_counts(card_id, count) SELECT NEW.card_id, 1 WHERE NEW.deleted = 0
+       ON CONFLICT(card_id) DO UPDATE SET count = count + 1;
+       UPDATE card_comment_counts SET count = count - 1 WHERE card_id = OLD.card_id AND OLD.deleted = 0;
+       DELETE FROM card_comment_counts WHERE card_id = OLD.card_id AND count <= 0;
+     END`,
+    // The rows of each table the gate bounds, one row per table: triggers keep them on every insert and delete, so a
+    // create never counts its whole table. Nothing writes these tables with OR REPLACE, which would fire the insert
+    // trigger without the delete one.
+    `CREATE TABLE board_row_counts(
+       table_name TEXT PRIMARY KEY,
+       rows INTEGER NOT NULL
+     )`,
+    ...ROW_COUNTED_TABLES.flatMap((table) => [
+      `INSERT INTO board_row_counts(table_name, rows) VALUES ('${table}', 0)`,
+      `CREATE TRIGGER ${table}_row_count_insert
+       AFTER INSERT ON ${table}
+       BEGIN
+         UPDATE board_row_counts SET rows = rows + 1 WHERE table_name = '${table}';
+       END`,
+      `CREATE TRIGGER ${table}_row_count_delete
+       AFTER DELETE ON ${table}
+       BEGIN
+         UPDATE board_row_counts SET rows = rows - 1 WHERE table_name = '${table}';
+       END`,
+    ]),
+    // Task numbers start at 1 and are never reused.
+    `INSERT INTO meta(key, value) VALUES ('next_task_number', 1)`,
+  ],
+];
+
+/**
+ * SQLite has no boolean type: `subtask_done` reads back as 0/1 exactly like
+ * checklist `done`, so every card SELECT declares the row shape and maps it
+ * before the row leaves the DO.
+ */
+type CardRow = Omit<Card, "subtaskDone"> & { subtaskDone: number };
+
+// The rows the snapshot sends and `card.imported` sends for one card; callers append their own WHERE.
+// An active card's done flag is its column's, read in the same query.
+const ACTIVE_CARD_SELECT = `SELECT cards.id AS id, column_id AS columnId, cards.title AS title, description, cards.position AS position,
+                task_number AS taskNumber, columns.completed AS subtaskDone,
+                assignee_id AS assigneeId, priority, task_type AS taskType, due_date AS dueDate,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM cards
+         LEFT JOIN columns ON columns.id = cards.column_id`;
+const CHECKLIST_SELECT = "SELECT id, card_id AS cardId, text, done, position FROM checklist_items";
+const ATTACHMENT_SELECT =
+  "SELECT id, card_id AS cardId, file_name AS fileName, content_type AS contentType, size FROM attachments";
+const CARD_LABEL_SELECT = "SELECT id, card_id AS cardId, label_id AS labelId FROM card_labels";
+// `done` is an INTEGER column; the wire type is a boolean.
+const withDone = (row: Omit<ChecklistItem, "done"> & { done: number }): ChecklistItem => ({
+  ...row,
+  done: row.done === 1,
+});
+
+/**
+ * What the DO knows about one caller's access at the moment it acts: granted with
+ * the management capability that comes with it, denied, or blocked because a
+ * membership attempt already owns this board's policy in D1.
+ */
+type BoardAccessVerdict =
+  { kind: "granted"; canManageColumns: boolean; operator: boolean } | { kind: "transition" } | { kind: "denied" };
+
+/**
+ * What one protected path's admission settled on: the verdict, or the reason none was
+ * usable. `transition` is the only member that means the policy moved; `unavailable`
+ * means the object could not settle the question in its bounded window, which is an
+ * ordinary retry and never evidence of a changed or refused policy.
+ */
+type ProtectedAdmission =
+  | { kind: "granted"; canManageColumns: boolean; probeAllowed: boolean }
+  | { kind: "transition" }
+  | { kind: "denied" }
+  | { kind: "unavailable" };
+
+/**
+ * Why this board would refuse to import a card of this size, or null when it has room: the description-byte bound and
+ * the row bounds the gate holds creates to (`BOARD_ROW_LIMITS`), for everything the card brings. The import checks it,
+ * and the saga asks it first (`transferCheck`) so a full board refuses before any attachment is copied.
+ */
+function transferBoundRefusal(sql: SqlStorage, card: CardTransferCheck): string | null {
+  if (exceedsBoardDescriptionBound(sql, descriptionWireBytes(card.description))) {
+    return "The destination board's task descriptions are at their size limit. Shorten or archive tasks there first.";
+  }
+  const labelKey = (label: { name: string; color: string }) => `${label.color}:${label.name}`;
+  const knownLabels = new Set(
+    sql.exec<{ name: string; color: string }>("SELECT name, color FROM labels").toArray().map(labelKey),
+  );
+  if (
+    exceedsBoardRowBound(sql, "cards") ||
+    exceedsBoardRowBound(sql, "checklist_items", card.checklistItems) ||
+    exceedsBoardRowBound(sql, "card_labels", card.labels.length) ||
+    exceedsBoardRowBound(sql, "attachments", card.attachments) ||
+    exceedsBoardRowBound(sql, "labels", new Set(card.labels.map(labelKey).filter((key) => !knownLabels.has(key))).size)
+  ) {
+    return "The destination board is at its size limit. Delete archived tasks there first.";
+  }
+  return null;
+}
+
+/** The card's identity while it is active (numbered and not archived), or undefined. */
+function activeCard(sql: SqlStorage, cardId: string): WriteBackCard | undefined {
+  return sql
+    .exec<WriteBackCard>(
+      "SELECT id, title, task_number AS taskNumber FROM cards WHERE id = ? AND archived_at IS NULL",
+      cardId,
+    )
+    .toArray()[0];
+}
+
+/** This board's receipt for a transfer operation, committed or an abort tombstone (`taskNumber` -1), or undefined. */
+function readReceipt(sql: SqlStorage, transferId: string): CardTransferReceipt | undefined {
+  return sql
+    .exec<CardTransferReceipt>(
+      `SELECT source_board_id AS sourceBoardId, card_id AS cardId,
+              transfer_id AS transferId, task_number AS taskNumber
+         FROM card_transfer_receipts
+        WHERE transfer_id = ?`,
+      transferId,
+    )
+    .toArray()[0];
+}
+
+/**
+ * Queues the copies an aborted transfer staged on this board for deletion, as a deleted attachment's key is: the
+ * card will never arrive to own them, so they are neither served nor kept for the rest of the lease. A copy the
+ * collector already claimed is left to it. Whether any was queued.
+ */
+function expireTransferLeases(sql: SqlStorage, boardId: string, transferId: string): boolean {
+  const prefix = attachmentTransferObjectKey(boardId, transferId, "");
+  return (
+    sql.exec(
+      `UPDATE attachment_cleanup
+          SET reason = 'deleted', delete_after = 0
+        WHERE reason = 'staged' AND claim_token IS NULL AND deleted_at IS NULL
+          AND substr(object_key, 1, length(?)) = ?`,
+      prefix,
+      prefix,
+    ).rowsWritten > 0
+  );
+}
+
+/**
+ * Writes routing pointers in one D1 batch. A batch counts as one query against the per-invocation
+ * limit (50 on the free plan), so a card linking many pull requests and branches still moves.
+ */
+async function batchRoutes(env: Env, statements: D1PreparedStatement[]): Promise<void> {
+  if (statements.length > 0) await env.DB.batch(statements);
+}
+
+/**
+ * One instance per board. Owns the board's state (SQLite-backed DO storage —
+ * board state never lives in D1) and every live connection to that board.
+ *
+ * Uses the WebSocket Hibernation API exclusively: sockets are handed to
+ * `ctx.acceptWebSocket` and delivered back through the `webSocket*` handlers,
+ * so an idle board can hibernate. Never `ws.addEventListener`.
+ */
+/** Why a member's link change cannot run on this card now, or null: the card must be active and not in a transfer. */
+function linkChangeRefusal(sql: SqlStorage, cardId: string) {
+  if (!isCardActive(sql, cardId))
+    return { status: 404, code: "card_unavailable", error: "card not found or archived" } as const;
+  if (isCardLocked(sql, cardId))
+    return { status: 409, code: "card_transfer_locked", error: "card transfer in progress" } as const;
+  return null;
+}
+
+/** What a handler is given, whatever its route: the request, the board it was admitted for and the path's parameters. */
+type RouteContext = { request: Request; boardId: string; params: Record<string, string> };
+/** A protected route's handler also gets the actor and the facts of the verdict that admitted them. */
+type ProtectedContext = RouteContext & { userId: string; canManageColumns: boolean; probeAllowed: boolean };
+type Handlers = {
+  [K in RouteName]: (
+    ctx: RouteGate<K> extends "protected" ? ProtectedContext : RouteContext,
+    input: RouteInput<K>,
+  ) => Response | Promise<Response>;
+};
+
+export class BoardDO extends DurableObject<Env> {
+  private readonly attachmentBucket: R2Bucket;
+  private deleting = false;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.attachmentBucket = env.ATTACHMENTS;
+    ctx.blockConcurrencyWhile(async () => {
+      const sql = ctx.storage.sql;
+      sql.exec(META_TABLE);
+      this.deleting =
+        sql.exec<{ value: number }>("SELECT value FROM meta WHERE key = 'deleted'").toArray()[0]?.value === 1;
+      const stored = sql.exec<{ value: number }>("SELECT value FROM meta WHERE key = 'schema_version'").toArray()[0];
+      const version = stored?.value ?? 0;
+      if (version >= MIGRATIONS.length) return;
+
+      for (let i = version; i < MIGRATIONS.length; i++) {
+        const targetVersion = i + 1;
+        const batch = MIGRATIONS[i]!;
+        ctx.storage.transactionSync(() => {
+          for (const step of batch) {
+            sql.exec(step);
+          }
+          sql.exec(
+            `INSERT INTO meta(key, value) VALUES ('schema_version', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            targetVersion,
+          );
+        });
+      }
+      const nextLock = sql
+        .exec<{ expireAt: number | null }>("SELECT MIN(expires_at) AS expireAt FROM card_transfer_locks")
+        .toArray()[0]?.expireAt;
+      const nextAttachment = this.nextAttachmentWake();
+      const candidates: number[] = [];
+      if (nextLock !== null && nextLock !== undefined) candidates.push(nextLock);
+      if (nextAttachment !== null && nextAttachment !== undefined) candidates.push(nextAttachment);
+      if (candidates.length > 0) {
+        await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(...candidates)));
+      }
+    });
+  }
+
+  /**
+   * The local policy boundary: this board's generation, whether it is frozen, and
+   * the attempt that owns the fence. Read at the moment of use and never cached
+   * across an await, because a prepare, commit or release can land while any
+   * request is still in flight.
+   */
+  private policyBoundary(): {
+    generation: number;
+    frozen: number;
+    pendingOperationId: string | null;
+  } | null {
+    return (
+      this.ctx.storage.sql
+        .exec<{ generation: number; frozen: number; pendingOperationId: string | null }>(
+          `SELECT generation,frozen,pending_operation_id AS pendingOperationId FROM board_access_state WHERE id=1`,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  /** The single refusal for a request that arrives while this board's access is changing. */
+  private accessChangingResponse(): Response {
+    return Response.json(
+      { code: "access_change_pending", error: "Board access is changing. Please retry." },
+      { status: 503, headers: { "Retry-After": "2" } },
+    );
+  }
+
+  /**
+   * The refusal for an admission the object could not settle: the dependency did not
+   * answer in time or failed. It is an ordinary retryable failure — never the
+   * transition signal (nothing is known to have changed) and never a denial.
+   */
+  private accessUnavailableResponse(): Response {
+    return Response.json(
+      { code: "internal_error", error: "Board access could not be confirmed. Please retry." },
+      { status: 503, headers: { "Retry-After": "2" } },
+    );
+  }
+
+  /**
+   * Current access for one user, resolved in the DO from D1. The Worker's internal
+   * headers describe the request it accepted, not the policy in force when this
+   * event finally runs: a member can be removed or a board moved while a body is
+   * buffered or a socket upgrade waits, so every protected path resolves for itself.
+   */
+  private async currentBoardAccess(boardId: string, userId: string): Promise<BoardAccessVerdict> {
+    const row = await this.env.DB.prepare(
+      `SELECT b.owner_id AS ownerId,b.access_mode AS accessMode,u.email,
+              b.pending_access_operation_id AS pendingOperationId,
+              bm.role AS explicitRole,wm.role AS workspaceRole
+         FROM boards b JOIN users u ON u.id=?
+         LEFT JOIN board_members bm ON bm.board_id=b.id AND bm.user_id=?
+         LEFT JOIN workspace_members wm ON wm.workspace_id=b.workspace_id AND wm.user_id=?
+        WHERE b.id=?`,
+    )
+      .bind(userId, userId, userId, boardId)
+      .first<{
+        ownerId: string;
+        accessMode: string;
+        email: string;
+        pendingOperationId: string | null;
+        explicitRole: string | null;
+        workspaceRole: string | null;
+      }>();
+    if (!row) return { kind: "denied" };
+    const facts = {
+      operator: isAdminEmail(this.env, row.email),
+      owner: row.ownerId === userId,
+      accessMode: row.accessMode,
+      explicitRole: row.explicitRole,
+      workspaceRole: row.workspaceRole,
+    };
+    if (!canOpenBoard(facts)) return { kind: "denied" };
+    // Authorized, but a membership attempt has already claimed this board in D1 and
+    // may not have reached its prepare yet: the caller must retry, not be denied.
+    if (row.pendingOperationId !== null) return { kind: "transition" };
+    return {
+      kind: "granted",
+      canManageColumns: canManageBoard(facts),
+      operator: facts.operator,
+    };
+  }
+
+  /**
+   * Whether `assigneeId` may be assigned work on this board right now: an explicit
+   * grant, or a workspace membership while the board is workspace-access. The Worker
+   * resolves the same relation when it builds the command, but that answer can be
+   * old by the time this object runs, so an assignment is admitted on this read.
+   */
+  private async currentAssigneeEligible(boardId: string, assigneeId: string): Promise<boolean> {
+    const row = await this.env.DB.prepare(
+      `SELECT 1 AS present FROM boards b WHERE b.id=? AND ${boardMemberSql("b", "?")}`,
+    )
+      .bind(boardId, assigneeId, assigneeId)
+      .first();
+    return row !== null;
+  }
+
+  /**
+   * The socket path's own eligibility read, the one an MCP creation gets at admission.
+   * Bounded the same way, and held in one input-gate window so the sender's next
+   * message cannot overtake the assignment it follows. Every refusal is a
+   * `MutationRefusal`, which `webSocketMessage` already answers.
+   */
+  private async requireAssigneeEligible(boardId: string | null, assigneeId: string): Promise<void> {
+    if (boardId === null) throw new MutationRefusal("forbidden", "Reconnect to assign tasks.", 1012);
+    const eligible = await this.ctx.blockConcurrencyWhile(() =>
+      withDeadline(this.currentAssigneeEligible(boardId, assigneeId), ADMISSION_DEADLINE_MS),
+    );
+    if (eligible === null) throw new MutationRefusal("internal_error", "Assignee could not be confirmed. Try again.");
+    if (!eligible) throw new MutationRefusal("assignee_not_member", "Assignee is not a board member.");
+  }
+
+  /**
+   * The admission every protected asynchronous path shares. The boundary is read
+   * before the D1 verdicts and again after them, and the whole window runs inside
+   * one `blockConcurrencyWhile`, so a prepare, commit or release cannot be delivered
+   * between the verdict and the effect that consumes it: an authorization answer
+   * that arrives after the policy moved is discarded, never applied.
+   *
+   * Bounded by construction — the actor's verdict plus at most one `probe` read
+   * (the assignee of an MCP creation). No R2 access, transfer saga or multi-board
+   * orchestration belongs inside this window.
+   */
+  private async admitProtectedPath(
+    boardId: string,
+    userId: string,
+    probe?: () => Promise<boolean>,
+  ): Promise<
+    { admitted: true; canManageColumns: boolean; probeAllowed: boolean } | { admitted: false; response: Response }
+  > {
+    const outcome = await this.ctx.blockConcurrencyWhile<ProtectedAdmission>(async () => {
+      const before = this.policyBoundary();
+      if (!before || before.frozen === 1 || before.pendingOperationId !== null) return { kind: "transition" };
+      // The plan's bounded authorization wait: the D1 verdicts are raced against a
+      // five-second deadline *inside* the window, so the gate this request holds can
+      // never stay closed on a slow dependency. The raced work reports a dependency
+      // failure as an answer instead of throwing, so this callback — and therefore the
+      // object — never sees a rejection from it, and an answer that arrives after the
+      // deadline is discarded by construction: the abandoned continuation only reads
+      // D1, and its value is never consumed.
+      const answered = await withDeadline(
+        (async (): Promise<ProtectedAdmission> => {
+          const access = await this.currentBoardAccess(boardId, userId);
+          if (access.kind !== "granted") return access;
+          const probeAllowed = probe ? await probe() : true;
+          const after = this.policyBoundary();
+          if (
+            !after ||
+            after.frozen === 1 ||
+            after.pendingOperationId !== null ||
+            after.generation !== before.generation
+          )
+            return { kind: "transition" };
+          return {
+            kind: "granted",
+            canManageColumns: access.canManageColumns,
+            probeAllowed,
+          };
+        })().catch((): ProtectedAdmission => ({ kind: "unavailable" })),
+        ADMISSION_DEADLINE_MS,
+      );
+      // A deadline is the same class of answer as a dependency failure: retryable, and
+      // no evidence at all that the policy moved or that the caller was denied.
+      return answered ?? { kind: "unavailable" };
+    });
+    if (outcome.kind === "unavailable") return { admitted: false, response: this.accessUnavailableResponse() };
+    if (outcome.kind === "transition") return { admitted: false, response: this.accessChangingResponse() };
+    if (outcome.kind === "denied") return { admitted: false, response: new Response("forbidden", { status: 403 }) };
+    return {
+      admitted: true,
+      canManageColumns: outcome.canManageColumns,
+      probeAllowed: outcome.probeAllowed,
+    };
+  }
+
+  /**
+   * One handler per route of `boardRoutes`, so a route cannot be added to the table
+   * without one. By the time a handler runs, `dispatch` has done everything the route's
+   * gate class promises: the gates, the identity checks, the body parse and, for a
+   * protected route, the admission.
+   */
+  private readonly handlers: Handlers = {
+    accessPrepare: ({ boardId }, input) => this.changeAccess("prepare", boardId, input),
+    accessRelease: ({ boardId }, input) => this.changeAccess("release", boardId, input),
+    boardDelete: ({ boardId }) => this.deleteBoard(boardId),
+    sessionRevoke: (_, input) => Response.json({ closed: closeRevokedSockets(this.ctx.getWebSockets(), input) }),
+    transferReceipt: (_, input) => this.readTransferReceipt(input),
+    transferAbort: ({ boardId }, input) => this.abortTransfer(boardId, input),
+    transferFinalize: (_, input) => this.finalizeTransfer(input),
+    transferRelease: ({ boardId }, input) => this.releaseTransfer(boardId, input),
+    attachmentsReconcile: ({ boardId }, input) => this.reconcileAttachments(boardId, input),
+    writeBack: ({ params }) => this.readWriteBackCard(params.cardId),
+    boardDevelopment: () =>
+      Response.json({ cards: readBoardPullRequests(this.ctx.storage.sql) } satisfies BoardDevelopment),
+    cardDevelopment: ({ params }) => this.readCardDevelopment(params.cardId),
+    cardActivity: ({ request, params }) => {
+      const raw = new URL(request.url).searchParams.get("before");
+      const before = raw === null ? null : Number(raw);
+      if (before !== null && !Number.isSafeInteger(before))
+        return new Response("invalid activity cursor", { status: 400 });
+      return Response.json(readCardActivityPage(this.ctx.storage.sql, params.cardId, before));
+    },
+    cardComments: ({ request, params }) => {
+      const raw = new URL(request.url).searchParams.get("before");
+      if (raw === null) return Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, null));
+      // `<createdAt>:<id>`: the position itself, so the cursor outlives a hard-deleted comment.
+      const colon = raw.indexOf(":");
+      const createdAt = colon > 0 ? Number(raw.slice(0, colon)) : NaN;
+      const id = raw.slice(colon + 1);
+      if (!Number.isSafeInteger(createdAt) || id === "") return new Response("invalid comment cursor", { status: 400 });
+      return Response.json(readCardCommentsPage(this.ctx.storage.sql, params.cardId, { createdAt, id }));
+    },
+    pullRequestWrite: ({ boardId }, input) => this.acceptPullRequestWrite(boardId, input),
+    branchWrite: ({ boardId }, input) => this.acceptBranchWrite(boardId, input),
+    attachmentKey: ({ params }) => this.readAttachmentKey(params.attachmentId),
+    transferOptions: () => this.readTransferOptions(),
+    transferCheck: (_ctx, input) => {
+      const refusal = transferBoundRefusal(this.ctx.storage.sql, input);
+      return refusal ? Response.json({ error: refusal }, { status: 409 }) : new Response(null, { status: 204 });
+    },
+    mcpBoard: (_, input) => this.mcpResponse(() => readMcpBoard(this.ctx.storage.sql, input)),
+    mcpTasks: (_, input) => this.mcpResponse(() => readMcpTasks(this.ctx.storage.sql, input)),
+    mcpTask: (_, input) => this.mcpResponse(() => readMcpTask(this.ctx.storage.sql, input)),
+    mcpCommand: async (ctx, input) => {
+      // The receipt the call writes expires on its own: wake the board to prune it, scheduled before the write so a
+      // commit can never be left without its alarm. A replay schedules an alarm it did not need, which is harmless.
+      await this.scheduleAlarmAt(Date.now() + MCP_RECEIPT_ALARM_MS);
+      return this.mcpResponse(() => this.executeMcpRequest(ctx, input));
+    },
+    pullRequestLink: ({ boardId, userId, params }, input) =>
+      this.changePullRequestLink(boardId, userId, params.cardId, input),
+    pullRequestUnlink: ({ boardId, userId, params }, input) =>
+      this.changePullRequestLink(boardId, userId, params.cardId, input),
+    branchUnlink: ({ boardId, params }, input) => this.unlinkBranch(boardId, params.cardId, input),
+    attachmentStage: ({ boardId, userId }, input) => this.stageAttachment(boardId, userId, input),
+    transferPrepare: ({ boardId, userId }, input) => this.prepareTransfer(boardId, userId, input),
+    transferImport: ({ boardId, userId }, input) => this.importTransfer(boardId, userId, input),
+  };
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const boardId = request.headers.get(INTERNAL_BOARD_ID_HEADER);
+    const userId = request.headers.get(INTERNAL_USER_ID_HEADER);
+    const match = matchRoute(url.pathname, request.method);
+
+    // A fence is how a board enters and leaves the gates, so it is dispatched ahead of them.
+    // Everything else, a path no route owns included, stands behind them.
+    if (match?.spec.gate !== "fence") {
+      const refused = this.gateRefusal(match?.spec.gate);
+      if (refused) return refused;
+      if (boardId !== null && ATTACHMENT_BOARD_ID.test(boardId) && (match === null || match.spec.stamp)) {
+        await this.stampIdentity(boardId);
+      }
+    }
+    // The realtime socket is the one thing the table does not own: it is every other path.
+    if (match === null) return this.acceptSocket(request, boardId, userId);
+    return this.dispatch(match, request, boardId, userId);
+  }
+
+  /**
+   * The gates that stand in front of every route but a fence. Settlement of a transfer
+   * that already exists (receipt, abort, finalize, release) runs even behind an access
+   * fence: it is identity-bound, creates no card content, and is how a frozen board
+   * drains its own in-flight transfers. New transfers (options, prepare, import) stay
+   * behind the gate. A deleted board still collects its objects (cleanup).
+   */
+  private gateRefusal(gate: Gate | undefined): Response | null {
+    const settlement = gate === "settlement";
+    const deletedCleanup = this.deleting && gate === "cleanup";
+    if (this.deleting && !settlement && !deletedCleanup) return new Response("board deleted", { status: 410 });
+    if (settlement || deletedCleanup) return null;
+    const policyState = this.policyBoundary();
+    return !policyState || policyState.frozen === 1 ? this.accessChangingResponse() : null;
+  }
+
+  /**
+   * The checks every route owes its gate class, in the order they have always run:
+   * method, identity, body, then (protected routes) admission, and only then the handler.
+   */
+  private async dispatch(
+    match: RouteMatch,
+    request: Request,
+    boardId: string | null,
+    userId: string | null,
+  ): Promise<Response> {
+    const { name, spec } = match;
+    if (!(spec.methods as readonly string[]).includes(request.method))
+      return new Response("method not allowed", { status: 405 });
+    if (boardId === null || !ATTACHMENT_BOARD_ID.test(boardId)) {
+      return new Response(spec.joinedIdentity ? "invalid identity" : "invalid board id", { status: 400 });
+    }
+    let actor: string | null = null;
+    if (spec.gate === "protected") {
+      if (userId === null || !Identifier.safeParse(userId).success)
+        return new Response("invalid identity", { status: 400 });
+      actor = userId;
+    }
+    const params = decodeParams(match.params);
+    let input: unknown;
+    if (spec.input) {
+      const parsed = spec.input.safeParse(await request.json().catch(() => null));
+      if (!parsed.success) return spec.invalid!();
+      input = parsed.data;
+      if (spec.boardOf && spec.boardOf(input) !== boardId)
+        return new Response("invalid board identity", { status: 400 });
+    }
+    const handler = this.handlers[name] as (
+      ctx: RouteContext | ProtectedContext,
+      input: unknown,
+    ) => Response | Promise<Response>;
+    if (actor === null) return handler({ request, boardId, params }, input);
+    // One admission for every protected path: the boundary before the D1 verdicts, the
+    // verdicts (including the current eligibility of an assignee the body names), and the
+    // boundary after, all inside one bounded window, so a verdict a later prepare, commit
+    // or release invalidated is discarded instead of being consumed by this request.
+    // Receipts are replayed under this verdict too, so a stored result is never served to
+    // a caller who lost access while its body was arriving.
+    const assigneeId: string | null = spec.assignee?.(input) ?? null;
+    const admitted = await this.admitProtectedPath(
+      boardId,
+      actor,
+      assigneeId === null ? undefined : () => this.currentAssigneeEligible(boardId, assigneeId),
+    );
+    if (!admitted.admitted) return admitted.response;
+    return handler(
+      {
+        request,
+        boardId,
+        params,
+        userId: actor,
+        canManageColumns: admitted.canManageColumns,
+        probeAllowed: admitted.probeAllowed,
+      },
+      input,
+    );
+  }
+
+  /**
+   * Records which board this object is, before the route's own checks. The Worker names
+   * the board in a header on every request, so this is how an object learns its id, and how
+   * a board whose locks expired while nothing named it wakes to settle them. Idempotent, and a
+   * no-op once the id is on record.
+   */
+  private async stampIdentity(boardId: string): Promise<void> {
+    const priorBoardId = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'")
+      .toArray()[0]?.value;
+    if (priorBoardId === boardId) return;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO meta(key, value) VALUES ('board_id', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      boardId,
+    );
+
+    if (!priorBoardId) {
+      const hasExpiredLocks =
+        this.ctx.storage.sql
+          .exec<{ count: number }>(
+            "SELECT COUNT(*) AS count FROM card_transfer_locks WHERE expires_at <= ?",
+            Date.now(),
+          )
+          .toArray()[0]?.count ?? 0;
+      if (hasExpiredLocks > 0) {
+        await this.scheduleAlarmAt(Date.now());
+        this.ctx.waitUntil(this.recoverExpiredTransferLocks(Date.now()));
+      }
+    }
+  }
+
+  /** Runs one MCP request the dispatcher admitted; a refusal, a bad request and a crash each answer in the contract's shape. */
+  private mcpResponse(run: () => McpToolResult): Response {
+    try {
+      return Response.json(run());
+    } catch (error) {
+      if (error instanceof MutationRefusal) return Response.json(mcpFailure(error));
+      if (error instanceof z.ZodError) return new Response("invalid request", { status: 400 });
+      return Response.json({
+        ok: false,
+        error: {
+          code: "internal_error",
+          message: "Unexpected failure; retry with the same operationKey.",
+          retryable: true,
+        },
+      } satisfies McpToolResult);
+    }
+  }
+
+  private executeMcpRequest(
+    { request, boardId, userId, canManageColumns, probeAllowed }: ProtectedContext,
+    input: RouteInput<"mcpCommand">,
+  ): McpToolResult {
+    const { result, accepted } = executeMcpCommand(
+      this.ctx.storage,
+      {
+        command: input.command,
+        credentialId: input.credentialId,
+        inputHash: input.inputHash,
+        board: input.board,
+        assigneeAllowed: probeAllowed,
+      },
+      {
+        actorId: userId,
+        boardId,
+        canManageColumns: canManageColumns && request.headers.get(INTERNAL_CAN_MANAGE_COLUMNS_HEADER) === "true",
+      },
+    );
+    if (accepted) {
+      const { message, activities, numberedCard, rebalanced } = accepted;
+      this.fanOutMutation(JSON.stringify(message), message, activities, [], [], numberedCard, rebalanced);
+    }
+    return result;
+  }
+
+  /** Moves this board into (`prepare`) or out of (`release`) the access fence of an operation D1's journal says it takes part in. */
+  private async changeAccess(
+    op: "prepare" | "release",
+    boardId: string,
+    { operationId, generation }: RouteInput<"accessPrepare">,
+  ): Promise<Response> {
+    const participant = await this.env.DB.prepare(
+      `SELECT o.phase,b.next_version AS generation FROM access_change_operations o JOIN access_change_boards b ON b.operation_id=o.id WHERE o.id=? AND b.board_id=?`,
+    )
+      .bind(operationId, boardId)
+      .first<{ phase: string; generation: number }>();
+    if (!participant || participant.generation !== generation)
+      return new Response("access operation not found", { status: 409 });
+    if (op === "prepare") {
+      if (participant.phase !== "preparing") return new Response("operation is terminal", { status: 409 });
+      let conflicted = false;
+      this.ctx.storage.transactionSync(() => {
+        const state = this.policyBoundary();
+        // A newer generation, or a different pending operation, always wins: this
+        // message must not refreeze a fence it no longer owns. Reaching this
+        // operation's own generation is likewise only possible once — a prepare
+        // that arrives after its release must not refreeze a boundary nothing will
+        // ever release again, leaving the board permanently unusable.
+        if (state) {
+          if (state.generation > generation) {
+            conflicted = true;
+            return;
+          }
+          if (state.generation === generation) {
+            if (state.frozen === 1 && state.pendingOperationId === operationId) return;
+            conflicted = true;
+            return;
+          }
+          if (state.frozen === 1 && state.pendingOperationId !== operationId) {
+            conflicted = true;
+            return;
+          }
+        }
+        this.ctx.storage.sql.exec(
+          `UPDATE board_access_state SET generation=?,pending_operation_id=?,frozen=1 WHERE id=1`,
+          generation,
+          operationId,
+        );
+      });
+      if (conflicted) return new Response("stale access operation", { status: 409 });
+      for (const socket of this.ctx.getWebSockets())
+        try {
+          socket.close(4010, "Board access is changing");
+        } catch {}
+      // A card copied to another board under the outgoing policy must not land after the
+      // change commits: every outbound transfer is settled (finalized or aborted at
+      // its destination) before this board claims to be prepared.
+      const locks = this.ctx.storage.sql
+        .exec<TransferLock>(
+          `SELECT card_id AS cardId, transfer_id AS transferId, destination_board_id AS destinationBoardId
+             FROM card_transfer_locks ORDER BY card_id LIMIT ?`,
+          FENCE_TRANSFER_SETTLE_LIMIT + 1,
+        )
+        .toArray();
+      let pending = locks.length > FENCE_TRANSFER_SETTLE_LIMIT;
+      for (const lock of locks.slice(0, FENCE_TRANSFER_SETTLE_LIMIT)) {
+        if ((await this.settleTransferLock(lock, boardId, false)) === "retry") pending = true;
+      }
+      if (pending) return new Response("transfer settlement pending", { status: 503 });
+      return Response.json({ prepared: true });
+    }
+    if (!["committed", "aborted", "completed"].includes(participant.phase))
+      return new Response("operation is not terminal", { status: 409 });
+    this.ctx.storage.transactionSync(() => {
+      const state = this.policyBoundary();
+      if (
+        !state ||
+        state.generation > generation ||
+        (state.pendingOperationId !== null && state.pendingOperationId !== operationId)
+      )
+        return;
+      this.ctx.storage.sql.exec(
+        `UPDATE board_access_state SET generation=?,pending_operation_id=NULL,frozen=0 WHERE id=1`,
+        generation,
+      );
+    });
+    return Response.json({ released: true });
+  }
+
+  private async deleteBoard(boardId: string): Promise<Response> {
+    this.deleting = true;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('deleted',1)");
+        // Receipts must outlive content: a source may still need to finish a committed move.
+        for (const table of [
+          "attachments",
+          "checklist_items",
+          "comments",
+          "activities",
+          "card_relations",
+          "card_labels",
+          "labels",
+          "card_development_pull_requests",
+          "card_development_branches",
+          "card_development_unlinks",
+          "cards",
+          "columns",
+          "card_transfer_locks",
+          "card_transfer_operations",
+          "mcp_operation_receipts",
+          "attachment_cleanup",
+        ])
+          sql.exec(`DELETE FROM ${table}`);
+        sql.exec("DELETE FROM meta WHERE key NOT IN ('schema_version','board_id','deleted')");
+      });
+      await this.ctx.storage.deleteAlarm();
+    });
+
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.close(1000, "board deleted");
+      } catch {
+        // A failed close must not abort closing remaining sockets.
+      }
+    }
+
+    let cursor: string | undefined;
+    do {
+      const listed = await this.attachmentBucket.list({
+        prefix: `${boardId}/`,
+        cursor,
+      });
+      if (listed.objects.length > 0) {
+        await this.attachmentBucket.delete(listed.objects.map((obj) => obj.key));
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor !== undefined);
+
+    return new Response(null, { status: 204 });
+  }
+
+  /** The identity a write-back route reads before and after it talks to GitHub. */
+  private readWriteBackCard(cardId: string): Response {
+    if (!cardId) {
+      return new Response("invalid card id", { status: 400 });
+    }
+    const card = activeCard(this.ctx.storage.sql, cardId);
+    if (!card) {
+      return Response.json({ error: "card not found" }, { status: 404 });
+    }
+    return Response.json(card satisfies WriteBackCard);
+  }
+
+  private readCardDevelopment(cardId: string): Response {
+    const sql = this.ctx.storage.sql;
+    if (!isCardActive(sql, cardId)) return Response.json({ error: "card not found" }, { status: 404 });
+    return Response.json({
+      pullRequests: readCardPullRequests(sql, cardId),
+      branches: readCardBranches(sql, cardId),
+    } satisfies CardDevelopment);
+  }
+
+  private async acceptPullRequestWrite(boardId: string, input: RouteInput<"pullRequestWrite">): Promise<Response> {
+    const { changedCardIds } = this.ctx.storage.transactionSync(() => writePullRequest(this.ctx.storage.sql, input));
+    // An accepted write is announced; the receiver answers with an authoritative read.
+    for (const cardId of changedCardIds) {
+      this.broadcast({ type: "github.invalidated", scope: "card", cardId });
+    }
+    const { repositoryId, number } = input.pullRequest;
+    await this.settleDevelopmentRoutes({ pullRequests: [{ repositoryId, number }], branches: [] }, boardId);
+    return Response.json({ changed: changedCardIds.length > 0 });
+  }
+
+  private async acceptBranchWrite(boardId: string, input: RouteInput<"branchWrite">): Promise<Response> {
+    const { changedCardIds } = this.ctx.storage.transactionSync(() => writeBranch(this.ctx.storage.sql, input));
+    for (const cardId of changedCardIds) {
+      this.broadcast({ type: "github.invalidated", scope: "card", cardId });
+    }
+    await this.settleDevelopmentRoutes(
+      { pullRequests: [], branches: [{ repositoryId: input.repositoryId, name: input.name }] },
+      boardId,
+    );
+    return Response.json({ changed: changedCardIds.length > 0 });
+  }
+
+  /**
+   * A member links a pull request by hand (POST) or unlinks one (DELETE), after the Worker's GitHub round trip.
+   * The routing pointer then follows what the board holds; a failure to drop one only leaves a stale pointer,
+   * which the next event for that PR drops.
+   */
+  private async changePullRequestLink(
+    boardId: string,
+    userId: string,
+    cardId: string,
+    change: RouteInput<"pullRequestLink"> | RouteInput<"pullRequestUnlink">,
+  ): Promise<Response> {
+    if ("pullRequest" in change) {
+      // The pointer first, as an import writes it: for a fork PR it is the only way webhooks reach the card, so a
+      // D1 failure fails the link instead of leaving a card nothing updates. A pointer to a link that never
+      // commits is harmless. The write awaited, so the actor is admitted again right against the transaction.
+      const { repositoryId, number } = change.pullRequest;
+      try {
+        await pullRequestRouteStatement(this.env, boardId, repositoryId, number, true).run();
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : "could not route the pull request" },
+          { status: 500 },
+        );
+      }
+      const admission = await this.admitProtectedPath(boardId, userId);
+      if (!admission.admitted) return admission.response;
+    }
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const refusal = linkChangeRefusal(sql, cardId);
+      if (refusal) return refusal;
+      if ("pullRequest" in change) {
+        const { pullRequest } = change;
+        const { changed } = linkPullRequestToCard(sql, cardId, pullRequest);
+        return { status: 200, changed, ref: pullRequest } as const;
+      }
+      const { repositoryId, number } = change;
+      if (!unlinkPullRequestFromCard(sql, cardId, repositoryId, number).unlinked) {
+        return { status: 404, code: "not_linked", error: "this card does not link that pull request" } as const;
+      }
+      return { status: 200, changed: true, ref: { repositoryId, number } } as const;
+    });
+    if (outcome.status !== 200) {
+      return Response.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
+    }
+    if (outcome.changed) this.broadcast({ type: "github.invalidated", scope: "card", cardId });
+    await this.settleDevelopmentRoutes({ pullRequests: [outcome.ref], branches: [] }, boardId);
+    const sql = this.ctx.storage.sql;
+    return Response.json({
+      pullRequests: readCardPullRequests(sql, cardId),
+      branches: readCardBranches(sql, cardId),
+    } satisfies CardDevelopment);
+  }
+
+  /** A member unlinks a branch by hand. Branches are linked by name only, so there is no link counterpart. */
+  private async unlinkBranch(boardId: string, cardId: string, input: RouteInput<"branchUnlink">): Promise<Response> {
+    const { repositoryId, name } = input;
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const refusal = linkChangeRefusal(sql, cardId);
+      if (refusal) return refusal;
+      if (!unlinkBranchFromCard(sql, cardId, repositoryId, name).unlinked) {
+        return { status: 404, code: "not_linked", error: "this card does not link that branch" } as const;
+      }
+      return { status: 200 } as const;
+    });
+    if (outcome.status !== 200) {
+      return Response.json({ code: outcome.code, error: outcome.error }, { status: outcome.status });
+    }
+    this.broadcast({ type: "github.invalidated", scope: "card", cardId });
+    await this.settleDevelopmentRoutes({ pullRequests: [], branches: [{ repositoryId, name }] }, boardId);
+    const sql = this.ctx.storage.sql;
+    return Response.json({
+      pullRequests: readCardPullRequests(sql, cardId),
+      branches: readCardBranches(sql, cardId),
+    } satisfies CardDevelopment);
+  }
+
+  private readAttachmentKey(attId: string): Response {
+    if (!ATTACHMENT_ID.test(attId)) return new Response("not found", { status: 404 });
+    const sql = this.ctx.storage.sql;
+    const row = sql
+      .exec<{ object_key: string | null }>("SELECT object_key FROM attachments WHERE id = ?", attId)
+      .toArray()[0];
+    if (row && row.object_key) {
+      return Response.json({ objectKey: row.object_key });
+    }
+    const now = Date.now();
+    const queued = sql
+      .exec<{ objectKey: string }>(
+        "SELECT object_key AS objectKey FROM attachment_cleanup WHERE attachment_id = ?",
+        attId,
+      )
+      .toArray();
+    const staged = queued.find((lease) => isStagedLease(sql, lease.objectKey, now));
+    if (staged) return Response.json({ objectKey: staged.objectKey });
+    // Deleted (or an expired lease) and waiting for the collector: its bytes may still be in R2, but nobody reads them.
+    if (queued.length > 0) return new Response("attachment deleted", { status: 410 });
+    return new Response("not found", { status: 404 });
+  }
+
+  /**
+   * Staging writes durable state, so it is admitted on the same boundary as every
+   * other write, and on the uploader's access as it stands now: the upload route
+   * may have spent a long time buffering the body first, and the D1 verdict itself
+   * can be answered after a prepare landed.
+   */
+  private async stageAttachment(
+    boardId: string,
+    userId: string,
+    input: RouteInput<"attachmentStage">,
+  ): Promise<Response> {
+    const attachmentId = input.id;
+    let objectKey = attachmentObjectKey(boardId, attachmentId);
+    if (input.objectKey?.startsWith(`${boardId}/`)) {
+      objectKey = input.objectKey;
+    }
+
+    const existingConflict =
+      this.ctx.storage.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count
+           FROM attachment_cleanup
+          WHERE object_key = ?
+            AND (claim_token IS NOT NULL OR deleted_at IS NOT NULL OR reason = 'deleted')`,
+          objectKey,
+        )
+        .toArray()[0]?.count ?? 0;
+    if (existingConflict > 0) {
+      return Response.json({ error: "attachment object is currently being collected" }, { status: 409 });
+    }
+    // A full board would refuse the `attachment.create`, so an upload is refused before its bytes reach R2.
+    // A transfer's stage (it names its object key) is not: the import checks the whole bundle against the bound.
+    if (input.objectKey === undefined) {
+      // The caller's own uploads staged and not yet created count too, or a batch dropped onto a nearly full board all
+      // lands in R2 and all but the first wait out their lease there. Only the caller's: another member's unused leases
+      // (up to the upload rate for an hour) must not refuse this one. A transfer's copies (`board/transfer/id`) do not
+      // count, nor this key's own retry.
+      const staged = this.ctx.storage.sql
+        .exec<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM attachment_cleanup
+            WHERE deleted_at IS NULL AND delete_after > ? AND reason = 'staged' AND claim_token IS NULL
+              AND staged_by = ? AND object_key NOT LIKE '%/%/%' AND object_key <> ?`,
+          Date.now(),
+          userId,
+          objectKey,
+        )
+        .one().count;
+      if (exceedsBoardRowBound(this.ctx.storage.sql, "attachments", 1 + staged)) {
+        return Response.json({ error: ROW_LIMIT_REFUSALS.attachments }, { status: 409 });
+      }
+    }
+
+    const deleteAfter = Date.now() + STAGED_ATTACHMENT_TTL_MS;
+    // Schedule before persisting the lease. If the event dies between these
+    // operations, an empty alarm is harmless; the reverse order could strand
+    // a lease forever.
+    await this.scheduleAlarmAt(deleteAfter);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO attachment_cleanup(object_key, attachment_id, reason, delete_after, content_type, size, staged_by)
+       VALUES (?, ?, 'staged', ?, ?, ?, ?)
+       ON CONFLICT(object_key) DO UPDATE SET
+         attachment_id = excluded.attachment_id,
+         reason = excluded.reason,
+         delete_after = excluded.delete_after,
+         content_type = excluded.content_type,
+         size = excluded.size,
+         staged_by = excluded.staged_by
+       WHERE attachment_cleanup.claim_token IS NULL
+         AND attachment_cleanup.deleted_at IS NULL
+         AND attachment_cleanup.reason = 'staged'`,
+      objectKey,
+      attachmentId,
+      deleteAfter,
+      input.contentType,
+      input.size,
+      userId,
+    );
+    return new Response(null, { status: 204 });
+  }
+
+  private async reconcileAttachments(boardId: string, input: RouteInput<"attachmentsReconcile">): Promise<Response> {
+    const items: { objectKey: string; attachmentId: string }[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const obj of input.objects) {
+      const parsed = parseAttachmentObjectKey(obj.key);
+      if (parsed && parsed.boardId === boardId && parsed.attachmentId === obj.attachmentId && !seenKeys.has(obj.key)) {
+        seenKeys.add(obj.key);
+        items.push({ objectKey: obj.key, attachmentId: obj.attachmentId });
+      }
+    }
+
+    if (items.length === 0) return Response.json({ queued: 0 });
+
+    const now = Date.now();
+    const orphanItems: { objectKey: string; attachmentId: string }[] = [];
+    const redeleteItems: { objectKey: string; attachmentId: string }[] = [];
+
+    for (const item of items) {
+      const isOwned =
+        this.ctx.storage.sql
+          .exec<{ count: number }>(
+            `SELECT COUNT(*) AS count
+             FROM attachments
+             JOIN cards ON cards.id = attachments.card_id
+            WHERE attachments.object_key = ?`,
+            item.objectKey,
+          )
+          .toArray()[0]?.count ?? 0;
+
+      if (isOwned > 0) continue;
+
+      if (isStagedLease(this.ctx.storage.sql, item.objectKey, now)) continue;
+
+      const isTombstone =
+        this.ctx.storage.sql
+          .exec<{ count: number }>(
+            `SELECT COUNT(*) AS count
+             FROM attachment_cleanup
+            WHERE object_key = ?
+              AND deleted_at IS NOT NULL`,
+            item.objectKey,
+          )
+          .toArray()[0]?.count ?? 0;
+
+      if (isTombstone > 0) {
+        redeleteItems.push(item);
+        continue;
+      }
+
+      orphanItems.push(item);
+    }
+
+    if (orphanItems.length > 0 || redeleteItems.length > 0) {
+      this.ctx.storage.setAlarm(now);
+      for (const item of orphanItems) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO attachment_cleanup(
+             object_key, attachment_id, reason, delete_after
+           ) VALUES (?, ?, 'deleted', 0)
+           ON CONFLICT(object_key) DO UPDATE SET
+             reason = 'deleted',
+             delete_after = 0
+           WHERE attachment_cleanup.claim_token IS NULL
+             AND attachment_cleanup.deleted_at IS NULL`,
+          item.objectKey,
+          item.attachmentId,
+        );
+      }
+      for (const item of redeleteItems) {
+        this.ctx.storage.sql.exec(
+          `UPDATE attachment_cleanup
+              SET delete_after = ?,
+                  reason = 'deleted'
+            WHERE object_key = ?
+              AND deleted_at IS NOT NULL`,
+          now,
+          item.objectKey,
+        );
+      }
+      this.ctx.waitUntil(this.drainAttachmentCleanup());
+    }
+    return Response.json({ queued: orphanItems.length + redeleteItems.length });
+  }
+
+  private readTransferOptions(): Response {
+    const columns = this.ctx.storage.sql
+      .exec<Pick<Column, "id" | "title" | "position">>("SELECT id, title, position FROM columns ORDER BY position, id")
+      .toArray();
+    return Response.json({ columns });
+  }
+
+  /**
+   * The dispatcher has admitted the actor already, to fail fast on one the board no
+   * longer admits; the binding verdict is the second admission below, taken after every
+   * await and right before the lock.
+   */
+  private async prepareTransfer(
+    boardId: string,
+    userId: string,
+    input: RouteInput<"transferPrepare">,
+  ): Promise<Response> {
+    const { transferId, cardId, destinationBoardId } = input;
+    const now = Date.now();
+
+    // Check if this transferId is already bound in operations history
+    const existingOp = this.ctx.storage.sql
+      .exec<{
+        cardId: string;
+        destinationBoardId: string;
+        state: string;
+      }>(
+        `SELECT card_id AS cardId, destination_board_id AS destinationBoardId, state
+           FROM card_transfer_operations
+          WHERE transfer_id = ?`,
+        transferId,
+      )
+      .toArray()[0];
+    if (existingOp) {
+      if (existingOp.cardId !== cardId) {
+        return Response.json(
+          { error: "transfer id already used for another card", code: TRANSFER_TERMINAL_CODE },
+          { status: 409 },
+        );
+      }
+      if (existingOp.destinationBoardId !== destinationBoardId) {
+        return Response.json(
+          { error: "transfer id cannot change destination board", code: TRANSFER_TERMINAL_CODE },
+          { status: 409 },
+        );
+      }
+      if (existingOp.state === "finalized" || existingOp.state === "aborted") {
+        return Response.json(
+          { error: "transfer id already used for a terminated transfer", code: TRANSFER_TERMINAL_CODE },
+          { status: 409 },
+        );
+      }
+    }
+
+    // Check if this transferId is already bound to another card or destination in active locks
+    const existingByTransferId = this.ctx.storage.sql
+      .exec<{ card_id: string; destination_board_id: string }>(
+        "SELECT card_id, destination_board_id FROM card_transfer_locks WHERE transfer_id = ?",
+        transferId,
+      )
+      .toArray()[0];
+    if (existingByTransferId) {
+      if (existingByTransferId.card_id !== cardId) {
+        return Response.json(
+          { error: "transfer id already used for another card", code: TRANSFER_TERMINAL_CODE },
+          { status: 409 },
+        );
+      }
+      if (existingByTransferId.destination_board_id !== destinationBoardId) {
+        return Response.json(
+          { error: "transfer id cannot change destination board", code: TRANSFER_TERMINAL_CODE },
+          { status: 409 },
+        );
+      }
+    }
+
+    const existingLock = this.ctx.storage.sql
+      .exec<{ transfer_id: string; destination_board_id: string; expires_at: number }>(
+        "SELECT transfer_id, destination_board_id, expires_at FROM card_transfer_locks WHERE card_id = ?",
+        cardId,
+      )
+      .toArray()[0];
+
+    if (existingLock && existingLock.transfer_id !== transferId) {
+      // Another operation holds the card. Only an expired lock may be taken over,
+      // and only once its destination settles it.
+      if (existingLock.expires_at > now) {
+        return Response.json({ error: "card transfer already in progress" }, { status: 409 });
+      }
+      const heldIds = { transferId: existingLock.transfer_id, sourceBoardId: boardId, cardId };
+      const outcome = await settle(
+        heldIds,
+        this.localTransferSource(cardId, existingLock.transfer_id, existingLock.destination_board_id, true),
+        boardDestination(this.env, { ...heldIds, destinationBoardId: existingLock.destination_board_id }),
+      );
+      // The earlier operation moved the card: there is nothing left to transfer.
+      if (outcome.kind === "finalized") return Response.json({ error: "not found" }, { status: 404 });
+      if (outcome.kind !== "released" || !outcome.cleared) {
+        return Response.json({ error: "card transfer already in progress" }, { status: 409 });
+      }
+    }
+
+    const expiresAt = now + TRANSFER_LOCK_TTL_MS;
+    // Schedule before persisting the lock to durably arrange alarm recovery.
+    await this.scheduleAlarmAt(expiresAt);
+    // The actor's access is resolved against this board's current generation with
+    // no await between the verdict and the synchronous lock write, so a revocation
+    // that landed during settlement or scheduling refuses the transfer.
+    const admission = await this.admitProtectedPath(boardId, userId);
+    if (!admission.admitted) return admission.response;
+    try {
+      const bundle = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+
+        const cardRow = sql
+          .exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE cards.id = ? AND archived_at IS NULL`, cardId)
+          .toArray()[0];
+        if (!cardRow) {
+          return { status: 404, error: "not found" } as const;
+        }
+        const card: Card = withSubtaskDone(cardRow);
+
+        const lockRow = sql
+          .exec<{ transfer_id: string; destination_board_id: string }>(
+            "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
+            cardId,
+          )
+          .toArray()[0];
+        if (lockRow) {
+          if (lockRow.transfer_id !== transferId) {
+            return { status: 409, error: "card transfer already in progress" } as const;
+          }
+          if (lockRow.destination_board_id !== destinationBoardId) {
+            return {
+              status: 409,
+              error: "transfer id cannot change destination board",
+              code: TRANSFER_TERMINAL_CODE,
+            } as const;
+          }
+        }
+
+        // A link to an archived card shows nowhere, so nobody could remove it: it goes with the card. Not asked
+        // again under this transfer's own lock: that card may have been restored since, and the lock bars removing the link.
+        const linked =
+          !lockRow &&
+          sql
+            .exec(
+              `SELECT 1 FROM card_relations
+                 JOIN cards AS other ON other.id = CASE source_card_id WHEN ?1 THEN target_card_id ELSE source_card_id END
+                WHERE (source_card_id = ?1 OR target_card_id = ?1) AND other.archived_at IS NULL
+                LIMIT 1`,
+              cardId,
+            )
+            .toArray().length > 0;
+        if (linked) {
+          return { status: 409, error: "remove card links before transferring" } as const;
+        }
+
+        const existingOpInTx = sql
+          .exec<{ card_id: string; destination_board_id: string; state: string }>(
+            "SELECT card_id, destination_board_id, state FROM card_transfer_operations WHERE transfer_id = ?",
+            transferId,
+          )
+          .toArray()[0];
+        if (existingOpInTx) {
+          if (existingOpInTx.card_id !== cardId || existingOpInTx.destination_board_id !== destinationBoardId) {
+            return {
+              status: 409,
+              error: "transfer id already used for another transfer",
+              code: TRANSFER_TERMINAL_CODE,
+            } as const;
+          }
+          if (existingOpInTx.state === "finalized" || existingOpInTx.state === "aborted") {
+            return {
+              status: 409,
+              error: "transfer id already used for a terminated transfer",
+              code: TRANSFER_TERMINAL_CODE,
+            } as const;
+          }
+        }
+
+        sql.exec(
+          `INSERT INTO card_transfer_operations(transfer_id, card_id, destination_board_id, state, created_at, updated_at)
+           VALUES (?, ?, ?, 'prepared', ?, ?)
+           ON CONFLICT(transfer_id) DO UPDATE SET
+             updated_at = excluded.updated_at`,
+          transferId,
+          cardId,
+          destinationBoardId,
+          now,
+          now,
+        );
+
+        // A retry of this transfer holds the same lock (same id and destination, checked above): it only extends it.
+        sql.exec(
+          `INSERT INTO card_transfer_locks(card_id, transfer_id, destination_board_id, phase, expires_at)
+           VALUES (?, ?, ?, 'prepared', ?)
+           ON CONFLICT(card_id) DO UPDATE SET
+             phase = excluded.phase,
+             expires_at = excluded.expires_at`,
+          cardId,
+          transferId,
+          destinationBoardId,
+          expiresAt,
+        );
+
+        const checklistItems = sql
+          .exec<Omit<ChecklistItem, "done"> & { done: number }>(
+            `${CHECKLIST_SELECT} WHERE card_id = ? ORDER BY position, id`,
+            cardId,
+          )
+          .toArray()
+          .map(withDone);
+
+        const attachments = sql
+          .exec<{
+            id: string;
+            cardId: string;
+            fileName: string;
+            contentType: string;
+            size: number;
+            objectKey: string;
+          }>(
+            `SELECT id, card_id AS cardId, file_name AS fileName,
+                    content_type AS contentType, size, object_key AS objectKey
+               FROM attachments
+              WHERE card_id = ?
+              ORDER BY id`,
+            cardId,
+          )
+          .toArray();
+
+        const comments = readCardComments(sql, cardId);
+
+        const activities = readCardActivities(sql, cardId);
+
+        const labels = sql
+          .exec<{
+            id: string;
+            name: string;
+            color: LabelColor;
+            joinId: string;
+          }>(
+            `SELECT labels.id AS id, labels.name AS name, labels.color AS color,
+                    card_labels.id AS joinId
+               FROM card_labels
+               JOIN labels ON labels.id = card_labels.label_id
+              WHERE card_labels.card_id = ?
+              ORDER BY labels.name, labels.id`,
+            cardId,
+          )
+          .toArray();
+
+        const bundleResult: PreparedCardTransferBundle = {
+          card,
+          checklistItems,
+          attachments,
+          comments,
+          activities,
+          labels,
+          developmentPullRequests: readCardPullRequests(sql, cardId),
+          developmentBranches: readCardBranchesForTransfer(sql, cardId),
+          developmentUnlinks: readCardUnlinks(sql, cardId),
+        };
+        return { status: 200, bundle: bundleResult } as const;
+      });
+
+      if (bundle.status !== 200) {
+        return Response.json(
+          { error: bundle.error, ...(bundle.code ? { code: bundle.code } : {}) },
+          { status: bundle.status },
+        );
+      }
+      // Here, not in the Worker: parsing a long description takes longer than the free plan's 10 ms of CPU per request.
+      const { card: movedCard, comments: movedComments, attachments: movedAttachments } = bundle.bundle;
+      const attachmentIds = movedAttachments.map((attachment) => attachment.id);
+      const rewrite = (text: string) => rewriteAttachmentUrls(text, boardId, destinationBoardId, attachmentIds);
+      movedCard.description = rewrite(movedCard.description);
+      for (const comment of movedComments) comment.body = rewrite(comment.body);
+      return Response.json({ bundle: bundle.bundle });
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : "could not prepare transfer" },
+        { status: 500 },
+      );
+    }
+  }
+
+  private async importTransfer(
+    boardId: string,
+    userId: string,
+    input: RouteInput<"transferImport">,
+  ): Promise<Response> {
+    const { transferId, sourceBoardId, destinationColumnId, bundle } = input;
+    const assigneeId = input.assigneeId ?? null;
+    // The webhook router must know this board before the card arrives: a transferred
+    // card's PR or branch text names the old board's key, so the pointer is its only way in. Written
+    // first so a D1 failure fails the import cleanly; a pointer to an import that never
+    // commits is harmless, the next event for that PR or branch drops it. Before admission, which
+    // must stay right against the transaction.
+    try {
+      await batchRoutes(this.env, [
+        ...bundle.developmentPullRequests.map((pr) =>
+          pullRequestRouteStatement(this.env, boardId, pr.repositoryId, pr.number, true),
+        ),
+        ...bundle.developmentBranches.map((branch) =>
+          branchRouteStatement(this.env, boardId, branch.repositoryId, branch.name, true),
+        ),
+      ]);
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : "could not route pull requests and branches" },
+        { status: 500 },
+      );
+    }
+    // Admission comes after the body so no await separates the verdict from the
+    // synchronous import transaction. The assignee is re-read here like the actor: the
+    // Worker's member list is from before the saga, and someone removed since is dropped
+    // (the card lands unassigned) rather than failing the whole move.
+    const admission = await this.admitProtectedPath(
+      boardId,
+      userId,
+      assigneeId === null ? undefined : () => this.currentAssigneeEligible(boardId, assigneeId),
+    );
+    if (!admission.admitted) return admission.response;
+    const importedAssigneeId = admission.probeAllowed ? assigneeId : null;
+    try {
+      const importOutcome = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+
+        const existingReceipt = readReceipt(sql, transferId);
+        if (existingReceipt) {
+          if (existingReceipt.sourceBoardId !== sourceBoardId || existingReceipt.cardId !== bundle.card.id) {
+            throw new ImportConflictError(409, "transfer id already used for another transfer", TRANSFER_TERMINAL_CODE);
+          }
+          if (existingReceipt.taskNumber < 0) {
+            throw new ImportConflictError(409, "transfer operation was aborted", TRANSFER_TERMINAL_CODE);
+          }
+          return { status: 200, receipt: existingReceipt, existingReceipt: true } as const;
+        }
+
+        const existingCard = sql.exec<{ id: string }>("SELECT id FROM cards WHERE id = ?", bundle.card.id).toArray()[0];
+        if (existingCard) {
+          throw new ImportConflictError(409, "card already exists on destination board");
+        }
+
+        const column = sql
+          .exec<{ id: string }>("SELECT id FROM columns WHERE id = ?", destinationColumnId)
+          .toArray()[0];
+        if (!column) {
+          throw new ImportConflictError(400, "destination column not found");
+        }
+        // Not terminal: the saga fences this operation and releases the source, so the card stays where it was.
+        const tooBig = transferBoundRefusal(sql, {
+          description: bundle.card.description,
+          checklistItems: bundle.checklistItems.length,
+          attachments: bundle.attachments.length,
+          labels: bundle.labels,
+        });
+        if (tooBig) throw new ImportConflictError(409, tooBig);
+
+        const nowMs = Date.now();
+        const resolvedDestKeys = new Map<string, string>();
+        for (const att of bundle.attachments) {
+          const transferKey = attachmentTransferObjectKey(boardId, transferId, att.id);
+          if (!isStagedLease(sql, transferKey, nowMs)) {
+            throw new ImportConflictError(409, "attachment staging lease expired before import");
+          }
+          resolvedDestKeys.set(att.id, transferKey);
+        }
+        const lastPosition =
+          sql
+            .exec<{ position: string }>(
+              "SELECT position FROM cards WHERE column_id = ? AND archived_at IS NULL ORDER BY position DESC, id DESC LIMIT 1",
+              destinationColumnId,
+            )
+            .toArray()[0]?.position ?? null;
+        const position = generateKeyBetween(lastPosition, null);
+
+        const taskNumber = allocateTaskNumber(sql);
+
+        sql.exec(
+          `INSERT INTO cards(id, column_id, title, description, position,
+                             task_number, assignee_id, priority, task_type, due_date,
+                             created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          bundle.card.id,
+          destinationColumnId,
+          bundle.card.title,
+          bundle.card.description,
+          position,
+          taskNumber,
+          importedAssigneeId,
+          bundle.card.priority,
+          bundle.card.taskType === "subtask" ? "task" : bundle.card.taskType,
+          bundle.card.dueDate ?? null,
+          bundle.card.createdAt,
+          bundle.card.updatedAt,
+        );
+        // Appending after a long tail key lengthens it, past the wire's 64 characters after "z"×64: the column is rewritten as a mutation's is.
+        const rebalanced = rebalanceLongKeys(sql, inColumn(destinationColumnId, [position], bundle.card.id));
+        if (rebalanced === null && position.length > 64)
+          throw new ImportConflictError(409, "no position left in destination column");
+
+        for (const item of bundle.checklistItems) {
+          sql.exec(
+            `INSERT INTO checklist_items(id, card_id, text, done, position)
+             VALUES (?, ?, ?, ?, ?)`,
+            item.id,
+            bundle.card.id,
+            item.text,
+            item.done ? 1 : 0,
+            item.position,
+          );
+        }
+
+        // Each insert consumes its lease: trigger `attachments_preserve_imported_object` deletes the staged row.
+        for (const att of bundle.attachments) {
+          const destObjectKey = resolvedDestKeys.get(att.id)!;
+          sql.exec(
+            `INSERT INTO attachments(id, card_id, file_name, content_type, size, object_key)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            att.id,
+            bundle.card.id,
+            att.fileName,
+            att.contentType,
+            att.size,
+            destObjectKey,
+          );
+        }
+
+        for (const comment of bundle.comments) {
+          sql.exec(
+            `INSERT INTO comments(id, card_id, author_id, parent_comment_id, deleted, body, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            comment.id,
+            bundle.card.id,
+            comment.authorId,
+            comment.parentCommentId,
+            comment.deleted ? 1 : 0,
+            comment.body,
+            comment.createdAt,
+            comment.updatedAt,
+          );
+        }
+
+        for (const act of bundle.activities) {
+          sql.exec(
+            `INSERT INTO activities(id, card_id, actor_id, detail_json, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            act.id,
+            bundle.card.id,
+            act.actorId,
+            JSON.stringify(act.detail),
+            act.createdAt,
+          );
+        }
+
+        const existingLabels = sql.exec<Label>("SELECT id, name, color FROM labels").toArray();
+
+        for (const srcLabel of bundle.labels) {
+          const match = existingLabels.find((l) => l.name === srcLabel.name && l.color === srcLabel.color);
+          let targetLabelId: string;
+          if (match) {
+            targetLabelId = match.id;
+          } else {
+            targetLabelId = crypto.randomUUID();
+            sql.exec(
+              "INSERT INTO labels(id, name, color) VALUES (?, ?, ?)",
+              targetLabelId,
+              srcLabel.name,
+              srcLabel.color,
+            );
+            existingLabels.push({
+              id: targetLabelId,
+              name: srcLabel.name,
+              color: srcLabel.color,
+            });
+          }
+          const freshJoinId = crypto.randomUUID();
+          sql.exec(
+            "INSERT INTO card_labels(id, card_id, label_id) VALUES (?, ?, ?)",
+            freshJoinId,
+            bundle.card.id,
+            targetLabelId,
+          );
+        }
+
+        importCardPullRequests(sql, bundle.card.id, bundle.developmentPullRequests);
+        importCardBranches(sql, bundle.card.id, bundle.developmentBranches);
+        importCardUnlinks(sql, bundle.card.id, bundle.developmentUnlinks);
+
+        sql.exec(
+          `INSERT INTO card_transfer_receipts(transfer_id, source_board_id, card_id, task_number)
+           VALUES (?, ?, ?, ?)`,
+          transferId,
+          sourceBoardId,
+          bundle.card.id,
+          taskNumber,
+        );
+
+        const newReceipt: CardTransferReceipt = {
+          sourceBoardId,
+          cardId: bundle.card.id,
+          transferId,
+          taskNumber,
+        };
+        return {
+          status: 200,
+          receipt: newReceipt,
+          existingReceipt: false,
+          imported: this.importedCard(bundle.card.id),
+          rebalanced,
+        } as const;
+      });
+
+      // Re-asserts the pointers written above, in case an event for one of these PRs or branches
+      // arrived in between and dropped it while the card was not here yet.
+      this.ctx.waitUntil(
+        this.settleDevelopmentRoutes({
+          pullRequests: bundle.developmentPullRequests,
+          branches: bundle.developmentBranches,
+        }),
+      );
+
+      // The card, not a snapshot: one carries the whole board, and a live socket reads it as a reconnect. A replay changed nothing, so sends nothing.
+      // A rewrite of the column's keys follows it, as it follows a mutation's frames.
+      if (!importOutcome.existingReceipt) {
+        this.sendToAll(
+          [importOutcome.imported, ...(importOutcome.rebalanced ? [importOutcome.rebalanced] : [])].map((frame) =>
+            JSON.stringify(frame),
+          ),
+        );
+      }
+
+      return Response.json({ receipt: importOutcome.receipt, existingReceipt: importOutcome.existingReceipt });
+    } catch (err) {
+      if (err instanceof ImportConflictError) {
+        return Response.json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+      }
+      return Response.json({ error: err instanceof Error ? err.message : "could not import card" }, { status: 500 });
+    }
+  }
+
+  private async finalizeTransfer(input: RouteInput<"transferFinalize">): Promise<Response> {
+    const { transferId, cardId, destinationBoardId } = input;
+    // Before the write, as the socket path does: the delete queues R2 keys, and if this event died after the
+    // commit with only the `waitUntil` drain below, nothing would wake to collect them.
+    this.ctx.storage.setAlarm(Date.now());
+    try {
+      const outcome = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+
+        const op = sql
+          .exec<{
+            cardId: string;
+            destinationBoardId: string;
+            state: string;
+          }>(
+            `SELECT card_id AS cardId, destination_board_id AS destinationBoardId,
+                    state
+               FROM card_transfer_operations
+              WHERE transfer_id = ?`,
+            transferId,
+          )
+          .toArray()[0];
+
+        if (op) {
+          if (op.cardId !== cardId) {
+            return {
+              status: 409,
+              error: "transfer operation identity mismatch",
+              code: TRANSFER_TERMINAL_CODE,
+            } as const;
+          }
+          if (destinationBoardId && op.destinationBoardId !== destinationBoardId) {
+            return { status: 409, error: "transfer destination board mismatch", code: TRANSFER_TERMINAL_CODE } as const;
+          }
+          if (op.state === "finalized") {
+            return { status: 200, absent: true } as const;
+          }
+          if (op.state === "aborted") {
+            return { status: 410, error: "transfer operation was aborted", code: TRANSFER_TERMINAL_CODE } as const;
+          }
+        }
+
+        const card = sql.exec<{ id: string }>("SELECT id FROM cards WHERE id = ?", cardId).toArray()[0];
+        if (!card) {
+          this.deleteTransferLock(cardId, transferId);
+          if (op) {
+            sql.exec(
+              "UPDATE card_transfer_operations SET state = 'finalized', updated_at = ? WHERE transfer_id = ?",
+              Date.now(),
+              transferId,
+            );
+          }
+          return { status: 200, absent: true } as const;
+        }
+
+        const lock = sql
+          .exec<{ transfer_id: string; destination_board_id: string }>(
+            "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
+            cardId,
+          )
+          .toArray()[0];
+        if (!lock || lock.transfer_id !== transferId) {
+          return { status: 409, error: "transfer lock mismatch", code: TRANSFER_TERMINAL_CODE } as const;
+        }
+        if (destinationBoardId && lock.destination_board_id !== destinationBoardId) {
+          return { status: 409, error: "transfer destination board mismatch", code: TRANSFER_TERMINAL_CODE } as const;
+        }
+
+        this.deleteCardAggregate([cardId]);
+        this.deleteTransferLock(cardId, transferId);
+        if (op) {
+          sql.exec(
+            "UPDATE card_transfer_operations SET state = 'finalized', updated_at = ? WHERE transfer_id = ?",
+            Date.now(),
+            transferId,
+          );
+        }
+        return { status: 200, absent: false } as const;
+      });
+
+      if (outcome.status !== 200) {
+        return Response.json(
+          { error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) },
+          { status: outcome.status },
+        );
+      }
+
+      // The card is gone for good: peers drop it, as for a purge. A snapshot would read to a live socket as a
+      // reconnect and mark everyone's pending mutations "could not verify". An already-absent card changed nothing.
+      if (!outcome.absent) this.broadcast({ type: "archive.purged", cardIds: [cardId] });
+
+      this.ctx.waitUntil(this.drainAttachmentCleanup());
+      return Response.json({ ok: true });
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : "could not finalize transfer" },
+        { status: 500 },
+      );
+    }
+  }
+
+  private async releaseTransfer(boardId: string, input: RouteInput<"transferRelease">): Promise<Response> {
+    const { transferId, cardId, destinationBoardId } = input;
+
+    const curLock = this.ctx.storage.sql
+      .exec<{ transfer_id: string; destination_board_id: string }>(
+        "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
+        cardId,
+      )
+      .toArray()[0];
+
+    // A lock a newer transfer holds means this id's lock is already gone: released, like no lock at all, so a
+    // retry of the old id gets its own terminal answer rather than a retryable compensation failure.
+    if (!curLock || curLock.transfer_id !== transferId) return Response.json({ ok: true });
+
+    // The lock's own destination wins: a request naming another board (a reused id whose receipt there belongs
+    // to another operation) would fence that board and free the lock while the named one may hold the card.
+    if (destinationBoardId && curLock.destination_board_id !== destinationBoardId) {
+      return Response.json(
+        { error: "transfer destination board mismatch; lock retained", code: TRANSFER_TERMINAL_CODE },
+        { status: 409 },
+      );
+    }
+    const releaseIds = { transferId, sourceBoardId: boardId, cardId };
+    const outcome = await settle(
+      releaseIds,
+      this.localTransferSource(cardId, transferId, curLock.destination_board_id, true),
+      boardDestination(this.env, { ...releaseIds, destinationBoardId: curLock.destination_board_id }),
+    );
+    if (outcome.kind === "finalized") return Response.json({ ok: true, committed: true });
+    if (outcome.kind === "released") return Response.json({ ok: true });
+    if (outcome.why === "unreachable") {
+      return Response.json({ error: "destination unreachable; lock retained" }, { status: 500 });
+    }
+    if (outcome.why === "mismatch") {
+      return Response.json(
+        { error: "destination abort receipt mismatch; lock retained", code: TRANSFER_TERMINAL_CODE },
+        { status: 409 },
+      );
+    }
+    return Response.json({ error: "destination abort fence failed; lock retained" }, { status: 500 });
+  }
+
+  private readTransferReceipt(input: RouteInput<"transferReceipt">): Response {
+    const { transferId, sourceBoardId, cardId } = input;
+    const receipt = readReceipt(this.ctx.storage.sql, transferId);
+    if (!receipt) {
+      return Response.json({ error: "not found" }, { status: 404 });
+    }
+    if (receipt.sourceBoardId !== sourceBoardId || receipt.cardId !== cardId) {
+      return Response.json(
+        { error: "transfer id already used for another transfer", code: TRANSFER_TERMINAL_CODE },
+        { status: 409 },
+      );
+    }
+    if (receipt.taskNumber < 0) {
+      return Response.json(
+        { error: "transfer operation was aborted", aborted: true, code: TRANSFER_TERMINAL_CODE },
+        { status: 410 },
+      );
+    }
+    return Response.json({ receipt });
+  }
+
+  private abortTransfer(boardId: string, input: RouteInput<"transferAbort">): Response {
+    const { transferId, sourceBoardId, cardId } = input;
+    let expired = false;
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const receipt = readReceipt(sql, transferId);
+
+      if (receipt) {
+        if (receipt.sourceBoardId !== sourceBoardId || receipt.cardId !== cardId) {
+          return {
+            status: 409,
+            error: "transfer id already used for another transfer",
+            code: TRANSFER_TERMINAL_CODE,
+          } as const;
+        }
+        if (receipt.taskNumber >= 0) {
+          return { status: 200, committed: true, receipt } as const;
+        }
+        // Again on a repeated abort: a stage that raced the first one leased a copy after it.
+        expired = expireTransferLeases(sql, boardId, transferId);
+        return { status: 200, committed: false, aborted: true, receipt } as const;
+      }
+
+      sql.exec(
+        `INSERT INTO card_transfer_receipts(transfer_id, source_board_id, card_id, task_number)
+         VALUES (?, ?, ?, -1)`,
+        transferId,
+        sourceBoardId,
+        cardId,
+      );
+      expired = expireTransferLeases(sql, boardId, transferId);
+      const newReceipt: CardTransferReceipt = {
+        sourceBoardId,
+        cardId,
+        transferId,
+        taskNumber: -1,
+      };
+      return { status: 200, committed: false, aborted: true, receipt: newReceipt } as const;
+    });
+    if (outcome.status !== 200) {
+      return Response.json(
+        { error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) },
+        { status: outcome.status },
+      );
+    }
+    if (expired) {
+      // The alarm is the backstop if the background drain is cut off; otherwise the rows wait for the stage's alarm.
+      this.ctx.storage.setAlarm(Date.now());
+      this.ctx.waitUntil(this.drainAttachmentCleanup());
+    }
+    return Response.json(outcome);
+  }
+
+  /** The realtime socket: a plain upgrade request for any path the table does not own. */
+  private async acceptSocket(request: Request, boardId: string | null, userId: string | null): Promise<Response> {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("expected websocket upgrade", { status: 426 });
+    }
+    if (userId === null || userId.length === 0 || userId.length > 64) {
+      return new Response("invalid user id", { status: 400 });
+    }
+    if (boardId === null || !ATTACHMENT_BOARD_ID.test(boardId)) {
+      return new Response("invalid board id", { status: 400 });
+    }
+    // Fail fast on a board whose access is already changing, then confirm the same
+    // boundary after the identity read: the two reads must agree, or this socket
+    // would be accepted against a policy that moved while it waited.
+    const before = this.policyBoundary();
+    if (!before || before.frozen === 1 || before.pendingOperationId !== null) return this.accessChangingResponse();
+    const access = await this.currentBoardAccess(boardId, userId);
+    // A delete that ran during the read has already closed every socket: nothing would close this one.
+    if (this.deleting) return new Response("board deleted", { status: 410 });
+    if (access.kind === "transition") return this.accessChangingResponse();
+    if (access.kind === "denied") return new Response("forbidden", { status: 403 });
+    const after = this.policyBoundary();
+    if (!after || after.frozen === 1 || after.pendingOperationId !== null || after.generation !== before.generation)
+      return this.accessChangingResponse();
+
+    // The Worker's header is the capability it decided with, and the DO requires
+    // its own later verdict as well: a header that outlived a demotion cannot hand
+    // management back to a user who no longer has it.
+    const canManageColumns =
+      access.canManageColumns && request.headers.get(INTERNAL_CAN_MANAGE_COLUMNS_HEADER) === "true";
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({
+      userId,
+      boardId,
+      canManageColumns,
+      isAdmin: access.operator,
+      generation: after.generation,
+      protocolVersion: REALTIME_PROTOCOL_VERSION,
+      sessionHash: sessionHashOf(request.headers),
+    });
+    try {
+      this.send(server, this.snapshot());
+    } catch {
+      // The socket is already accepted, so a snapshot that cannot be sent (e.g. past the message size cap) closes it rather than throwing out of fetch.
+      try {
+        server.close(1011, "Board snapshot could not be sent");
+      } catch {
+        // Already closing.
+      }
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    await this.recoverExpiredTransferLocks(now);
+    const cardIds = this.purgeExpiredArchivedCards(now);
+    if (cardIds.length > 0) {
+      this.broadcast({ type: "archive.purged", cardIds });
+    }
+
+    // Inserting a receipt schedules an alarm for after its expiry, and this reschedules for the oldest one left below, so a quiet board still prunes them.
+    // shortcut: a full scan, since the table is keyed by credential and operation key; index created_at if a board ever holds enough receipts to notice.
+    this.ctx.storage.sql.exec(
+      "DELETE FROM mcp_operation_receipts WHERE created_at <= ?",
+      now - MCP_RECEIPT_RETENTION_MS,
+    );
+
+    const drained = await this.drainAttachmentCleanup();
+    // A failed R2 delete already scheduled its own retry, and counting the rows still due behind it would spin
+    // the alarm, so a lease only sets the next wake-up after a clean drain.
+    const nextAttachment = drained ? this.nextAttachmentWake() : null;
+    const nextArchive = this.ctx.storage.sql
+      .exec<{ expireAt: number | null }>(
+        // MIN of the bare column, so `cards_archived_at` answers it; an empty archive is NULL either way.
+        "SELECT MIN(archived_at) + ? AS expireAt FROM cards WHERE archived_at IS NOT NULL",
+        CARD_ARCHIVE_RETENTION_MS,
+      )
+      .toArray()[0]?.expireAt;
+    const canRecover = this.transferBoardId() !== undefined;
+
+    const nextLock = this.ctx.storage.sql
+      .exec<{ expireAt: number | null }>(
+        canRecover
+          ? "SELECT MIN(expires_at) AS expireAt FROM card_transfer_locks"
+          : "SELECT MIN(expires_at) AS expireAt FROM card_transfer_locks WHERE expires_at > ?",
+        ...(canRecover ? [] : [now]),
+      )
+      .toArray()[0]?.expireAt;
+
+    // Everything due was just deleted, so the oldest receipt left expires strictly later and this cannot spin.
+    const nextReceipt = this.ctx.storage.sql
+      .exec<{ expireAt: number | null }>(
+        "SELECT MIN(created_at) + ? AS expireAt FROM mcp_operation_receipts",
+        MCP_RECEIPT_ALARM_MS,
+      )
+      .toArray()[0]?.expireAt;
+
+    const candidates = [nextAttachment, nextArchive, nextLock, nextReceipt].filter(
+      (at): at is number => at !== null && at !== undefined,
+    );
+    if (candidates.length > 0) {
+      await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(...candidates)));
+    }
+  }
+
+  /** This board's own id, recorded in meta so cross-board settlement can name the source. */
+  private transferBoardId(): string | undefined {
+    let thisBoardId = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'")
+      .toArray()[0]?.value;
+
+    if (!thisBoardId) {
+      const idObj: unknown = this.ctx.id;
+      const ctxName =
+        idObj && typeof idObj === "object" && "name" in idObj && typeof idObj.name === "string"
+          ? idObj.name
+          : undefined;
+      if (ctxName && ATTACHMENT_BOARD_ID.test(ctxName)) {
+        thisBoardId = ctxName;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO meta(key, value) VALUES ('board_id', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          thisBoardId,
+        );
+      }
+    }
+    return thisBoardId;
+  }
+
+  private deleteTransferLock(cardId: string, transferId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM card_transfer_locks WHERE card_id = ? AND transfer_id = ?",
+      cardId,
+      transferId,
+    );
+  }
+
+  private async recoverExpiredTransferLocks(now: number): Promise<void> {
+    const thisBoardId = this.transferBoardId();
+
+    const expiredLocks = this.ctx.storage.sql
+      .exec<TransferLock>(
+        `SELECT card_id AS cardId, transfer_id AS transferId, destination_board_id AS destinationBoardId
+           FROM card_transfer_locks
+          WHERE expires_at <= ?
+          LIMIT 50`,
+        now,
+      )
+      .toArray();
+
+    // Without knowing this board's ID, automatic cross-board recovery cannot safely ask
+    // the destination or establish an abort fence.
+    // We MUST NOT silently unlock or advance expires_at in an indefinite spin.
+    // The lock remains in place (preserving source write fencing) until a request visits
+    // this board and populates meta.board_id, establishing deterministic wake-up.
+    if (expiredLocks.length === 0 || !thisBoardId) return;
+
+    for (const lock of expiredLocks) {
+      await this.settleTransferLock(lock, thisBoardId);
+    }
+  }
+
+  /**
+   * Settles one outbound transfer lock against its destination: a committed
+   * destination finalizes (the source card is deleted), an aborted one releases the
+   * lock. Anything unresolved keeps the lock with a bounded retry delay and answers
+   * `"retry"`. Shared by alarm recovery and the access-change fence.
+   */
+  private async settleTransferLock(
+    lock: TransferLock,
+    thisBoardId: string,
+    broadcast = true,
+  ): Promise<"settled" | "retry"> {
+    const ids = { transferId: lock.transferId, sourceBoardId: thisBoardId, cardId: lock.cardId };
+    try {
+      const outcome = await settle(
+        ids,
+        this.localTransferSource(lock.cardId, lock.transferId, lock.destinationBoardId, broadcast),
+        boardDestination(this.env, { ...ids, destinationBoardId: lock.destinationBoardId }),
+      );
+      if (outcome.kind !== "retry") return "settled";
+    } catch {
+      // D1 or local storage error: fall through to the bounded retry.
+    }
+    // Unresolved: keep the lock and try again after a bounded delay.
+    this.ctx.storage.sql.exec(
+      "UPDATE card_transfer_locks SET expires_at = ? WHERE card_id = ? AND transfer_id = ?",
+      // Read now, not at the pass's start: a pass settling many locks in turn could set an expiry already past.
+      Date.now() + TRANSFER_RETRY_DELAY_MS,
+      lock.cardId,
+      lock.transferId,
+    );
+    return "retry";
+  }
+
+  /**
+   * This board as the source participant of `settle`: finalize and release run on
+   * local storage, and act only while `transferId` still holds the card's lock and
+   * that lock still names `destinationBoardId`. A lock that moved on answers 409 and
+   * nothing changes.
+   */
+  private localTransferSource(
+    cardId: string,
+    transferId: string,
+    destinationBoardId: string,
+    broadcast: boolean,
+  ): Pick<SourceParticipant, "finalize" | "release"> {
+    const settleLock = (state: "finalized" | "aborted") =>
+      this.ctx.storage.transactionSync(() => {
+        const cur = this.ctx.storage.sql
+          .exec<{ transfer_id: string; destination_board_id: string }>(
+            "SELECT transfer_id, destination_board_id FROM card_transfer_locks WHERE card_id = ?",
+            cardId,
+          )
+          .toArray()[0];
+        if (!cur || cur.transfer_id !== transferId || cur.destination_board_id !== destinationBoardId) return false;
+        if (state === "finalized") this.deleteCardAggregate([cardId]);
+        this.deleteTransferLock(cardId, transferId);
+        this.ctx.storage.sql.exec(
+          "UPDATE card_transfer_operations SET state = ?, updated_at = ? WHERE transfer_id = ?",
+          state,
+          Date.now(),
+          transferId,
+        );
+        return true;
+      });
+    const answer = (done: boolean) => ({ status: done ? 200 : 409, body: {} });
+    return {
+      finalize: async () => {
+        // Before the write, for the R2 keys the delete queues (see `finalizeTransfer`).
+        this.ctx.storage.setAlarm(Date.now());
+        const done = settleLock("finalized");
+        if (done) {
+          if (broadcast) this.broadcast({ type: "archive.purged", cardIds: [cardId] });
+          this.ctx.waitUntil(this.drainAttachmentCleanup());
+        }
+        return answer(done);
+      },
+      release: async () => answer(settleLock("aborted")),
+    };
+  }
+
+  private async scheduleAlarmAt(at: number): Promise<void> {
+    const now = Date.now();
+    const normalized = at <= now ? now + 1 : at;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || normalized < scheduled) await this.ctx.storage.setAlarm(normalized);
+  }
+
+  private purgeExpiredArchivedCards(now: number): string[] {
+    const due = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        `SELECT id
+           FROM cards
+          WHERE archived_at <= ?
+          ORDER BY archived_at, id
+          LIMIT 1000`,
+        now - CARD_ARCHIVE_RETENTION_MS,
+      )
+      .toArray();
+    if (due.length === 0) return [];
+
+    const cardIds = due.map(({ id }) => id);
+    this.ctx.storage.transactionSync(() => {
+      this.deleteCardAggregate(cardIds);
+    });
+    return cardIds;
+  }
+
+  private deleteCardAggregate(cardIds: readonly string[]): void {
+    this.settleHeldRoutes(deleteCards(this.ctx.storage.sql, cardIds));
+  }
+
+  /** Syncs the routing pointers for what a delete held; nothing to settle when it held none. */
+  private settleHeldRoutes(held: HeldRoutes): void {
+    if (held.pullRequests.length > 0 || held.branches.length > 0)
+      this.ctx.waitUntil(this.settleDevelopmentRoutes(held));
+  }
+
+  /**
+   * Makes the D1 routing pointers match what this board holds for these pull requests and
+   * branches: a pointer while any card links one, none otherwise. It reads the rows after the
+   * caller's transaction has settled, so a rolled-back change leaves the pointer alone, and once
+   * more after its write lands: a link or unlink of the same one that committed meanwhile may have
+   * landed its own write first, so a pointer that no longer matches is written again. Each pass is one
+   * D1 batch, however many refs it holds (a purge can hold hundreds).
+   * Best effort, and logged: a stale pointer is dropped by the next event for its PR or branch, and
+   * a missing one is re-added by the next event that names one of its cards' keys.
+   */
+  private async settleDevelopmentRoutes(
+    held: {
+      pullRequests: ReadonlyArray<{ repositoryId: number; number: number }>;
+      branches: ReadonlyArray<{ repositoryId: number; name: string }>;
+    },
+    knownBoardId?: string,
+  ): Promise<void> {
+    await Promise.resolve();
+    const sql = this.ctx.storage.sql;
+    const boardId =
+      knownBoardId ?? sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'").toArray()[0]?.value;
+    if (!boardId) return;
+    const holder = (table: string, column: string, repositoryId: number, ref: number | string) => () =>
+      sql.exec(`SELECT 1 FROM ${table} WHERE repository_id = ? AND ${column} = ? LIMIT 1`, repositoryId, ref).toArray()
+        .length > 0;
+    const refs = [
+      ...held.pullRequests.map(({ repositoryId, number }) => ({
+        holds: holder("card_development_pull_requests", "number", repositoryId, number),
+        statement: (linked: boolean) => pullRequestRouteStatement(this.env, boardId, repositoryId, number, linked),
+      })),
+      ...held.branches.map(({ repositoryId, name }) => ({
+        holds: holder("card_development_branches", "name", repositoryId, name),
+        statement: (linked: boolean) => branchRouteStatement(this.env, boardId, repositoryId, name, linked),
+      })),
+    ];
+    try {
+      const linked = refs.map((ref) => ref.holds());
+      await batchRoutes(
+        this.env,
+        refs.map((ref, i) => ref.statement(linked[i]!)),
+      );
+      await batchRoutes(
+        this.env,
+        refs.flatMap((ref, i) => (ref.holds() === linked[i] ? [] : [ref.statement(!linked[i])])),
+      );
+    } catch (err) {
+      console.warn("[board] could not sync routing pointers:", err instanceof Error ? err.message : err);
+    }
+  }
+
+  /** When the attachment queue next needs the alarm: its earliest pending `delete_after` later than `after`, or null when nothing is pending. */
+  private nextAttachmentWake(after = Number.MIN_SAFE_INTEGER): number | null {
+    return (
+      this.ctx.storage.sql
+        .exec<{ deleteAfter: number | null }>(
+          `SELECT MIN(delete_after) AS deleteAfter
+             FROM attachment_cleanup
+            WHERE (deleted_at IS NULL OR delete_after > 0)
+              AND delete_after > ?`,
+          after,
+        )
+        .toArray()[0]?.deleteAfter ?? null
+    );
+  }
+
+  private async drainAttachmentCleanup(): Promise<boolean> {
+    const now = Date.now();
+    // Metadata whose card row is gone owns nothing; deleting it enqueues each object
+    // key (delete_after = 0) through attachments_queue_object_delete for this pass.
+    // Archived cards still exist, so their attachments are untouched.
+    this.ctx.storage.sql.exec("DELETE FROM attachments WHERE card_id NOT IN (SELECT id FROM cards)");
+    const due = this.ctx.storage.sql
+      .exec<{ objectKey: string; claimToken: string | null; deletedAt: number | null }>(
+        `SELECT object_key AS objectKey, claim_token AS claimToken, deleted_at AS deletedAt
+           FROM attachment_cleanup
+          WHERE (deleted_at IS NULL OR delete_after > 0)
+            AND delete_after <= ?
+          ORDER BY delete_after, object_key
+          LIMIT 1000`,
+        now,
+      )
+      .toArray();
+
+    if (due.length > 0) {
+      const toDelete: { objectKey: string; claimToken: string }[] = [];
+      const obsoleteCleanup: { objectKey: string; claimToken: string | null }[] = [];
+
+      for (const { objectKey, claimToken, deletedAt } of due) {
+        const isOwned =
+          this.ctx.storage.sql
+            .exec<{ count: number }>(
+              "SELECT COUNT(*) AS count FROM attachments JOIN cards ON cards.id = attachments.card_id WHERE attachments.object_key = ?",
+              objectKey,
+            )
+            .toArray()[0]?.count ?? 0;
+
+        if (deletedAt === null && isOwned > 0) {
+          obsoleteCleanup.push({ objectKey, claimToken });
+        } else if (claimToken !== null) {
+          // Previously claimed row (abandoned claim, retry, or tombstone redelete): keep exact claimToken and retry idempotent R2 delete
+          this.ctx.storage.sql.exec(
+            "UPDATE attachment_cleanup SET claimed_at = ? WHERE object_key = ? AND claim_token = ?",
+            now,
+            objectKey,
+            claimToken,
+          );
+          toDelete.push({ objectKey, claimToken });
+        } else {
+          // Atomically claim exact queue row with token/state before awaiting R2 delete
+          const newClaimToken = crypto.randomUUID();
+          this.ctx.storage.sql.exec(
+            `UPDATE attachment_cleanup
+                SET claim_token = ?, claimed_at = ?
+              WHERE object_key = ?
+                AND delete_after <= ?
+                AND claim_token IS NULL`,
+            newClaimToken,
+            now,
+            objectKey,
+            now,
+          );
+          const claimed =
+            this.ctx.storage.sql
+              .exec<{ count: number }>(
+                "SELECT COUNT(*) AS count FROM attachment_cleanup WHERE object_key = ? AND claim_token = ?",
+                objectKey,
+                newClaimToken,
+              )
+              .toArray()[0]?.count ?? 0;
+          if (claimed > 0) {
+            toDelete.push({ objectKey, claimToken: newClaimToken });
+          }
+        }
+      }
+
+      if (obsoleteCleanup.length > 0) {
+        for (const item of obsoleteCleanup) {
+          if (item.claimToken !== null) {
+            this.ctx.storage.sql.exec(
+              "DELETE FROM attachment_cleanup WHERE object_key = ? AND claim_token = ? AND deleted_at IS NULL",
+              item.objectKey,
+              item.claimToken,
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "DELETE FROM attachment_cleanup WHERE object_key = ? AND delete_after <= ? AND claim_token IS NULL AND deleted_at IS NULL",
+              item.objectKey,
+              now,
+            );
+          }
+        }
+      }
+
+      if (toDelete.length > 0) {
+        try {
+          await this.attachmentBucket.delete(toDelete.map((d) => d.objectKey));
+        } catch {
+          // On delete failure: reschedule claimed row with bounded delay WITHOUT clearing claim_token
+          const retryAt = Date.now() + ATTACHMENT_CLEANUP_RETRY_MS;
+          for (const item of toDelete) {
+            this.ctx.storage.sql.exec(
+              `UPDATE attachment_cleanup
+                  SET delete_after = ?
+                WHERE object_key = ? AND claim_token = ?`,
+              retryAt,
+              item.objectKey,
+              item.claimToken,
+            );
+          }
+          // Rows still due behind this batch are skipped (`after = now`): counting them would spin the alarm against a failing R2.
+          // An earlier alarm stays (e.g. reconcile's alarm for now): its pass finds these rows not yet due and re-arms for retryAt.
+          const next = this.nextAttachmentWake(now);
+          await this.scheduleAlarmAt(Math.max(Date.now(), Math.min(retryAt, next ?? retryAt)));
+          return false;
+        }
+        // After successful delete: leave durable terminal tombstone (do not delete the row; tombstones are never pruned).
+        // delete_after = 0 takes it out of the partial index attachment_cleanup_pending, so the alarm never scans it.
+        for (const item of toDelete) {
+          this.ctx.storage.sql.exec(
+            `UPDATE attachment_cleanup
+                SET deleted_at = COALESCE(deleted_at, ?),
+                    reason = 'deleted',
+                    delete_after = 0
+              WHERE object_key = ?`,
+            now,
+            item.objectKey,
+          );
+        }
+      }
+    }
+
+    const next = this.nextAttachmentWake();
+    if (next !== null) {
+      await this.scheduleAlarmAt(Math.max(Date.now(), next));
+    }
+    return true;
+  }
+
+  private fanOutMutation(
+    acceptedFrame: string,
+    message: ClientMessage,
+    activities: Activity[],
+    archivedCards: ArchivedCard[],
+    purgedCardIds: string[],
+    numberedCard: { id: string; taskNumber: number } | undefined,
+    rebalanced: PositionsRebalanced | null,
+    restoredCard?: { id: string; description: string },
+  ): void {
+    // The caller's own bytes are echoed verbatim; the lifecycle extras are ours.
+    // The verbatim frame carries the key the client chose; the rewrite follows as its own frame.
+    const frames = [
+      acceptedFrame,
+      ...(purgedCardIds.length
+        ? [JSON.stringify({ type: "archive.purged", cardIds: purgedCardIds } satisfies ServerMessage)]
+        : []),
+      ...(archivedCards.length
+        ? [
+            JSON.stringify({
+              type: "cards.archived",
+              mutationId: message.mutationId,
+              cards: archivedCards,
+            } satisfies ServerMessage),
+          ]
+        : []),
+      ...(numberedCard
+        ? [
+            JSON.stringify({
+              type: "card.numbered",
+              mutationId: message.mutationId,
+              id: numberedCard.id,
+              taskNumber: numberedCard.taskNumber,
+            } satisfies ServerMessage),
+          ]
+        : []),
+      // The snapshot holds archived cards without their text, so every client learns the restored one's here.
+      ...(restoredCard
+        ? [
+            JSON.stringify({
+              type: "card.restored",
+              id: restoredCard.id,
+              description: restoredCard.description,
+            } satisfies ServerMessage),
+          ]
+        : []),
+      ...(activities.length
+        ? [
+            JSON.stringify({
+              type: "activity.recorded",
+              mutationId: message.mutationId,
+              activities,
+            } satisfies ServerMessage),
+          ]
+        : []),
+      ...(rebalanced ? [JSON.stringify(rebalanced satisfies ServerMessage)] : []),
+    ];
+    this.sendToAll(frames);
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string") {
+      this.sendDirective(ws, { type: "error", mutationId: null, message: "expected a text frame" });
+      return;
+    }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(message);
+    } catch {
+      this.sendDirective(ws, { type: "error", mutationId: null, message: "invalid JSON" });
+      return;
+    }
+    // The accepted frame is relayed verbatim to every socket (ADR 0010), so padding
+    // around valid JSON would be multiplied by the peer count: refuse it here.
+    if (message.length > JSON.stringify(raw).length + 1024) {
+      this.sendDirective(ws, { type: "error", mutationId: null, message: "frame too large" });
+      return;
+    }
+
+    const attachment: unknown = ws.deserializeAttachment();
+    if (
+      typeof attachment !== "object" ||
+      attachment === null ||
+      !("userId" in attachment) ||
+      typeof attachment.userId !== "string" ||
+      attachment.userId.length === 0 ||
+      attachment.userId.length > 64
+    ) {
+      const reason = "socket identity is missing";
+      this.sendDirective(ws, { type: "error", mutationId: looseMutationId(raw), message: reason });
+      ws.close(4001, reason);
+      return;
+    }
+    const actorId = attachment.userId;
+    const boardId =
+      "boardId" in attachment && typeof attachment.boardId === "string" && ATTACHMENT_BOARD_ID.test(attachment.boardId)
+        ? attachment.boardId
+        : null;
+
+    const parsed = ClientMessageSchema.safeParse(raw);
+    if (!parsed.success) {
+      const detail = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "message"}: ${issue.message}`)
+        .join("; ");
+      this.sendDirective(ws, { type: "error", mutationId: looseMutationId(raw), message: detail });
+      return;
+    }
+
+    const context: MutationContext = {
+      actorId,
+      boardId,
+      canManageColumns: "canManageColumns" in attachment && attachment.canManageColumns === true,
+      isAdmin: "isAdmin" in attachment && attachment.isAdmin === true,
+    };
+    try {
+      // The synchronous refusals first, so a message that is refused anyway never costs a D1 read. The size and row
+      // bounds count rows, so they wait for the transaction's own pass: their refusal is the same error frame there.
+      checkMutation(this.ctx.storage.sql, parsed.data, context, Date.now(), { bounds: false });
+      // Awaited only for an assignment, the one message that needs a D1 read; every other message but an archive (its alarm, below) still runs to its write without yielding.
+      const assigneeId =
+        parsed.data.type === "card.assign" || parsed.data.type === "card.create" ? parsed.data.assigneeId : null;
+      if (assigneeId != null) await this.requireAssigneeEligible(boardId, assigneeId);
+    } catch (error) {
+      if (!(error instanceof MutationRefusal)) throw error;
+      this.sendDirective(ws, { type: "error", mutationId: parsed.data.mutationId, message: error.message });
+      if (error.closeCode !== undefined) ws.close(error.closeCode, error.message);
+      return;
+    }
+
+    // An archive queues no cleanup key; it only starts a retention deadline, so it wakes the board then (earliest
+    // wins), never now. Scheduled before the write, so a commit always has its alarm, and before admission, like the
+    // assignee read, so admission and the write still run without yielding. A refused archive leaves an alarm that
+    // finds nothing to do.
+    if (createsArchiveDeadline(parsed.data)) await this.scheduleAlarmAt(Date.now() + CARD_ARCHIVE_RETENTION_MS);
+
+    // The socket's own generation and the board's frozen flag decide whether this
+    // frame may apply at all. A message delivered after prepare froze the board, or
+    // from a socket a later generation replaced, is dropped here — the same
+    // boundary the outbound frames use — instead of committing a policy-crossing
+    // write and then failing to broadcast it.
+    const admission = this.admitMutation(ws, attachment as Record<string, unknown>);
+    if (!admission.admitted) {
+      this.sendDirective(ws, {
+        type: "error",
+        mutationId: parsed.data.mutationId,
+        message: admission.message,
+      });
+      if (admission.closeCode !== undefined) {
+        try {
+          ws.close(admission.closeCode, admission.message);
+        } catch {
+          // A socket already closing needs no second close.
+        }
+      }
+      return;
+    }
+
+    if (!("protocolVersion" in attachment) || attachment.protocolVersion !== REALTIME_PROTOCOL_VERSION) {
+      ws.close(1012, "Board protocol changed. Reload the app.");
+      return;
+    }
+
+    const queuesCleanup = queuesCleanupKeys(parsed.data);
+    // Schedule before mutations that may enqueue cleanup keys. An empty alarm is
+    // harmless for a no-op; scheduling after the write could strand committed
+    // lifecycle work if this event died.
+    if (queuesCleanup) this.ctx.storage.setAlarm(Date.now());
+
+    try {
+      const mutatedAt = Date.now();
+      const result = this.ctx.storage.transactionSync(() => {
+        // The socket path gates early for its own error/close handling; runMutation gates again as the pipeline's own invariant, bounds included.
+        return runMutation(this.ctx.storage.sql, parsed.data, context, mutatedAt);
+      });
+      this.settleHeldRoutes(result.heldRoutes);
+      this.fanOutMutation(
+        message,
+        parsed.data,
+        result.activities,
+        result.archivedCards,
+        result.purgedCardIds,
+        result.numberedCard,
+        result.rebalanced,
+        result.restoredCard,
+      );
+    } catch (error) {
+      // A rejected write must not be broadcast: peers only receive committed mutations.
+      const detail = error instanceof Error ? error.message : "could not apply the mutation";
+      this.sendDirective(ws, {
+        type: "error",
+        mutationId: parsed.data.mutationId,
+        message: socketRefusalMessage(detail),
+      });
+      return;
+    }
+    if (queuesCleanup) this.ctx.waitUntil(this.drainAttachmentCleanup());
+  }
+
+  override webSocketClose(ws: WebSocket, code: number): void {
+    // Complete the closing handshake with a conservative close code. Reserved
+    // status-only codes such as 1005 and 1006 cannot be sent; the configured
+    // non-pedantic runtime also permits server codes such as 1012.
+    const sendable = code === 1000 || (code >= 3000 && code <= 4999);
+    ws.close(sendable ? code : 1000);
+  }
+
+  private snapshot(): ServerMessage {
+    const sql = this.ctx.storage.sql;
+    return {
+      type: "snapshot",
+      workflowRolesExplicit: rolesExplicit(sql),
+      columns: sql
+        .exec<{ id: string; title: string; position: string; completed: number; starting: number }>(
+          "SELECT id, title, position, completed, starting FROM columns",
+        )
+        .toArray()
+        .map((c) => ({ ...c, completed: c.completed === 1, starting: c.starting === 1 })),
+      cards: sql.exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE archived_at IS NULL`).toArray().map(withSubtaskDone),
+      archivedCards: sql
+        // No description: nothing shows an archived card's text, and `card.restored` brings it back.
+        .exec<ArchivedCardRow>(`${ARCHIVED_CARD_LIST_SELECT} WHERE archived_at IS NOT NULL`)
+        .toArray()
+        .map(withSubtaskDone),
+      checklistItems: sql
+        .exec<Omit<ChecklistItem, "done"> & { done: number }>(CHECKLIST_SELECT)
+        .toArray()
+        .map(withDone),
+      attachments: sql.exec<Attachment>(ATTACHMENT_SELECT).toArray(),
+      // Counts, not bodies: a card's comments are read when it is opened. The `comments` triggers keep them.
+      commentCounts: Object.fromEntries(
+        sql
+          .exec<{ cardId: string; count: number }>(
+            "SELECT card_id AS cardId, count FROM card_comment_counts ORDER BY card_id",
+          )
+          .toArray()
+          .map(({ cardId, count }) => [cardId, count]),
+      ),
+      relations: sql
+        .exec<CardRelation>(
+          `SELECT id, source_card_id AS sourceCardId, target_card_id AS targetCardId, kind
+           FROM card_relations`,
+        )
+        .toArray(),
+      labels: sql.exec<Label>("SELECT id, name, color FROM labels").toArray(),
+      cardLabels: sql.exec<CardLabel>(CARD_LABEL_SELECT).toArray(),
+    };
+  }
+
+  /** What the snapshot holds of one active card, for live sockets after a transfer imports it; read inside the import's transaction. */
+  private importedCard(cardId: string): ServerMessage {
+    const sql = this.ctx.storage.sql;
+    return {
+      type: "card.imported",
+      card: withSubtaskDone(sql.exec<CardRow>(`${ACTIVE_CARD_SELECT} WHERE cards.id = ?`, cardId).one()),
+      checklistItems: sql
+        .exec<Omit<ChecklistItem, "done"> & { done: number }>(`${CHECKLIST_SELECT} WHERE card_id = ?`, cardId)
+        .toArray()
+        .map(withDone),
+      attachments: sql.exec<Attachment>(`${ATTACHMENT_SELECT} WHERE card_id = ?`, cardId).toArray(),
+      commentCount:
+        sql.exec<{ count: number }>("SELECT count FROM card_comment_counts WHERE card_id = ?", cardId).toArray()[0]
+          ?.count ?? 0,
+      // The labels its joins name, the ones the import created among them.
+      labels: sql
+        .exec<Label>(
+          "SELECT id, name, color FROM labels WHERE id IN (SELECT label_id FROM card_labels WHERE card_id = ?)",
+          cardId,
+        )
+        .toArray(),
+      cardLabels: sql.exec<CardLabel>(`${CARD_LABEL_SELECT} WHERE card_id = ?`, cardId).toArray(),
+    };
+  }
+
+  /**
+   * The inbound half of the same boundary `send` enforces outbound: only an open
+   * socket holding the current, unfrozen generation of a live board may submit a
+   * mutation. A hibernated object can deliver a message queued before the fence
+   * went up, and `getWebSockets()` keeps listing sockets that are closing, so the
+   * check is per message rather than per connection.
+   */
+  private admitMutation(
+    ws: WebSocket,
+    attachment: Record<string, unknown>,
+  ): { admitted: true } | { admitted: false; message: string; closeCode?: number } {
+    if (ws.readyState !== WebSocket.OPEN) return { admitted: false, message: "socket is closing" };
+    if (this.deleting) return { admitted: false, message: "board deleted" };
+    const state = this.policyBoundary();
+    if (!state) return { admitted: false, message: "Reconnect to continue.", closeCode: 1012 };
+    if (state.frozen === 1)
+      return {
+        admitted: false,
+        message: "Board access is changing. Reconnect to continue.",
+        closeCode: 4010,
+      };
+    // An attachment from before this board's last change names a generation that is already
+    // spent: it may not write, because this DO cannot tell which policy its sender last saw.
+    if (attachment.generation !== state.generation)
+      return {
+        admitted: false,
+        message: "Board access changed. Reconnect to continue.",
+        closeCode: 4010,
+      };
+    return { admitted: true };
+  }
+
+  /**
+   * The single frame boundary: only an open socket holding the current, unfrozen
+   * generation may receive application frames. `getWebSockets()` can still list a
+   * socket that is closing, and `send` on one throws, so the state is checked here.
+   */
+  private sendFrame(ws: WebSocket, raw: string, state = this.policyBoundary()): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const attachment: unknown = ws.deserializeAttachment();
+    if (
+      typeof attachment !== "object" ||
+      attachment === null ||
+      !("protocolVersion" in attachment) ||
+      attachment.protocolVersion !== REALTIME_PROTOCOL_VERSION
+    ) {
+      ws.close(1012, "Board protocol changed. Reload the app.");
+      return;
+    }
+    if (!state || state.frozen === 1 || !("generation" in attachment) || attachment.generation !== state.generation)
+      return;
+    ws.send(raw);
+  }
+
+  private send(ws: WebSocket, message: ServerMessage): void {
+    this.sendFrame(ws, JSON.stringify(message));
+  }
+
+  /**
+   * The socket's own refusal or reconnect directive. Unlike content, this must
+   * still reach a socket whose generation is spent: telling it to reconnect is exactly
+   * how it recovers the current one, and the caller closes it immediately afterwards.
+   */
+  private sendDirective(ws: WebSocket, message: ServerMessage): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const state = this.policyBoundary();
+    if (!state || state.frozen === 1) return;
+    ws.send(JSON.stringify(message));
+  }
+
+  /** Best-effort fan-out: a socket that dies mid-loop must not abort the rest. The message is serialized once, not per socket: a snapshot is megabytes. */
+  private broadcast(message: ServerMessage): void {
+    this.sendToAll([JSON.stringify(message)]);
+  }
+
+  /** Sends the frames, in order, to every socket. */
+  private sendToAll(frames: string[]): void {
+    // One policy read per fan-out, not per socket: nothing in the loop yields or writes it.
+    const state = this.policyBoundary();
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        for (const frame of frames) this.sendFrame(socket, frame, state);
+      } catch {
+        // A socket that missed a frame must not stay open silently behind: closing it makes the client reconnect for the authoritative snapshot.
+        closeForResync(socket);
+      }
+    }
+  }
+}
+
+/**
+ * Closes a socket whose send failed, so its client reconnects and re-snapshots instead of silently missing a frame.
+ * 1011 is a transport failure to the web client: it reconnects with backoff and stops after repeated unsynchronized failures.
+ */
+function closeForResync(ws: WebSocket): void {
+  try {
+    ws.close(1011, "Resync");
+  } catch {
+    // Already closing.
+  }
+}
+
+/**
+ * What the socket tells the sender of a mutation the pipeline threw on. A create whose id is already taken (a retry of
+ * one that landed) is a plain refusal, not SQLite's constraint text.
+ */
+export function socketRefusalMessage(detail: string): string {
+  return detail.includes("UNIQUE constraint failed") ? "That item already exists." : detail;
+}
+
+/** Best-effort `mutationId` recovery so the sender can drop the right pending mutation. */
+function looseMutationId(raw: unknown): string | null {
+  if (typeof raw === "object" && raw !== null && "mutationId" in raw) {
+    const candidate = raw.mutationId;
+    if (typeof candidate === "string") return candidate;
+  }
+  return null;
+}
+
+/**
+ * The plan's inner authorization bound: a protected path holds the object's input
+ * gate while it resolves its verdict, so that wait is capped. A dependency that
+ * answers later than this is refused (retry) and its answer is discarded.
+ */
+const ADMISSION_DEADLINE_MS = 5_000;
+
+/**
+ * `work` or `null` when the deadline passes first: a dependency failure is reported as
+ * "no answer" rather than a thrown one, so the promise this returns is total. The loser
+ * of the race is abandoned rather than cancelled, so the raced work must only read —
+ * the caller of an unanswered admission refuses the request and uses no part of a late
+ * answer. The window's timer is cleared as soon as either side settles.
+ */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  const window = new AbortController();
+  const deadline = new Promise<null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    window.signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+      { once: true },
+    );
+  });
+  return Promise.race([work, deadline])
+    .catch((): null => null)
+    .finally(() => window.abort());
+}

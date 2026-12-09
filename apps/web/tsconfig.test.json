@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // ES2024 for Promise.withResolvers, which the e2e specs use. Only the tests and configs get it; the app keeps
+    // `tsconfig.json`'s ES2022.
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["vite/client", "node"]
+  },
+  // The logic specs, the e2e specs, the demo smoke test and the Playwright configs, which `tsconfig.json` leaves out.
+  "include": [
+    "test",
+    "e2e",
+    "e2e-demo",
+    "playwright*.config.ts",
+    "src/vite-env.d.ts",
+    "../api/worker-configuration.d.ts"
+  ]
+}

@@ -1,0 +1,11 @@
+pnpm-lock.yaml
+apps/api/migrations/
+worker-configuration.d.ts
+dist/
+dist-demo/
+.wrangler/
+playwright-report/
+test-results*/
+# Hidden tool folders at the root (editor, agent and CLI state), except .github
+/.*/
+!/.github/

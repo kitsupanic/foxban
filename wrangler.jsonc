@@ -1,0 +1,116 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "foxban",
+  "main": "apps/api/src/index.ts",
+  // Capped by @cloudflare/vitest-plugin's workerd when this was set, which supported
+  // no date newer than 2026-08-22.
+  "compatibility_date": "2026-08-22",
+  // Deploys to https://foxban.<your-subdomain>.workers.dev. scripts/deploy.mjs
+  // can add a custom domain; see .env.deploy.example.
+  "workers_dev": true,
+  // Keeps Workers Logs (console output and invocation logs) for the dashboard. The
+  // Free plan ingests 0.5 GB of logs a day (it was 200,000 events before December
+  // 2026's Observability pricing) and keeps them seven days; past the daily allowance
+  // it stops ingesting until 00:00 UTC, with no charge. Lower `head_sampling_rate`
+  // (1 = every request) if a busy instance runs out before the day ends.
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BOARD_DO", "class_name": "BoardDO" },
+      { "name": "PRESENCE_DO", "class_name": "PresenceDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BoardDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["PresenceDO"] }
+  ],
+  // Users, sessions, boards and memberships only — board content stays in the DO.
+  // No database_id on purpose: the Deploy to Cloudflare button creates the
+  // database and writes the id back, and scripts/deploy.mjs fills it in.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "foxban",
+      "migrations_dir": "apps/api/migrations"
+    }
+  ],
+  // Card attachments. Objects are keyed `boardId/uuid` and only ever read
+  // through the membership-checked `/boards/:id/attachments/:key` route.
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "foxban-attachments" }],
+  // The SPA is served from the same origin as the API, so the session cookie and
+  // the board socket need no cross-origin handling. `run_worker_first` lists the
+  // Worker's own paths (including the `/boards/:id/ws` upgrade); anything else
+  // that is not a real file in apps/web/dist falls back to index.html.
+  "assets": {
+    "directory": "apps/web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/auth/*",
+      "/mcp",
+      "/mcp/*",
+      "/me",
+      "/me/*",
+      "/boards",
+      "/boards/*",
+      "/invites",
+      "/invites/*",
+      "/github-app",
+      "/github-app/*",
+      "/webhooks/*",
+      "/presence/*",
+      "/users/*",
+      "/workspaces",
+      "/workspaces/*",
+      "/access-changes/*"
+    ]
+  },
+  // Safety-net collection for historical/unregistered R2 objects. Normal
+  // attachment, card and column deletion is immediate through BoardDO alarms.
+  // "* * * * *" recovers access changes; "*/2 * * * *" drains the GitHub backfill
+  // in its own invocation (apps/api/src/index.ts `scheduled`).
+  "triggers": { "crons": ["* * * * *", "*/2 * * * *", "17 3 * * *"] },
+  "vars": {
+    // Everything GitHub (linking an account, signing in, connected repos and
+    // development info) is off until an Admin has created the instance GitHub App
+    // with the button. foxban keeps the App's id and secrets itself, so none of
+    // them is configured here.
+    "GITHUB_OAUTH_BASE": "https://github.com",
+    "GITHUB_API_BASE": "https://api.github.com"
+    // ADMIN_EMAILS is a secret, not a var (a var and a secret of the same name
+    // conflict): comma-separated full addresses (a `*@domain` entry is ignored, ADR
+    // 0071). Admins may sign up without an invite and are the only ones who can mint them.
+    // Locally it comes from apps/api/.dev.vars.
+    // GITHUB_APP_ENCRYPTION_KEY is a secret too: scripts/deploy.mjs generates it
+    // once and never overwrites it. It seals the instance GitHub App's secrets in D1.
+  },
+  // Thirty password attempts per minute per IP (an IPv6 client by its /48), counted per Cloudflare
+  // location, which one address rarely leaves: a team behind one office address
+  // shares it, so it is sized for a room of people, not one; guessing at a single
+  // account is held by the per-account limit below. The same binding also keys the
+  // per-user email lookups and access changes. Two instances on one account need
+  // different namespace ids.
+  "ratelimits": [
+    {
+      "name": "AUTH_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    // Password attempts per account (keyed by email), across all IPs. Like every rate
+    // limiting binding it counts per Cloudflare location, so an attacker spread over N
+    // locations gets N×100 a minute from it: it is the cheap first gate. The cap that holds
+    // everywhere is the count of password checks per account in D1, also 100 a minute, taken
+    // before each check (`password_attempts`). Each address bucket (an IPv4 address
+    // or an IPv6 /48) is capped at 30 above, so it takes four separate buckets to fill either;
+    // a full D1 count locks the account out in every location for the rest of the minute, and
+    // an attacker with four or more networks still can fill it. Each attempt past the per-IP
+    // limit is a D1 row write (two with its prune), so a few buckets guessing around the clock
+    // can use up the Workers Free plan's 100,000 a day. They stay caps, so guessing spread
+    // across addresses is held too. The same binding also keys `/mcp` requests per agent
+    // credential (`mcp:<credentialId>`, ADR 0016).
+    {
+      "name": "ACCOUNT_RATE_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 100, "period": 60 }
+    }
+  ]
+}

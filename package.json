@@ -1,0 +1,37 @@
+{
+  "name": "foxban",
+  "description": "Free, real-time Kanban for Cloudflare.",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kitsupanic/foxban.git"
+  },
+  "homepage": "https://github.com/kitsupanic/foxban#readme",
+  "bugs": "https://github.com/kitsupanic/foxban/issues",
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @foxban/api dev",
+    "dev:web": "pnpm --filter @foxban/web dev",
+    "seed": "node scripts/seed.mjs",
+    "build": "pnpm --filter @foxban/web build",
+    "dev:demo": "pnpm --filter @foxban/web dev:demo",
+    "build:demo": "pnpm --filter @foxban/web build:demo",
+    "test:demo": "pnpm --filter @foxban/web test:demo",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r --if-present test && node --test scripts/*.test.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:demo": "node scripts/deploy-demo.mjs",
+    "deploy:button": "pnpm build && wrangler d1 migrations apply DB --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.2",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.171.0"
+  }
+}

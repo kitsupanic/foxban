@@ -1,0 +1,26 @@
+node_modules/
+dist/
+dist-demo/
+.wrangler/
+worker-configuration.d.ts
+playwright-report/
+test-results/
+test-results-logic/
+test-results-demo/
+.DS_Store
+# Playwright CLI output (may contain credentials)
+.playwright-cli/
+CLAUDE.local.md
+# Instance config for scripts/deploy.mjs and its generated wrangler config
+.env.deploy
+wrangler.generated.jsonc
+# Local env files hold instance values and secrets; apps/api/.dev.vars (e2e stubs) and the examples are committed
+.env
+.env.*
+!.env.*.example
+/.dev.vars
+*.local.md
+# Local agent and tool state
+.claude/
+.impeccable/
+.scratch/
