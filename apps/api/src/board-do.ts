@@ -756,8 +756,7 @@ export class BoardDO extends DurableObject<Env> {
    * message cannot overtake the assignment it follows. Every refusal is a
    * `MutationRefusal`, which `webSocketMessage` already answers.
    */
-  private async requireAssigneeEligible(boardId: string | null, assigneeId: string): Promise<void> {
-    if (boardId === null) throw new MutationRefusal("forbidden", "Reconnect to assign tasks.", 1012);
+  private async requireAssigneeEligible(boardId: string, assigneeId: string): Promise<void> {
     const eligible = await this.ctx.blockConcurrencyWhile(() =>
       withDeadline(this.currentAssigneeEligible(boardId, assigneeId), ADMISSION_DEADLINE_MS),
     );
@@ -2842,7 +2841,10 @@ export class BoardDO extends DurableObject<Env> {
       !("userId" in attachment) ||
       typeof attachment.userId !== "string" ||
       attachment.userId.length === 0 ||
-      attachment.userId.length > 64
+      attachment.userId.length > 64 ||
+      !("boardId" in attachment) ||
+      typeof attachment.boardId !== "string" ||
+      !ATTACHMENT_BOARD_ID.test(attachment.boardId)
     ) {
       const reason = "socket identity is missing";
       this.sendDirective(ws, { type: "error", mutationId: looseMutationId(raw), message: reason });
@@ -2850,10 +2852,7 @@ export class BoardDO extends DurableObject<Env> {
       return;
     }
     const actorId = attachment.userId;
-    const boardId =
-      "boardId" in attachment && typeof attachment.boardId === "string" && ATTACHMENT_BOARD_ID.test(attachment.boardId)
-        ? attachment.boardId
-        : null;
+    const boardId = attachment.boardId;
 
     const parsed = ClientMessageSchema.safeParse(raw);
     if (!parsed.success) {

@@ -673,14 +673,16 @@ describe("BoardDO", () => {
     expect(await response.text()).toBe("invalid board id");
   });
 
-  it("rejects a message when the serialized socket identity is malformed", async () => {
-    const board = "board-malformed-identity";
+  it.each([
+    ["a non-string user id", "board-malformed-identity", { userId: 7 }],
+    ["no board id", "board-identity-without-board", { userId: "test-user" }],
+  ])("rejects a message when the serialized socket identity has %s", async (_case, board, identity) => {
     const a = await connect(board);
     await snapshotOf(a);
     await runInDurableObject(env.BOARD_DO.get(env.BOARD_DO.idFromName(board)), (_instance, state) => {
       const socket = state.getWebSockets()[0];
       if (!socket) throw new Error("expected one accepted WebSocket");
-      socket.serializeAttachment({ userId: 7 });
+      socket.serializeAttachment(identity);
     });
 
     a.send({

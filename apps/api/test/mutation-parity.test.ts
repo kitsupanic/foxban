@@ -60,7 +60,7 @@ describe("mutation rules the demo shares", () => {
             runMutation(
               sql,
               ClientMessageSchema.parse(message),
-              { actorId: PARITY_YOU, boardId: null, canManageColumns: true },
+              { actorId: PARITY_YOU, boardId: "test-board", canManageColumns: true },
               PARITY_NOW,
             ),
           );

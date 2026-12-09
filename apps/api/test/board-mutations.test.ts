@@ -30,7 +30,7 @@ async function onBoard(
     );
     const run = (
       message: unknown,
-      context: MutationContext = { actorId: "u1", boardId: null, canManageColumns: true },
+      context: MutationContext = { actorId: "u1", boardId: "test-board", canManageColumns: true },
       now = 1000,
     ) => state.storage.transactionSync(() => runMutation(sql, ClientMessageSchema.parse(message), context, now));
     check(sql, run);
@@ -72,7 +72,7 @@ describe("mutation pipeline", () => {
   it("keeps comment authorship to the socket's own user", () =>
     onBoard((sql, run) => {
       seedCard(sql, "c1", 1);
-      const bob = { actorId: "bob", boardId: null, canManageColumns: false };
+      const bob = { actorId: "bob", boardId: "test-board", canManageColumns: false };
       // Posting as someone else is refused.
       expect(() =>
         run(
@@ -339,7 +339,9 @@ describe("mutation pipeline", () => {
   it("writes nothing when the gate refuses", () =>
     onBoard((sql, run) => {
       const refused = { type: "column.create", mutationId: "m", id: "extra", title: "Extra", position: "a2" };
-      expect(() => run(refused, { actorId: "u1", boardId: null, canManageColumns: false })).toThrow(MutationRefusal);
+      expect(() => run(refused, { actorId: "u1", boardId: "test-board", canManageColumns: false })).toThrow(
+        MutationRefusal,
+      );
       expect([count(sql, "columns"), count(sql, "activities")]).toEqual([2, 0]);
     }));
 

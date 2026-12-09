@@ -206,7 +206,7 @@ describe("board row bounds", () => {
     sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) ${insert}`, count);
   }
 
-  const context = { actorId: USER, boardId: null, canManageColumns: true };
+  const context = { actorId: USER, boardId: "test-board", canManageColumns: true };
   const refusal = (sql: SqlStorage, message: Parameters<typeof checkMutation>[1]) => {
     try {
       checkMutation(sql, message, context);

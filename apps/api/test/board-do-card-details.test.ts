@@ -1027,62 +1027,6 @@ describe("BoardDO card details", () => {
     await expectObjectDeleted(objectKey);
   });
 
-  it("requires a socket whose attachment names no board to reconnect before deleting an active owner's attachment", async () => {
-    const board = "board-attach-boardless-socket";
-    const attachmentId = crypto.randomUUID();
-    const objectKey = await stageAttachment(board, attachmentId);
-    const a = await connect(board);
-    await snapshotOf(a);
-    await seedCard(a, "al");
-    a.send({
-      type: "attachment.create",
-      mutationId: "al-create",
-      id: attachmentId,
-      cardId: "card-1",
-      fileName: "gone.png",
-      contentType: "image/png",
-      size: 3,
-    });
-    a.send({
-      type: "card.update",
-      mutationId: "al-description",
-      id: "card-1",
-      description: `Before ![remove](/boards/${board}/attachments/${attachmentId}) After`,
-    });
-    await awaitBroadcast(a, "al-description");
-    const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));
-    await runInDurableObject(stub, (_instance, state) => {
-      const socket = state.getWebSockets()[0];
-      if (!socket) throw new Error("expected one accepted WebSocket");
-      socket.serializeAttachment({ userId: "test-user" });
-    });
-    const before = await snapshotOf(await connect(board));
-    const alarmBefore = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-    a.send({ type: "attachment.delete", mutationId: "al-delete", id: attachmentId });
-    expect(await awaitError(a, "al-delete")).toEqual({
-      type: "error",
-      mutationId: "al-delete",
-      message: "Reconnect to delete attachments.",
-    });
-    expect((await a.closed).code).toBe(1012);
-    const reconnected = await connect(board);
-    expect(await snapshotOf(reconnected)).toEqual(before);
-    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(alarmBefore);
-    expect(
-      await runInDurableObject(stub, (_instance, state) =>
-        state.storage.sql.exec("SELECT * FROM attachment_cleanup").toArray(),
-      ),
-    ).toEqual([]);
-    expect(await env.ATTACHMENTS.head(objectKey)).not.toBeNull();
-    reconnected.send({ type: "attachment.delete", mutationId: "al-retry", id: attachmentId });
-    await awaitBroadcast(reconnected, "al-retry");
-    const after = await snapshotOf(await connect(board));
-    expect(after.cards[0]?.description).toBe("Before  After");
-    expect(after.attachments).toEqual([]);
-    expect(after.activities.filter(({ detail }) => detail.type === "attachment.deleted")).toHaveLength(1);
-    await expectObjectDeleted(objectKey);
-  });
-
   it("preserves individually archived attachments and purges them at retention expiry", async () => {
     const board = "board-attach-card-archive";
     const stub = env.BOARD_DO.get(env.BOARD_DO.idFromName(board));

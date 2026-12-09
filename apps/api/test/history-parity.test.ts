@@ -23,7 +23,7 @@ describe("card history the demo records alike", () => {
           runMutation(
             sql,
             ClientMessageSchema.parse(message),
-            { actorId: HISTORY_YOU, boardId: null, canManageColumns: true },
+            { actorId: HISTORY_YOU, boardId: "test-board", canManageColumns: true },
             HISTORY_NOW,
           ),
         );

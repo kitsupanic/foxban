@@ -115,7 +115,7 @@ describe("card comments read", () => {
         cardId: "card-1",
       });
       state.storage.transactionSync(() =>
-        runMutation(state.storage.sql, message, { actorId: "u1", boardId: null, canManageColumns: true }, 1000),
+        runMutation(state.storage.sql, message, { actorId: "u1", boardId: "test-board", canManageColumns: true }, 1000),
       );
       expect(state.storage.sql.exec("SELECT 1 FROM comments WHERE id = 'c-0051'").toArray()).toEqual([]);
     });
