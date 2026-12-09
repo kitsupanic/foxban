@@ -31,7 +31,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@modelcontextprotocol/client": "2.0.0",
-    "vitest": "^4.1.11",
+    "vitest": "^5.1.2",
     "wrangler": "^4.171.0"
   }
 }
