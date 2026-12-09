@@ -11,5 +11,5 @@ In short:
 
 ## Reporting
 
-If someone breaks these rules, report it with GitHub's [report content](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) feature: choose "Report to repository admins" to reach the maintainers, or "Report abuse" to reach GitHub.
+If someone breaks these rules, tell a maintainer in private: the contact details are on the maintainer's GitHub profile ([@kitsupanic](https://github.com/kitsupanic)). You can also [report the content to GitHub](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
 Reports are kept private. Maintainers may remove comments, close threads, or block people who keep breaking the rules.
