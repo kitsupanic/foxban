@@ -132,7 +132,7 @@ describe("a position key whose neighbour would pass 64 characters", () => {
       });
       const subtask = () =>
         state.storage.transactionSync(() =>
-          runMutation(sql, message, { actorId: USER, boardId: null, canManageColumns: true }, 1000),
+          runMutation(sql, message, { actorId: USER, boardId: "test-board", canManageColumns: true }, 1000),
         );
       const spread = [
         { id: "parent", position: "a0" },

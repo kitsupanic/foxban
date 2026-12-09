@@ -32,7 +32,7 @@ function fill(sql: SqlStorage, count: number, insert: string): void {
 
 function refusal(sql: SqlStorage, message: ClientMessage): string | null {
   try {
-    checkMutation(sql, message, { actorId: "a15-user", boardId: null, canManageColumns: true });
+    checkMutation(sql, message, { actorId: "a15-user", boardId: "test-board", canManageColumns: true });
     return null;
   } catch (err) {
     expect(err).toBeInstanceOf(MutationRefusal);
@@ -206,7 +206,7 @@ describe("inbound ids", () => {
         checklistItemId: "item",
       };
       state.storage.transactionSync(() =>
-        runMutation(sql, message, { actorId: "a15-user", boardId: null, canManageColumns: true }, Date.now()),
+        runMutation(sql, message, { actorId: "a15-user", boardId: "test-board", canManageColumns: true }, Date.now()),
       );
       return sql.exec<{ title: string }>("SELECT title FROM cards WHERE id = 'child'").one().title;
     });

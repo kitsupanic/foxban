@@ -452,7 +452,7 @@ function requireLiveCard(sql: SqlStorage, cardId: string, message = "card is una
  * no rows is a silent no-op — e.g. moving a card whose column was just deleted.
  * That is the last-write-wins outcome we want, not an error.
  */
-function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: string | null): ApplyResult {
+function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: string): ApplyResult {
   switch (message.type) {
     case "card.finish": {
       checkFinish(sql, message);
@@ -701,12 +701,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
       sql.exec("DELETE FROM checklist_items WHERE id = ?", message.id);
       return NO_LIFECYCLE_CHANGES;
     case "attachment.create": {
-      const effectiveBoardId =
-        boardId ?? sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'board_id'").toArray()[0]?.value;
-      if (!effectiveBoardId) {
-        throw new Error("board identity unknown");
-      }
-      const expectedKey = attachmentObjectKey(effectiveBoardId, message.id);
+      const expectedKey = attachmentObjectKey(boardId, message.id);
       if (!isStagedLease(sql, expectedKey, now)) {
         throw new Error("attachment staging lease is expired, claimed, or missing");
       }
@@ -747,8 +742,7 @@ function apply(sql: SqlStorage, message: ClientMessage, now: number, boardId: st
         )
         .toArray()[0];
       if (owner) {
-        // checkMutation (the only way here) already refused a board-less delete of a live card's attachment.
-        const description = removeAttachmentReferences(owner.description, boardId!, message.id);
+        const description = removeAttachmentReferences(owner.description, boardId, message.id);
         if (description !== owner.description) {
           sql.exec(
             "UPDATE cards SET description = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",

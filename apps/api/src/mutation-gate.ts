@@ -24,7 +24,7 @@ export const COMMENT_TIME_TOLERANCE_MS = 10 * 60 * 1000;
 
 export type MutationContext = {
   actorId: string;
-  boardId: string | null;
+  boardId: string;
   canManageColumns: boolean;
   /** An instance Admin, who may delete any comment (not edit one). */
   isAdmin?: boolean;
@@ -402,19 +402,5 @@ export function checkMutation(
     checkBoardDescriptionBytes(sql, message);
     checkBoardRowBounds(sql, message);
     if (message.type === "comment.create") checkCardCommentBound(sql, message);
-  }
-  if (
-    message.type === "attachment.delete" &&
-    context.boardId === null &&
-    sql
-      .exec<{ id: string }>(
-        `SELECT cards.id FROM attachments
-         JOIN cards ON cards.id = attachments.card_id
-        WHERE attachments.id = ? AND cards.archived_at IS NULL`,
-        message.id,
-      )
-      .toArray().length > 0
-  ) {
-    throw new MutationRefusal("forbidden", "Reconnect to delete attachments.", 1012);
   }
 }

@@ -48,7 +48,7 @@ function fill(sql: SqlStorage, count: number, insert: string): void {
   sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) ${insert}`, count);
 }
 
-function refusal(sql: SqlStorage, message: ClientMessage, boardId: string | null = null): string | null {
+function refusal(sql: SqlStorage, message: ClientMessage, boardId = "test-board"): string | null {
   try {
     checkMutation(sql, message, { actorId: "a12-user", boardId, canManageColumns: true });
     return null;
