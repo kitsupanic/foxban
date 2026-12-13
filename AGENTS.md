@@ -17,6 +17,7 @@ For contributors and coding agents alike.
 ## Where things are
 
 - `docs/architecture.md` — how it works; the hub, with parts in `docs/architecture/` (web, api, github, board-do, protocol)
+- `docs/self-hosting.md` — running an instance: admins, settings, GitHub, updates
 - `docs/testing.md` — test approach
 - `docs/mcp.md` — the MCP endpoint
 - `docs/decisions/` — why (ADRs)

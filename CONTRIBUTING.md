@@ -32,6 +32,21 @@ See [docs/testing.md](docs/testing.md) for what each layer covers.
 - Project words are defined in [GLOSSARY.md](GLOSSARY.md).
 - Never commit instance values (emails, domains, Cloudflare ids). See ADR 0017. (Except the README demo link, ADR 0021.)
 
+## Useful while you work
+
+- Want a board with cards on it? While `pnpm dev:api` runs, `FOXBAN_SEED_PASSWORD=<a password> pnpm seed` loads the sample board through the API. The first run creates a local admin account with that password. To use your own local account, set `FOXBAN_SEED_EMAIL` too.
+- Want to try the demo on your computer? Run `pnpm dev:demo`. `pnpm test:demo` runs its smoke test.
+
+## Deploying the demo
+
+This is for maintainers. The demo is a static build with no server behind it, deployed as a Worker that only serves files. A maintainer deploys it from their own machine; CI only runs checks (ADR 0022).
+
+1. Sign in to Cloudflare once with `pnpm exec wrangler login`, or set `CLOUDFLARE_API_TOKEN` to a token that can edit Workers scripts and routes and read zones. Set `CLOUDFLARE_ACCOUNT_ID` too if you can see more than one account.
+2. Run `pnpm test:demo` to check the demo works.
+3. Run `DEMO_DOMAIN=demo.example.com pnpm run deploy:demo`. The domain must be on your Cloudflare account. Without `DEMO_DOMAIN` nothing deploys.
+
+To try a deploy without uploading, add `-- --dry-run`.
+
 ## Security bugs
 
 Please don't open a public issue. See [SECURITY.md](SECURITY.md).
